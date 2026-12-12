@@ -1,6 +1,6 @@
 {
   "name": "hipparchia-wasm",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "WebAssembly bindings and TypeScript glue for running Hipparchia core and compiled Rust sketch .wasm modules in the browser",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,6 +1,6 @@
 [package]
 name = "hipparchia-host"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Wasmtime host runtime for Hipparchia wasm32 sketches backed by hipparchia-core"
 

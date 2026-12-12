@@ -1,6 +1,6 @@
 [package]
 name = "hipparchia-wasm"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "WebAssembly (wasm-bindgen) bindings for hipparchia-core: WebGPU/CPU rendering, drawing context API, and in-memory GIF encoding for browser hosts"
 

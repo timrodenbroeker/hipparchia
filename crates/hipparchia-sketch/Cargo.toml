@@ -1,5 +1,5 @@
 [package]
 name = "hipparchia-sketch"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Wasm32 guest SDK for Hipparchia sketches with the same user-facing API as hipparchia"
