@@ -21,6 +21,62 @@ use eframe::egui::{
 
 const EDITOR_ID_SALT: &str = "hipparchia_code_text_edit";
 
+/// Stable [`egui::Id`] for the code editor's [`TextEdit`] state (cursor and undoer).
+pub fn code_editor_id() -> egui::Id {
+    egui::Id::unique(EDITOR_ID_SALT)
+}
+
+/// Replaces `code` with `new_code` while recording an atomic undo/redo step in
+/// the code editor's [`TextEdit`] undoer so a single `Ctrl/Cmd+Z` restores the
+/// exact pre-replace text and redo re-applies `new_code`.
+///
+/// Returns `true` when `code` changed, or `false` (leaving undo/redo history
+/// untouched) when `new_code == *code`.
+pub fn replace_code_with_undo(ctx: &egui::Context, code: &mut String, new_code: String) -> bool {
+    if *code == new_code {
+        return false;
+    }
+
+    let editor_id = code_editor_id();
+    let mut state = TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+    let old_len = code.chars().count();
+    let old_cursor = state
+        .cursor
+        .char_range()
+        .map(|range| clamp_cursor_range(range, old_len))
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(old_len)));
+
+    let new_len = new_code.chars().count();
+    let new_cursor = CCursorRange::one(CCursor::new(
+        usize::from(old_cursor.primary.index).min(new_len),
+    ));
+
+    let now = ctx.input(|i| i.time);
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(old_cursor, code.clone()));
+    *code = new_code;
+    undoer.feed_state(now, &(new_cursor, code.clone()));
+    undoer.add_undo(&(new_cursor, code.clone()));
+
+    state.cursor.set_char_range(Some(new_cursor));
+    state.set_undoer(undoer);
+    state.store(ctx, editor_id);
+    true
+}
+
+fn clamp_cursor_range(range: CCursorRange, char_len: usize) -> CCursorRange {
+    let primary_idx: usize = range.primary.index.into();
+    let secondary_idx: usize = range.secondary.index.into();
+    if primary_idx <= char_len && secondary_idx <= char_len {
+        return range;
+    }
+    let mut primary = range.primary;
+    primary.index = primary_idx.min(char_len).into();
+    let mut secondary = range.secondary;
+    secondary.index = secondary_idx.min(char_len).into();
+    CCursorRange::two(secondary, primary)
+}
+
 /// Outcome returned by [`show_code_editor`] for the current frame.
 #[derive(Debug, Default)]
 pub struct CodeEditorResult {
@@ -75,20 +131,19 @@ pub fn show_code_editor(
                 let (gutter_placeholder, _) =
                     ui.allocate_exact_size(Vec2::new(gutter_width, 1.0), Sense::hover());
 
-                let mut layouter =
-                    |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
-                        let job = highlighter.layout_job(
-                            buf.as_str(),
-                            diagnostics,
-                            palette,
-                            syntax_enabled,
-                            highlighted_line,
-                            FONT_SIZE,
-                        );
-                        ui.fonts_mut(|f| f.layout_job(job))
-                    };
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
+                    let job = highlighter.layout_job(
+                        buf.as_str(),
+                        diagnostics,
+                        palette,
+                        syntax_enabled,
+                        highlighted_line,
+                        FONT_SIZE,
+                    );
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
 
-                let editor_id = ui.make_persistent_id(EDITOR_ID_SALT);
+                let editor_id = code_editor_id();
                 if request_focus {
                     ui.ctx().memory_mut(|m| m.request_focus(editor_id));
                 }
@@ -269,13 +324,11 @@ pub fn show_code_editor(
                         if let Some(new_cursor) = autocomplete.accept(code, Some(clicked)) {
                             result.changed = true;
                             let mut st = text_output.state.clone();
-                            st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(
-                                new_cursor,
-                            ))));
+                            st.cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(new_cursor))));
                             st.store(ui.ctx(), editor_id);
                             ui.ctx().memory_mut(|m| m.request_focus(editor_id));
-                            result.cursor_line_col =
-                                Some(char_index_to_line_col(code, new_cursor));
+                            result.cursor_line_col = Some(char_index_to_line_col(code, new_cursor));
                         }
                     } else if !text_output.response.has_focus() && !editor_currently_focused {
                         autocomplete.close();
@@ -418,11 +471,8 @@ pub fn show_code_editor(
                                     DiagnosticSeverity::Help => "[HELP]",
                                 };
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{prefix} {}",
-                                        diag.display_headline()
-                                    ))
-                                    .color(palette.fg),
+                                    RichText::new(format!("{prefix} {}", diag.display_headline()))
+                                        .color(palette.fg),
                                 );
                                 if let Some(label) = &diag.label {
                                     if !label.is_empty() && label != &diag.message {
@@ -542,11 +592,7 @@ fn is_event_order_barrier(event: &egui::Event) -> bool {
     }
 }
 
-fn has_upcoming_indent_trigger(
-    events: &[egui::Event],
-    from_idx: usize,
-    allow_enter: bool,
-) -> bool {
+fn has_upcoming_indent_trigger(events: &[egui::Event], from_idx: usize, allow_enter: bool) -> bool {
     for ev in &events[from_idx..] {
         if (allow_enter && is_plain_enter(ev)) || closing_delim_text(ev).is_some() {
             return true;
@@ -771,6 +817,34 @@ mod tests {
                 None,
             )
         }
+
+        fn press_redo(&mut self) -> CodeEditorResult {
+            self.run_frame(
+                vec![egui::Event::Key {
+                    key: Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+                }],
+                false,
+                None,
+            )
+        }
+
+        fn press_redo_y(&mut self) -> CodeEditorResult {
+            self.run_frame(
+                vec![egui::Event::Key {
+                    key: Key::Y,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                false,
+                None,
+            )
+        }
     }
 
     #[test]
@@ -877,5 +951,136 @@ mod tests {
             "        let s = PixelShader::new(r#\"\n            fn shade(uv: vec2f, color: vec4f) -> vec4f {\n            }"
         );
         assert_eq!(res.cursor_line_col, Some((3, 14)));
+    }
+
+    #[test]
+    fn headless_replace_code_with_undo_reverts_and_redoes_in_one_step() {
+        let initial = "fn draw(frame: &mut Frame) {\n    frame.background(0.0);\n}\n";
+        let applied =
+            "fn draw(frame: &mut Frame) {\n    frame.background(0.1);\n    frame.circle(0.5, 0.5, 0.2);\n}\n";
+        let mut h = TestHarness::new(initial, initial.chars().count());
+
+        assert!(replace_code_with_undo(
+            &h.ctx,
+            &mut h.code,
+            applied.to_string()
+        ));
+        assert_eq!(h.code, applied);
+
+        // Render one frame with the applied text, then undo once.
+        h.run_frame(Vec::new(), false, None);
+        let undo_res = h.press_undo();
+        assert!(undo_res.changed);
+        assert_eq!(h.code, initial);
+
+        // Redo re-applies the whole change (Shift+Cmd/Ctrl+Z).
+        let redo_res = h.press_redo();
+        assert!(redo_res.changed);
+        assert_eq!(h.code, applied);
+
+        // Undo again and redo via Cmd/Ctrl+Y.
+        h.press_undo();
+        assert_eq!(h.code, initial);
+        let redo_y_res = h.press_redo_y();
+        assert!(redo_y_res.changed);
+        assert_eq!(h.code, applied);
+    }
+
+    #[test]
+    fn headless_replace_code_with_undo_noop_preserves_existing_undo_and_redo() {
+        let initial = "fn draw() {\n    let x = 1;\n}";
+        let mut h = TestHarness::new(initial, initial.chars().count());
+
+        // Nothing applied: no-op replacement returns false and leaves undo/redo unaffected.
+        assert!(!replace_code_with_undo(
+            &h.ctx,
+            &mut h.code,
+            initial.to_string()
+        ));
+        let undo_res = h.press_undo();
+        assert!(!undo_res.changed);
+        assert_eq!(h.code, initial);
+
+        // After a real edit + undo (so redo exists), a no-op replace must not clear redo.
+        h.type_text("// end");
+        let after_type = h.code.clone();
+        assert_ne!(after_type, initial);
+        h.press_undo();
+        assert_eq!(h.code, initial);
+
+        assert!(!replace_code_with_undo(
+            &h.ctx,
+            &mut h.code,
+            initial.to_string()
+        ));
+        let redo_res = h.press_redo();
+        assert!(redo_res.changed);
+        assert_eq!(h.code, after_type);
+    }
+
+    #[test]
+    fn headless_replace_code_with_undo_preserves_unsettled_typing_and_shorter_buffer() {
+        let initial = "fn draw() { let a = 1; }";
+        let mut h = TestHarness::new(initial, initial.chars().count());
+
+        // Type right before apply (still within egui's stable_time flux window).
+        h.type_text(" // note");
+        let pre_apply = h.code.clone();
+        assert_eq!(pre_apply, "fn draw() { let a = 1; } // note");
+
+        // Replace with shorter text so the caret must clamp cleanly.
+        let shorter = "fn draw() {}";
+        assert!(replace_code_with_undo(
+            &h.ctx,
+            &mut h.code,
+            shorter.to_string()
+        ));
+        assert_eq!(h.code, shorter);
+
+        // First undo restores the exact pre-apply buffer including recent typing.
+        h.press_undo();
+        assert_eq!(h.code, pre_apply);
+
+        // Second undo restores the initial text before typing.
+        h.press_undo();
+        assert_eq!(h.code, initial);
+
+        // Redoing twice steps cleanly back to the applied text.
+        h.press_redo();
+        assert_eq!(h.code, pre_apply);
+        h.press_redo();
+        assert_eq!(h.code, shorter);
+    }
+
+    #[test]
+    fn headless_replace_code_with_undo_works_before_editor_ever_focused() {
+        let initial = "fn draw() { /* old */ }";
+        let applied = "fn draw() { /* new */ }";
+        let mut h = TestHarness {
+            ctx: egui::Context::default(),
+            code: initial.to_string(),
+            highlighter: RustSyntaxHighlighter::default(),
+            autocomplete: AutocompleteState::default(),
+            palette: MonoPalette::for_mode(true),
+            time: 0.0,
+        };
+
+        // Render once without focusing the editor, then apply.
+        h.run_frame(Vec::new(), false, None);
+        assert!(replace_code_with_undo(
+            &h.ctx,
+            &mut h.code,
+            applied.to_string()
+        ));
+
+        // Focus editor (matching [APPLY] setting request_code_focus = true) and undo.
+        h.run_frame(Vec::new(), true, None);
+        let res = h.run_frame(Vec::new(), false, None);
+        assert!(res.has_focus);
+
+        h.press_undo();
+        assert_eq!(h.code, initial);
+        h.press_redo();
+        assert_eq!(h.code, applied);
     }
 }

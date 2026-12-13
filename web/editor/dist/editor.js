@@ -1643,7 +1643,16 @@ function patchTurnMarkdownDom(dom, markdownText) {
     dom.mdBlockKeys = nextKeys;
 }
 function applyVerifiedCoachCode(code) {
-    codeEl.value = code;
+    if (code !== codeEl.value) {
+        const prevCursor = codeEl.selectionStart ?? codeEl.value.length;
+        applyTextareaEdit(codeEl, {
+            replaceStart: 0,
+            replaceEnd: codeEl.value.length,
+            insertText: code,
+            cursor: Math.min(prevCursor, code.length),
+        });
+        closeCompletionPopup();
+    }
     persistCurrentCode();
     jumpHighlightLine = null;
     wgslCacheKey = "";

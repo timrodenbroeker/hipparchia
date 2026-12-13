@@ -5,14 +5,15 @@
 //! GPU initialization fails, and ensures no orphan process is left behind on
 //! Coach close, model switch, editor exit, or panic.
 
+use crate::process_guard::{install_panic_cleanup_hook, kill_all_active_children, ManagedChild};
 use crate::toolchain::{bundled_resource_dirs, bundled_resource_dirs_from_exe, new_hidden_command};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -308,13 +309,9 @@ pub fn diagnose_llama_probe_failure(exit_code: Option<i32>, output: &str) -> Str
                 "Install libstdc++6 (for example: sudo apt install libstdc++6), or choose My own server."
                     .to_string()
             } else {
-                format!(
-                    "Install the system package providing {lib}, or choose My own server."
-                )
+                format!("Install the system package providing {lib}, or choose My own server.")
             };
-            return format!(
-                "Built-in engine cannot run on this system: missing {lib}. {fix}"
-            );
+            return format!("Built-in engine cannot run on this system: missing {lib}. {fix}");
         }
     }
 
@@ -331,10 +328,7 @@ pub fn diagnose_llama_probe_failure(exit_code: Option<i32>, output: &str) -> Str
     let code_str = exit_code
         .map(|c| format!("exit code {c}"))
         .unwrap_or_else(|| "terminated by signal".to_string());
-    let first_line = output
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty());
+    let first_line = output.lines().map(str::trim).find(|l| !l.is_empty());
     match first_line {
         Some(line) => format!(
             "Built-in engine could not start ({code_str}: {line}). Choose My own server or check your system libraries."
@@ -402,8 +396,7 @@ pub fn probe_llama_server(llama_binary: &Path) -> LlamaProbeResult {
                     version_output: combined,
                 }
             } else {
-                let user_message =
-                    diagnose_llama_probe_failure(output.status.code(), &combined);
+                let user_message = diagnose_llama_probe_failure(output.status.code(), &combined);
                 let detail = if combined.is_empty() {
                     format!("status={}", output.status)
                 } else {
@@ -563,16 +556,12 @@ pub fn format_exit_status(status: ExitStatus) -> String {
 /// Automatically stops the child process on [`Drop`].
 #[derive(Debug)]
 pub struct LlamaSidecar {
-    child: Option<Child>,
-    last_exit_status: Option<ExitStatus>,
-    pid: u32,
+    process: ManagedChild,
     port: u16,
     context_size: u32,
     model_alias: String,
     used_gpu: bool,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
-    #[cfg(windows)]
-    job_handle: Option<WindowsJobObject>,
 }
 
 impl LlamaSidecar {
@@ -590,7 +579,7 @@ impl LlamaSidecar {
     }
 
     pub fn pid(&self) -> u32 {
-        self.pid
+        self.process.id()
     }
 
     pub fn model_alias(&self) -> &str {
@@ -603,52 +592,30 @@ impl LlamaSidecar {
 
     /// Returns whether the child process is still running.
     pub fn is_running(&mut self) -> bool {
-        if self.last_exit_status.is_some() {
-            return false;
-        }
-        match self.child.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(None) => true,
-                Ok(Some(status)) => {
-                    self.last_exit_status = Some(status);
-                    unregister_active_pid(self.pid);
-                    false
-                }
-                Err(_) => false,
-            },
-            None => false,
-        }
+        self.process.is_running()
     }
 
     /// Checks whether the sidecar process has exited unexpectedly.
     /// Returns `Some(SidecarExitReport)` if it is no longer running, or `None` if still alive.
     pub fn check_unexpected_exit(&mut self) -> Option<SidecarExitReport> {
-        if let Some(status) = self.last_exit_status {
+        if let Some(status) = self.process.last_exit_status() {
             return Some(SidecarExitReport {
                 status_summary: format_exit_status(status),
                 stderr_tail: self.recent_stderr(),
             });
         }
-        match self.child.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(None) => None,
-                Ok(Some(status)) => {
-                    self.last_exit_status = Some(status);
-                    unregister_active_pid(self.pid);
-                    // Brief pause so the stderr reader thread can flush any final lines.
-                    thread::sleep(Duration::from_millis(40));
-                    Some(SidecarExitReport {
-                        status_summary: format_exit_status(status),
-                        stderr_tail: self.recent_stderr(),
-                    })
-                }
-                Err(e) => Some(SidecarExitReport {
-                    status_summary: format!("status check failed: {e}"),
+        match self.process.try_wait() {
+            Ok(None) => None,
+            Ok(Some(status)) => {
+                // Brief pause so the stderr reader thread can flush any final lines.
+                thread::sleep(Duration::from_millis(40));
+                Some(SidecarExitReport {
+                    status_summary: format_exit_status(status),
                     stderr_tail: self.recent_stderr(),
-                }),
-            },
-            None => Some(SidecarExitReport {
-                status_summary: "process not running".to_string(),
+                })
+            }
+            Err(e) => Some(SidecarExitReport {
+                status_summary: format!("status check failed: {e}"),
                 stderr_tail: self.recent_stderr(),
             }),
         }
@@ -678,23 +645,13 @@ impl LlamaSidecar {
 
     /// Returns the most recent stderr lines captured from `llama-server`.
     pub fn recent_stderr(&self) -> String {
-        let guard = self
-            .stderr_tail
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().cloned().collect::<Vec<_>>().join("\n")
     }
 
     /// Terminates the sidecar process cleanly and waits for exit so no orphan remains.
     pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            terminate_child(&mut child);
-        }
-        unregister_active_pid(self.pid);
-        #[cfg(windows)]
-        {
-            self.job_handle = None;
-        }
+        self.process.stop();
     }
 }
 
@@ -726,7 +683,8 @@ pub fn start_sidecar(
     }
 
     let wants_gpu = config.try_gpu_first && config.gpu_layers != Some(0);
-    let try_gpu = wants_gpu && probe_llama_gpu_devices(&config.binary_path) != LlamaDeviceProbe::NoGpu;
+    let try_gpu =
+        wants_gpu && probe_llama_gpu_devices(&config.binary_path) != LlamaDeviceProbe::NoGpu;
 
     if try_gpu {
         match spawn_and_wait_health(config, true, cancel_flag) {
@@ -829,37 +787,12 @@ fn spawn_and_wait_health(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        // Ask the Linux kernel to send SIGTERM to llama-server if the editor exits abnormally.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
-        format!(
-            "Failed to launch {}: {e}",
-            config.binary_path.display()
-        )
-    })?;
-
-    let pid = child.id();
-    register_active_pid(pid);
-
-    #[cfg(windows)]
-    let job_handle = match WindowsJobObject::assign_child(&child) {
-        Ok(job) => Some(job),
-        Err(_) => None,
-    };
+    let mut process = ManagedChild::spawn(&mut cmd)
+        .map_err(|e| format!("Failed to launch {}: {e}", config.binary_path.display()))?;
 
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)));
     let saw_cpu_only_stderr = Arc::new(AtomicBool::new(false));
-    if let Some(stderr) = child.stderr.take() {
+    if let Some(stderr) = process.take_stderr() {
         let tail_clone = Arc::clone(&stderr_tail);
         let cpu_only_clone = Arc::clone(&saw_cpu_only_stderr);
         let _ = thread::Builder::new()
@@ -885,16 +818,12 @@ fn spawn_and_wait_health(
 
     let effective_gpu = use_gpu && config.gpu_layers != Some(0);
     let mut sidecar = LlamaSidecar {
-        child: Some(child),
-        last_exit_status: None,
-        pid,
+        process,
         port,
         context_size: config.context_size,
         model_alias: config.model_alias.clone(),
         used_gpu: effective_gpu,
         stderr_tail,
-        #[cfg(windows)]
-        job_handle,
     };
 
     if let Err(err) = wait_for_health(
@@ -959,23 +888,19 @@ fn wait_for_health(
             return Err("Startup cancelled.".to_string());
         }
 
-        if let Some(child) = sidecar.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    sidecar.last_exit_status = Some(status);
-                    unregister_active_pid(sidecar.pid);
-                    // Brief pause so the stderr reader thread can flush the final lines.
-                    thread::sleep(Duration::from_millis(40));
-                    let tail = format_stderr_snippet(&sidecar.recent_stderr());
-                    return Err(format!(
-                        "llama-server exited early ({}){tail}",
-                        format_exit_status(status)
-                    ));
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    return Err(format!("Failed polling llama-server status: {e}"));
-                }
+        match sidecar.process.try_wait() {
+            Ok(Some(status)) => {
+                // Brief pause so the stderr reader thread can flush the final lines.
+                thread::sleep(Duration::from_millis(40));
+                let tail = format_stderr_snippet(&sidecar.recent_stderr());
+                return Err(format!(
+                    "llama-server exited early ({}){tail}",
+                    format_exit_status(status)
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(format!("Failed polling llama-server status: {e}"));
             }
         }
 
@@ -1031,169 +956,10 @@ fn format_stderr_snippet(stderr: &str) -> String {
     }
 }
 
-fn terminate_child(child: &mut Child) {
-    if matches!(child.try_wait(), Ok(Some(_))) {
-        return;
-    }
-
-    #[cfg(unix)]
-    {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
-        let deadline = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => thread::sleep(Duration::from_millis(25)),
-                Err(_) => break,
-            }
-        }
-    }
-
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-// ---------------------------------------------------------------------------
-// Global active-PID registry + panic hook for abnormal exit cleanup
-// ---------------------------------------------------------------------------
-
-fn active_pids() -> &'static Mutex<Vec<u32>> {
-    static PIDS: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
-    PIDS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn register_active_pid(pid: u32) {
-    let mut guard = active_pids().lock().unwrap_or_else(|e| e.into_inner());
-    if !guard.contains(&pid) {
-        guard.push(pid);
-    }
-}
-
-fn unregister_active_pid(pid: u32) {
-    let mut guard = active_pids().lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|&p| p != pid);
-}
-
-/// Best-effort termination of all registered sidecar processes (called from the panic hook).
+/// Best-effort termination of all registered sidecar/managed child processes
+/// (delegates to [`crate::process_guard::kill_all_active_children`]).
 pub fn kill_all_active_sidecars() {
-    let pids: Vec<u32> = {
-        let mut guard = active_pids().lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
-    };
-    for pid in pids {
-        kill_pid_best_effort(pid);
-    }
-}
-
-#[cfg(unix)]
-fn kill_pid_best_effort(pid: u32) {
-    let pid = pid as libc::pid_t;
-    if pid > 0 {
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-        thread::sleep(Duration::from_millis(100));
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn kill_pid_best_effort(pid: u32) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, TerminateProcess, PROCESS_TERMINATE,
-    };
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            let _ = TerminateProcess(handle, 1);
-            let _ = CloseHandle(handle);
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn kill_pid_best_effort(_pid: u32) {}
-
-fn install_panic_cleanup_hook() {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            kill_all_active_sidecars();
-            prev(info);
-        }));
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-// ---------------------------------------------------------------------------
-
-#[cfg(windows)]
-#[derive(Debug)]
-struct WindowsJobObject {
-    handle: windows_sys::Win32::Foundation::HANDLE,
-}
-
-#[cfg(windows)]
-unsafe impl Send for WindowsJobObject {}
-
-#[cfg(windows)]
-impl WindowsJobObject {
-    fn assign_child(child: &Child) -> Result<Self, String> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return Err("CreateJobObjectW failed".to_string());
-            }
-
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let ok = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            if ok == 0 {
-                CloseHandle(job);
-                return Err("SetInformationJobObject failed".to_string());
-            }
-
-            let assigned = AssignProcessToJobObject(job, child.as_raw_handle());
-            if assigned == 0 {
-                CloseHandle(job);
-                return Err("AssignProcessToJobObject failed".to_string());
-            }
-
-            Ok(Self { handle: job })
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for WindowsJobObject {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.handle);
-        }
-    }
+    kill_all_active_children();
 }
 
 #[cfg(test)]
@@ -1367,10 +1133,8 @@ fn main() {
     fn build_fake_server_binary() -> PathBuf {
         static BIN: OnceLock<PathBuf> = OnceLock::new();
         BIN.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!(
-                "hipparchia-fake-llama-{}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("hipparchia-fake-llama-{}", std::process::id()));
             fs::create_dir_all(&dir).expect("create fake server dir");
             let src = dir.join("fake_llama_server.rs");
             let exe = dir.join(llama_server_exe_name());
@@ -1505,7 +1269,10 @@ fn main() {
         outcome.sidecar.stop();
         assert!(!outcome.sidecar.is_running());
         thread::sleep(Duration::from_millis(50));
-        assert!(!pid_is_alive(pid), "sidecar PID {pid} must not remain alive after stop");
+        assert!(
+            !pid_is_alive(pid),
+            "sidecar PID {pid} must not remain alive after stop"
+        );
     }
 
     #[test]
@@ -1533,7 +1300,10 @@ fn main() {
             pid
         };
         thread::sleep(Duration::from_millis(50));
-        assert!(!pid_is_alive(pid), "sidecar PID {pid} must be terminated on Drop");
+        assert!(
+            !pid_is_alive(pid),
+            "sidecar PID {pid} must be terminated on Drop"
+        );
     }
 
     #[test]
@@ -1577,20 +1347,47 @@ fn main() {
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert!(gpu_args.windows(2).any(|w| w == ["-c", "8192"]), "args: {gpu_args:?}");
-        assert!(gpu_args.windows(2).any(|w| w == ["-np", "1"]), "args: {gpu_args:?}");
-        assert!(gpu_args.windows(2).any(|w| w == ["--reasoning", "off"]), "args: {gpu_args:?}");
-        assert!(gpu_args.iter().any(|a| a == "--no-webui"), "args: {gpu_args:?}");
-        assert!(gpu_args.windows(2).any(|w| w == ["-ngl", "99"]), "args: {gpu_args:?}");
+        assert!(
+            gpu_args.windows(2).any(|w| w == ["-c", "8192"]),
+            "args: {gpu_args:?}"
+        );
+        assert!(
+            gpu_args.windows(2).any(|w| w == ["-np", "1"]),
+            "args: {gpu_args:?}"
+        );
+        assert!(
+            gpu_args.windows(2).any(|w| w == ["--reasoning", "off"]),
+            "args: {gpu_args:?}"
+        );
+        assert!(
+            gpu_args.iter().any(|a| a == "--no-webui"),
+            "args: {gpu_args:?}"
+        );
+        assert!(
+            gpu_args.windows(2).any(|w| w == ["-ngl", "99"]),
+            "args: {gpu_args:?}"
+        );
 
         let cpu_args: Vec<String> = build_sidecar_args(&cfg, 18080, false)
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert!(cpu_args.windows(2).any(|w| w == ["-np", "1"]), "args: {cpu_args:?}");
-        assert!(cpu_args.windows(2).any(|w| w == ["--reasoning", "off"]), "args: {cpu_args:?}");
-        assert!(cpu_args.windows(2).any(|w| w == ["-ngl", "0"]), "args: {cpu_args:?}");
-        assert!(cpu_args.windows(2).any(|w| w == ["--device", "none"]), "args: {cpu_args:?}");
+        assert!(
+            cpu_args.windows(2).any(|w| w == ["-np", "1"]),
+            "args: {cpu_args:?}"
+        );
+        assert!(
+            cpu_args.windows(2).any(|w| w == ["--reasoning", "off"]),
+            "args: {cpu_args:?}"
+        );
+        assert!(
+            cpu_args.windows(2).any(|w| w == ["-ngl", "0"]),
+            "args: {cpu_args:?}"
+        );
+        assert!(
+            cpu_args.windows(2).any(|w| w == ["--device", "none"]),
+            "args: {cpu_args:?}"
+        );
     }
 
     #[test]
@@ -1618,9 +1415,7 @@ fn main() {
     #[test]
     #[ignore = "downloads 469 MB GGUF model and drives real bundled llama-server headlessly"]
     fn live_builtin_coach_end_to_end_hint_explain_code() {
-        use crate::coach::{
-            compile_candidate_sketch, verify_code_fix_with, CodeVerifyResult,
-        };
+        use crate::coach::{compile_candidate_sketch, verify_code_fix_with, CodeVerifyResult};
         use crate::coach_models::{
             download_model_with_progress, find_builtin_model, remove_downloaded_model,
         };
@@ -1630,13 +1425,19 @@ fn main() {
 
         let server_bin = discover_llama_server()
             .expect("bundled llama-server must be discoverable relative to executable or HIPPARCHIA_LLAMA_SERVER");
-        eprintln!("[live-check] discovered llama-server at {}", server_bin.display());
+        eprintln!(
+            "[live-check] discovered llama-server at {}",
+            server_bin.display()
+        );
 
         let model_id = std::env::var("HIPPARCHIA_LIVE_MODEL")
             .unwrap_or_else(|_| "qwen2.5-coder-0.5b".to_string());
         let model = find_builtin_model(&model_id)
             .unwrap_or_else(|| panic!("model '{model_id}' not found in catalogue"));
-        eprintln!("[live-check] testing model {} ({})", model.id, model.filename);
+        eprintln!(
+            "[live-check] testing model {} ({})",
+            model.id, model.filename
+        );
         let temp = tempfile::tempdir().expect("tempdir");
         let models_dir = temp.path().join("models");
         let cancel = AtomicBool::new(false);
@@ -1707,7 +1508,11 @@ fn main() {
                 !reply.trim().is_empty(),
                 "{mode:?} returned an empty response"
             );
-            eprintln!("\n=== {mode:?} ({} chars) ===\n{}\n", reply.len(), reply.trim());
+            eprintln!(
+                "\n=== {mode:?} ({} chars) ===\n{}\n",
+                reply.len(),
+                reply.trim()
+            );
 
             if mode == CoachMode::Code {
                 let verify = verify_code_fix_with(&reply, |candidate| {
@@ -1729,7 +1534,10 @@ fn main() {
         );
 
         remove_downloaded_model(&models_dir, model).expect("delete downloaded model");
-        assert!(!model_path.exists(), "downloaded model file must be deleted");
+        assert!(
+            !model_path.exists(),
+            "downloaded model file must be deleted"
+        );
         eprintln!(
             "[live-check] stopped llama-server (no orphan) and deleted {} model",
             model.id
@@ -1741,7 +1549,8 @@ fn main() {
         use crate::coach_models::visible_builtin_models_for_gpu;
 
         // 1. RTX 5090 32 GB (actual b13146 output) -> shown
-        let rtx5090 = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 5090 (32579 MiB, 30991 MiB free)\n";
+        let rtx5090 =
+            "Available devices:\n  CUDA0: NVIDIA GeForce RTX 5090 (32579 MiB, 30991 MiB free)\n";
         let vram_5090 = parse_llama_list_devices_max_vram_mib(rtx5090);
         assert_eq!(vram_5090, Some(32_579));
         assert!(visible_builtin_models_for_gpu(false, vram_5090)
@@ -1749,7 +1558,8 @@ fn main() {
             .any(|m| m.id == "qwen4-35b-a3b"));
 
         // 2. 24 GB GPU -> hidden
-        let gpu24 = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4090 (24564 MiB, 23800 MiB free)\n";
+        let gpu24 =
+            "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4090 (24564 MiB, 23800 MiB free)\n";
         let vram_24 = parse_llama_list_devices_max_vram_mib(gpu24);
         assert_eq!(vram_24, Some(24_564));
         assert!(!visible_builtin_models_for_gpu(false, vram_24)
@@ -1896,7 +1706,10 @@ warning: one possible reason is that llama.cpp was compiled without GPU support
         assert!(!outcome.used_gpu);
         let recorded = fs::read_to_string(&args_log).expect("read recorded args");
         let lines: Vec<&str> = recorded.lines().collect();
-        assert!(lines.windows(2).any(|w| w == ["-ngl", "0"]), "args: {lines:?}");
+        assert!(
+            lines.windows(2).any(|w| w == ["-ngl", "0"]),
+            "args: {lines:?}"
+        );
         assert!(
             lines.windows(2).any(|w| w == ["--device", "none"]),
             "args: {lines:?}"
@@ -2079,7 +1892,10 @@ warning: one possible reason is that llama.cpp was compiled without GPU support
             .expect("read counter")
             .lines()
             .count();
-        assert_eq!(invocations, 1, "cached probe should only run once per session");
+        assert_eq!(
+            invocations, 1,
+            "cached probe should only run once per session"
+        );
 
         // 2. Missing shared library fake script: exit 127 with typical ld.so stderr.
         let missing_lib_script = write_script(
