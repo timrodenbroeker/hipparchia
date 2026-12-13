@@ -67,6 +67,7 @@ export class GifOptimizeSession {
     }
     /**
      * Encode the stored raw frames using the supplied optimization parameters.
+     * `dither`: `0` = Off, `1` = Floyd, `2` = Bayer, `3` = BlueNoise.
      * @param {number} delay_cs
      * @param {number} frame_skip
      * @param {number} colors

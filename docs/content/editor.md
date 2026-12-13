@@ -104,7 +104,7 @@ Switch to the **Optimize** tab inside the preview overlay to adjust the recorded
 - **Speed / Delay** — speed multiplier presets (`0.5x`, `1x`, `1.5x`, `2x`) and per-frame delay in milliseconds (`10–1000 ms`, in 10 ms GIF steps).
 - **Keep frames** — frame skipping to keep every Nth frame (`All`, `1/2`, `1/3`, `1/4`), scaling frame delay proportionally to preserve playback pace.
 - **Colours** — number of grey levels (`2–128`) while keeping any spot `highlight(...)` colour intact.
-- **Dither** — `Off`, `Floyd` (Floyd-Steinberg), or `Bayer` (4x4 ordered) dithering.
+- **Dither** — `Off`, `Floyd` (Floyd-Steinberg), `Bayer` (4x4 ordered), or `BlueNoise` (64x64 tileable blue-noise ordered) dithering.
 - **Scale** — whole-number nearest-neighbor multipliers (`1x`, `2x`, `3x`, `4x`) so pixels stay sharp.
 - **Lossy** — lossy LZW-aware compression slider (`0` = off, up to `200`) trading small grey-level tolerance for smaller file size while preserving the highlight colour.
 - **Frame diff** — lossless inter-frame bounding-box and transparency differencing (stores only changed pixels between frames).

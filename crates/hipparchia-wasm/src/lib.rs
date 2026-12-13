@@ -1161,6 +1161,7 @@ impl GifOptimizeSession {
     }
 
     /// Encode the stored raw frames using the supplied optimization parameters.
+    /// `dither`: `0` = Off, `1` = Floyd, `2` = Bayer, `3` = BlueNoise.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -1683,5 +1684,14 @@ mod tests {
             clip_ok.is_none(),
             "expected valid 3D clip-space RenderShader"
         );
+    }
+
+    #[test]
+    fn build_optimize_options_decodes_blue_noise_dither() {
+        let opts = build_optimize_options(7, 1, 16, 3, 1, 0, false, 0);
+        assert_eq!(opts.dither, GifDither::BlueNoise);
+        assert_eq!(opts.dither.as_u8(), 3);
+        let fallback = build_optimize_options(7, 1, 16, 99, 1, 0, false, 0);
+        assert_eq!(fallback.dither, GifDither::None);
     }
 }

@@ -25,7 +25,9 @@ export function defaultGifOptimizeOptions(fps) {
 export function normalizeGifOptimizeOptions(opts) {
     const skipRaw = Math.max(1, Math.min(4, Math.round(opts.frameSkip)));
     const scaleRaw = Math.max(1, Math.min(4, Math.round(opts.scale)));
-    const ditherRaw = opts.dither === 1 || opts.dither === 2 ? opts.dither : 0;
+    const ditherRaw = opts.dither === 1 || opts.dither === 2 || opts.dither === 3
+        ? opts.dither
+        : 0;
     const loopRaw = Math.round(opts.loopCount);
     return {
         delayCs: Math.max(1, Math.min(65535, Math.round(opts.delayCs))),

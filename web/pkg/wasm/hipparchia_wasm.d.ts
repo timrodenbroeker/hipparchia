@@ -42,6 +42,7 @@ export class GifOptimizeSession {
     add_frame(rgba: Uint8Array | number[]): void;
     /**
      * Encode the stored raw frames using the supplied optimization parameters.
+     * `dither`: `0` = Off, `1` = Floyd, `2` = Bayer, `3` = BlueNoise.
      */
     encode(delay_cs: number, frame_skip: number, colors: number, dither: number, scale: number, lossy: number, frame_diff: boolean, loop_count: number): Uint8Array;
     /**
