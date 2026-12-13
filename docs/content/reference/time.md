@@ -1,5 +1,6 @@
 ---
 category: "Setup & lifecycle"
+example_gif: "/gifs/ref/time.gif"
 title: "time"
 description: "Return elapsed sketch time in seconds (matching `u.time` in shaders)."
 returns: "f32"

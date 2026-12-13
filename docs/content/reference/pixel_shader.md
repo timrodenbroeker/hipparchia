@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/pixel_shader.gif"
 title: "PixelShader"
 description: "Compile a WGSL fragment shader to process the current canvas framebuffer with automatic built-in uniforms, custom uniforms, canvas sampling, and a built-in WGSL helper library."
 ---

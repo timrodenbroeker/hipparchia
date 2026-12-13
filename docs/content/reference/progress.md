@@ -1,5 +1,6 @@
 ---
 category: "Setup & lifecycle"
+example_gif: "/gifs/ref/progress.gif"
 title: "progress"
 description: "Return normalized loop progress in `[0.0, 1.0)` over the duration set with `dur()` (matching `u.progress` in shaders)."
 returns: "f32"

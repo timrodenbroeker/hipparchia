@@ -1,6 +1,6 @@
 ---
 category: "Random"
-example_gif: "/gifs/ref/random_max.gif"
+example_gif: "/gifs/ref/random.gif"
 title: "random"
 description: "Random value in [0, high) — Processing's one-argument random(high) (same as random_max)."
 returns: "f32"

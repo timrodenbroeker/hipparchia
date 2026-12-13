@@ -1,5 +1,6 @@
 ---
 category: "Lists"
+example_gif: "/gifs/ref/update_and_draw.gif"
 title: "update_and_draw"
 description: "Call update() on every Thing in a mixed list, then draw() on every Thing."
 arguments:

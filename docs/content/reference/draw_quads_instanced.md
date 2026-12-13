@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/draw_quads_instanced.gif"
 title: "draw_quads_instanced"
 description: "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels."
 arguments:

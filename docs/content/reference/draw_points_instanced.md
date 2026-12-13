@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/draw_points_instanced.gif"
 title: "draw_points_instanced"
 description: "Draw instanced 1x1 pixel points using a compiled RenderShader (`PointList`)."
 arguments:

@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/buffer.gif"
 title: "Buffer"
 description: "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback."
 ---

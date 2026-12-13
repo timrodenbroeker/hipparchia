@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/draw_quads.gif"
 title: "draw_quads"
 description: "Expand each vertex of a RenderShader into a square of `size` canvas pixels centered on the vertex."
 arguments:
