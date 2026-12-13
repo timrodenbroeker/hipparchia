@@ -2,6 +2,7 @@ pub mod app;
 pub mod autocomplete;
 pub mod coach;
 pub mod coach_catalogue;
+pub mod coach_cli;
 pub mod coach_format;
 pub mod coach_models;
 pub mod coach_sidecar;

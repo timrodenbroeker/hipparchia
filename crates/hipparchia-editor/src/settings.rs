@@ -3,13 +3,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Local AI Coach inference engine choice.
+/// AI Coach inference engine choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoachEngine {
     /// Bundled `llama-server` sidecar managed automatically by the editor.
     BuiltIn,
-    /// User-managed localhost OpenAI-compatible server (Ollama, LM Studio, llama-server).
+    /// User-managed OpenAI-compatible server (Ollama, LM Studio, llama-server).
     External,
+    /// User-installed external CLI coding agent (Claude Code, OpenCode, Mistral Vibe).
+    CliAgent,
 }
 
 impl CoachEngine {
@@ -17,6 +19,7 @@ impl CoachEngine {
         match self {
             Self::BuiltIn => "builtin",
             Self::External => "external",
+            Self::CliAgent => "cli",
         }
     }
 
@@ -24,7 +27,62 @@ impl CoachEngine {
         match raw.trim().to_ascii_lowercase().as_str() {
             "builtin" | "built-in" | "bundled" | "local" => Some(Self::BuiltIn),
             "external" | "own" | "server" | "custom" => Some(Self::External),
+            "cli" | "cli-agent" | "cli_agent" | "agent" => Some(Self::CliAgent),
             _ => None,
+        }
+    }
+}
+
+/// Supported CLI coding agent tools for [`CoachEngine::CliAgent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CliAgentTool {
+    #[default]
+    Claude,
+    OpenCode,
+    MistralVibe,
+}
+
+impl CliAgentTool {
+    pub const ALL: &'static [Self] = &[Self::Claude, Self::OpenCode, Self::MistralVibe];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::MistralVibe => "mistral-vibe",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => Some(Self::Claude),
+            "opencode" | "open-code" | "open_code" => Some(Self::OpenCode),
+            "mistral-vibe" | "mistral_vibe" | "mistral" | "vibe" => Some(Self::MistralVibe),
+            _ => None,
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+            Self::MistralVibe => "Mistral Vibe",
+        }
+    }
+
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Claude => "CLAUDE",
+            Self::OpenCode => "OPENCODE",
+            Self::MistralVibe => "VIBE",
+        }
+    }
+
+    pub const fn binary_name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::MistralVibe => "vibe",
         }
     }
 }
@@ -47,9 +105,17 @@ pub struct EditorSettings {
     pub ai_disabled: bool,
     /// Whether the user has completed the one-time local AI Coach opt-in prompt.
     pub ai_opted_in: bool,
-    /// Optional configured Coach engine (`builtin` or `external`).
+    /// Optional configured Coach engine (`builtin`, `external`, or `cli`).
     /// When `None`, defaults to `BuiltIn` if a bundled `llama-server` is present, else `External`.
     pub ai_engine: Option<CoachEngine>,
+    /// Selected CLI agent tool when using [`CoachEngine::CliAgent`].
+    pub ai_cli_tool: Option<CliAgentTool>,
+    /// Optional model override passed to the selected CLI agent tool.
+    pub ai_cli_model: Option<String>,
+    /// Optional explicit path override for the selected CLI agent binary (from `[BROWSE]`).
+    pub ai_cli_path: Option<PathBuf>,
+    /// Explicit one-time cloud/external CLI agent opt-in confirmation (revocable in settings).
+    pub ai_cli_cloud_opted_in: bool,
     /// Optional configured built-in GGUF model ID (e.g. `qwen2.5-coder-1.5b`).
     pub ai_builtin_model: Option<String>,
     /// Whether experimental built-in Coach models (e.g. large / non-production license)
@@ -93,6 +159,10 @@ impl fmt::Debug for EditorSettings {
             .field("ai_disabled", &self.ai_disabled)
             .field("ai_opted_in", &self.ai_opted_in)
             .field("ai_engine", &self.ai_engine)
+            .field("ai_cli_tool", &self.ai_cli_tool)
+            .field("ai_cli_model", &self.ai_cli_model)
+            .field("ai_cli_path", &self.ai_cli_path)
+            .field("ai_cli_cloud_opted_in", &self.ai_cli_cloud_opted_in)
             .field("ai_builtin_model", &self.ai_builtin_model)
             .field("ai_experimental_models", &self.ai_experimental_models)
             .field("ai_endpoint", &self.ai_endpoint)
@@ -105,7 +175,10 @@ impl fmt::Debug for EditorSettings {
             )
             .field(
                 "ai_cf_access_client_secret",
-                &self.ai_cf_access_client_secret.as_ref().map(|_| "[REDACTED]"),
+                &self
+                    .ai_cf_access_client_secret
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
             )
             .field("ai_gpu_layers", &self.ai_gpu_layers)
             .field("ai_gpu_vram_mib", &self.ai_gpu_vram_mib)
@@ -233,6 +306,21 @@ impl EditorSettings {
                 "ai_engine" => {
                     settings.ai_engine = CoachEngine::parse(value);
                 }
+                "ai_cli_tool" => {
+                    settings.ai_cli_tool = CliAgentTool::parse(value);
+                }
+                "ai_cli_model" if !value.is_empty() => {
+                    settings.ai_cli_model = Some(value.to_string());
+                }
+                "ai_cli_path" if !value.is_empty() => {
+                    settings.ai_cli_path = Some(PathBuf::from(value));
+                }
+                "ai_cli_cloud_opted_in" => {
+                    settings.ai_cli_cloud_opted_in = matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes" | "on"
+                    );
+                }
                 "ai_builtin_model" if !value.is_empty() => {
                     settings.ai_builtin_model = Some(value.to_string());
                 }
@@ -314,6 +402,22 @@ impl EditorSettings {
         }
         if let Some(engine) = self.ai_engine {
             out.push_str(&format!("ai_engine={}\n", engine.as_str()));
+        }
+        if let Some(tool) = self.ai_cli_tool {
+            out.push_str(&format!("ai_cli_tool={}\n", tool.as_str()));
+        }
+        if let Some(model) = &self.ai_cli_model {
+            if !model.trim().is_empty() {
+                out.push_str(&format!("ai_cli_model={}\n", model.trim()));
+            }
+        }
+        if let Some(path) = &self.ai_cli_path {
+            if !path.as_os_str().is_empty() {
+                out.push_str(&format!("ai_cli_path={}\n", path.display()));
+            }
+        }
+        if self.ai_cli_cloud_opted_in {
+            out.push_str("ai_cli_cloud_opted_in=true\n");
         }
         if let Some(model) = &self.ai_builtin_model {
             if !model.trim().is_empty() {
@@ -406,7 +510,11 @@ mod tests {
             dark_mode: Some(false),
             ai_disabled: true,
             ai_opted_in: true,
-            ai_engine: Some(CoachEngine::BuiltIn),
+            ai_engine: Some(CoachEngine::CliAgent),
+            ai_cli_tool: Some(CliAgentTool::OpenCode),
+            ai_cli_model: Some("opencode/big-pickle".to_string()),
+            ai_cli_path: Some(temp.path().join("bin").join("opencode")),
+            ai_cli_cloud_opted_in: true,
             ai_builtin_model: Some("qwen2.5-coder-0.5b".to_string()),
             ai_experimental_models: true,
             ai_endpoint: Some("http://localhost:8080/v1".to_string()),
@@ -432,7 +540,11 @@ mod tests {
         assert!(raw.contains("last_open_file="));
         assert!(raw.contains("theme=light"));
         assert!(raw.contains("ai=off"));
-        assert!(raw.contains("ai_engine=builtin"));
+        assert!(raw.contains("ai_engine=cli"));
+        assert!(raw.contains("ai_cli_tool=opencode"));
+        assert!(raw.contains("ai_cli_model=opencode/big-pickle"));
+        assert!(raw.contains("ai_cli_path="));
+        assert!(raw.contains("ai_cli_cloud_opted_in=true"));
         assert!(raw.contains("ai_builtin_model=qwen2.5-coder-0.5b"));
         assert!(raw.contains("ai_experimental_models=true"));
         assert!(raw.contains("ai_endpoint=http://localhost:8080/v1"));

@@ -3,10 +3,13 @@ use crate::autocomplete::{
 };
 use crate::coach::{
     assemble_prompt_with_budget, check_server_endpoint_access, format_builtin_sidecar_exit_error,
-    format_code_diff_summary, resolve_coach_engine, spawn_coach_request, spawn_fetch_models,
-    spawn_model_download, spawn_start_sidecar, validate_server_endpoint, CoachEvent, CoachMode,
-    CoachPromptContext, CodeVerifyResult, EndpointAccessCheck, DEFAULT_COACH_ENDPOINT,
-    DEFAULT_COACH_MODEL,
+    format_code_diff_summary, resolve_coach_engine, spawn_cli_coach_request, spawn_coach_request,
+    spawn_fetch_models, spawn_model_download, spawn_probe_cli_tool, spawn_start_sidecar,
+    validate_server_endpoint, CoachEvent, CoachMode, CoachPromptContext, CodeVerifyResult,
+    EndpointAccessCheck, DEFAULT_COACH_ENDPOINT, DEFAULT_COACH_MODEL,
+};
+use crate::coach_cli::{
+    new_shared_opencode_session, reset_opencode_session, CliAgentError, SharedOpenCodeSession,
 };
 use crate::coach_format::{format_history_user_text, format_user_turn_label};
 use crate::coach_models::{
@@ -439,6 +442,7 @@ pub struct EditorApp {
     coach_allowed: bool,
     coach: CoachPaneState,
     coach_sidecar: Option<LlamaSidecar>,
+    coach_opencode_session: SharedOpenCodeSession,
     coach_tx: Sender<CoachEvent>,
     coach_rx: Receiver<CoachEvent>,
 
@@ -534,6 +538,17 @@ impl EditorApp {
                 .ai_cf_access_client_secret
                 .clone()
                 .unwrap_or_default(),
+            cli_tool: settings.ai_cli_tool.unwrap_or_default(),
+            draft_cli_tool: settings.ai_cli_tool.unwrap_or_default(),
+            cli_model: settings.ai_cli_model.clone().unwrap_or_default(),
+            draft_cli_model: settings.ai_cli_model.clone().unwrap_or_default(),
+            cli_binary_override: settings.ai_cli_path.clone(),
+            draft_cli_binary_override: settings
+                .ai_cli_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            cli_cloud_opted_in: settings.ai_cli_cloud_opted_in,
             ..CoachPaneState::default()
         };
         coach.draft_endpoint = coach.endpoint.clone();
@@ -656,6 +671,7 @@ impl EditorApp {
             coach_allowed,
             coach,
             coach_sidecar: None,
+            coach_opencode_session: new_shared_opencode_session(),
             coach_tx,
             coach_rx,
             update_config,
@@ -1508,6 +1524,14 @@ impl EditorApp {
             self.coach.draft_model = self.coach.model.clone();
             self.coach.draft_cf_access_client_id = self.coach.cf_access_client_id.clone();
             self.coach.draft_cf_access_client_secret = self.coach.cf_access_client_secret.clone();
+            self.coach.draft_cli_tool = self.coach.cli_tool;
+            self.coach.draft_cli_model = self.coach.cli_model.clone();
+            self.coach.draft_cli_binary_override = self
+                .coach
+                .cli_binary_override
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
             self.coach.pending_remote_confirm = None;
             self.coach.opt_in_error = None;
             self.coach.refresh_downloaded_models();
@@ -1524,6 +1548,7 @@ impl EditorApp {
         self.cancel_active_coach_request();
         self.cancel_active_coach_download();
         self.stop_coach_sidecar();
+        reset_opencode_session(&self.coach_opencode_session);
         self.coach.open = false;
     }
 
@@ -1533,6 +1558,7 @@ impl EditorApp {
         }
         match self.coach.engine {
             CoachEngine::BuiltIn => {
+                reset_opencode_session(&self.coach_opencode_session);
                 self.coach.server_error = None;
                 self.ensure_builtin_llama_probed();
                 if let Some(err) = self.coach.bundled_llama_error.clone() {
@@ -1551,10 +1577,32 @@ impl EditorApp {
                 }
             }
             CoachEngine::External => {
+                reset_opencode_session(&self.coach_opencode_session);
                 self.stop_coach_sidecar();
                 self.refresh_coach_models(ctx);
             }
+            CoachEngine::CliAgent => {
+                self.stop_coach_sidecar();
+                self.coach.server_error = None;
+                self.probe_cli_agent(ctx);
+            }
         }
+    }
+
+    fn probe_cli_agent(&mut self, ctx: &egui::Context) {
+        if !self.coach_allowed || !self.coach.open || self.coach.engine != CoachEngine::CliAgent {
+            return;
+        }
+        self.coach.cli_probe_id = self.coach.cli_probe_id.wrapping_add(1);
+        let probe_id = self.coach.cli_probe_id;
+        self.coach.cli_probing = true;
+        let tool = self.coach.cli_tool;
+        let explicit_override = self.coach.cli_binary_override.clone();
+        let tx = self.coach_tx.clone();
+        let ctx_clone = ctx.clone();
+        spawn_probe_cli_tool(probe_id, tool, explicit_override, tx, move || {
+            ctx_clone.request_repaint();
+        });
     }
 
     fn cancel_active_coach_request(&mut self) {
@@ -1776,6 +1824,75 @@ impl EditorApp {
         ctx: &egui::Context,
     ) {
         if !self.coach_allowed || !self.coach.open {
+            return;
+        }
+        if self.coach.engine == CoachEngine::CliAgent {
+            if !self.coach.cli_cloud_opted_in {
+                self.coach.server_error = Some(CliAgentError::OptInRequired.to_string());
+                return;
+            }
+            self.cancel_active_coach_request();
+            if mode != CoachMode::Ask {
+                self.coach.mode = mode;
+            }
+
+            let request_id = self.coach.active_request_id;
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            self.coach.cancel_flag = Some(Arc::clone(&cancel_flag));
+            self.coach.streaming = true;
+            self.coach.verifying_code = false;
+            self.coach.server_error = None;
+            self.coach.request_sketch_source = Some(self.code.clone());
+
+            let user_label = format_user_turn_label(mode, &question, focused_diagnostic.as_ref());
+            let history_user_text =
+                format_history_user_text(mode, &question, focused_diagnostic.as_ref());
+            let history = self.coach.recent_history_for_prompt();
+
+            let retry_question = question.clone();
+            let retry_diagnostic = focused_diagnostic.clone();
+            let prompt_ctx = CoachPromptContext {
+                mode,
+                question,
+                sketch_source: self.code.clone(),
+                diagnostics: self.diagnostics.clone(),
+                focused_diagnostic,
+                history,
+            };
+            let context_window = self.coach.active_context_window();
+            let assembled = assemble_prompt_with_budget(&prompt_ctx, context_window);
+            self.coach.push_turn_with_retry(
+                mode,
+                user_label,
+                history_user_text,
+                assembled.retrieved_docs.clone(),
+                retry_question,
+                retry_diagnostic,
+            );
+
+            let toolchain = self.toolchain_status.toolchain().cloned();
+            let compiler_config = self.compiler_config.clone();
+            let tx = self.coach_tx.clone();
+            let ctx_clone = ctx.clone();
+
+            spawn_cli_coach_request(
+                request_id,
+                self.coach.cli_tool,
+                self.coach.cli_binary_override.clone(),
+                self.coach.cli_cloud_opted_in,
+                self.coach.cli_model.clone(),
+                self.coach.active_sketch_key.clone(),
+                Arc::clone(&self.coach_opencode_session),
+                mode,
+                assembled,
+                toolchain,
+                compiler_config,
+                cancel_flag,
+                tx,
+                move || {
+                    ctx_clone.request_repaint();
+                },
+            );
             return;
         }
         if self.coach.engine == CoachEngine::BuiltIn {
@@ -2010,6 +2127,16 @@ impl EditorApp {
                         }
                     }
                 }
+                CoachEvent::CliProbed { probe_id, outcome } => {
+                    if probe_id != self.coach.cli_probe_id
+                        || self.coach.engine != CoachEngine::CliAgent
+                        || outcome.tool != self.coach.cli_tool
+                    {
+                        continue;
+                    }
+                    self.coach.cli_probing = false;
+                    self.coach.cli_probe = Some(outcome);
+                }
                 CoachEvent::Delta { request_id, chunk } => {
                     if request_id != self.coach.active_request_id {
                         continue;
@@ -2181,6 +2308,133 @@ impl EditorApp {
                 self.settings.ai_model = Some(model);
                 let _ = self.settings.save();
                 self.refresh_coach_models(ctx);
+            }
+            CoachAction::ConfirmOptInCli {
+                tool,
+                model,
+                binary_path,
+            } => {
+                self.stop_coach_sidecar();
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.opted_in = true;
+                self.coach.cli_cloud_opted_in = true;
+                self.coach.opt_in_dialog_open = false;
+                self.coach.opt_in_error = None;
+                self.coach.server_error = None;
+                self.coach.engine = CoachEngine::CliAgent;
+                self.coach.draft_engine = CoachEngine::CliAgent;
+                self.coach.cli_tool = tool;
+                self.coach.draft_cli_tool = tool;
+                self.coach.cli_model = model.clone();
+                self.coach.draft_cli_model = model.clone();
+                self.coach.cli_binary_override = binary_path.clone();
+                self.coach.draft_cli_binary_override = binary_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.coach.cli_probe = None;
+                self.coach.open = true;
+                self.settings.ai_opted_in = true;
+                self.settings.ai_cli_cloud_opted_in = true;
+                self.settings.ai_engine = Some(CoachEngine::CliAgent);
+                self.settings.ai_cli_tool = Some(tool);
+                self.settings.ai_cli_model = (!model.trim().is_empty()).then_some(model);
+                self.settings.ai_cli_path = binary_path;
+                let _ = self.settings.save();
+                self.probe_cli_agent(ctx);
+            }
+            CoachAction::ConfirmCliCloudOptIn => {
+                self.coach.cli_cloud_opted_in = true;
+                self.coach.server_error = None;
+                self.settings.ai_cli_cloud_opted_in = true;
+                let _ = self.settings.save();
+                self.probe_cli_agent(ctx);
+            }
+            CoachAction::RevokeCliCloudOptIn => {
+                self.cancel_active_coach_request();
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.cli_cloud_opted_in = false;
+                self.settings.ai_cli_cloud_opted_in = false;
+                let _ = self.settings.save();
+            }
+            CoachAction::SaveCliConfig {
+                tool,
+                model,
+                binary_path,
+            } => {
+                self.cancel_active_coach_request();
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.cli_tool = tool;
+                self.coach.draft_cli_tool = tool;
+                self.coach.cli_model = model.clone();
+                self.coach.draft_cli_model = model.clone();
+                self.coach.cli_binary_override = binary_path.clone();
+                self.coach.draft_cli_binary_override = binary_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.coach.cli_probe = None;
+                self.coach.server_error = None;
+                self.settings.ai_cli_tool = Some(tool);
+                self.settings.ai_cli_model = (!model.trim().is_empty()).then_some(model);
+                self.settings.ai_cli_path = binary_path;
+                let _ = self.settings.save();
+                self.probe_cli_agent(ctx);
+            }
+            CoachAction::SelectCliTool(tool) => {
+                self.cancel_active_coach_request();
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.cli_tool = tool;
+                self.coach.draft_cli_tool = tool;
+                self.coach.cli_model.clear();
+                self.coach.draft_cli_model.clear();
+                self.coach.cli_binary_override = None;
+                self.coach.draft_cli_binary_override.clear();
+                self.coach.cli_probe = None;
+                self.coach.server_error = None;
+                self.settings.ai_cli_tool = Some(tool);
+                self.settings.ai_cli_model = None;
+                self.settings.ai_cli_path = None;
+                let _ = self.settings.save();
+                self.probe_cli_agent(ctx);
+            }
+            CoachAction::SelectCliModel(model) => {
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.cli_model = model.clone();
+                self.coach.draft_cli_model = model.clone();
+                self.settings.ai_cli_model = (!model.trim().is_empty()).then_some(model);
+                let _ = self.settings.save();
+            }
+            CoachAction::BrowseCliBinary => {
+                if let Some(picked) = rfd::FileDialog::new()
+                    .set_title("Select CLI Agent Binary")
+                    .pick_file()
+                {
+                    let display = picked.display().to_string();
+                    self.coach.draft_cli_binary_override = display;
+                    if !self.coach.opt_in_dialog_open {
+                        reset_opencode_session(&self.coach_opencode_session);
+                        self.coach.cli_binary_override = Some(picked.clone());
+                        self.coach.cli_probe = None;
+                        self.coach.server_error = None;
+                        self.settings.ai_cli_path = Some(picked);
+                        let _ = self.settings.save();
+                        self.probe_cli_agent(ctx);
+                    }
+                }
+            }
+            CoachAction::ClearCliBinaryPath => {
+                reset_opencode_session(&self.coach_opencode_session);
+                self.coach.cli_binary_override = None;
+                self.coach.draft_cli_binary_override.clear();
+                self.coach.cli_probe = None;
+                self.settings.ai_cli_path = None;
+                let _ = self.settings.save();
+                self.probe_cli_agent(ctx);
+            }
+            CoachAction::RefreshCliProbe => {
+                self.coach.server_error = None;
+                self.probe_cli_agent(ctx);
             }
             CoachAction::ConfirmRemoteHost {
                 host_key,
@@ -2372,6 +2626,7 @@ impl EditorApp {
             }
             CoachAction::ClearHistory => {
                 self.cancel_active_coach_request();
+                reset_opencode_session(&self.coach_opencode_session);
                 self.coach.server_error = None;
                 self.coach.clear_current_history();
             }
@@ -4529,6 +4784,7 @@ mod tests {
             coach_allowed: false,
             coach: CoachPaneState::default(),
             coach_sidecar: None,
+            coach_opencode_session: new_shared_opencode_session(),
             coach_tx,
             coach_rx,
             update_config: UpdateConfig::runtime(),
@@ -5384,5 +5640,55 @@ mod tests {
         );
         assert_eq!(app.code, external);
         assert!(!app.dirty);
+    }
+
+    #[test]
+    fn ai_off_hides_and_disables_cli_agent_engine() {
+        let settings = EditorSettings::parse_text(
+            "ai=off\nai_opted_in=true\nai_engine=cli\nai_cli_tool=claude\nai_cli_cloud_opted_in=true\n",
+        );
+        assert!(settings.ai_disabled);
+        assert_eq!(settings.ai_engine, Some(CoachEngine::CliAgent));
+        assert!(settings.ai_cli_cloud_opted_in);
+
+        let opts = LaunchOptions::default();
+        assert!(
+            !opts.coach_allowed(&settings),
+            "ai=off must disable CLI Agent identically to BuiltIn and External"
+        );
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.coach_allowed = opts.coach_allowed(&settings);
+        app.coach.engine = CoachEngine::CliAgent;
+        app.coach.opted_in = true;
+        app.coach.cli_cloud_opted_in = true;
+
+        let ctx = egui::Context::default();
+        app.toggle_coach(&ctx);
+        assert!(!app.coach.open);
+        assert!(!app.coach.opt_in_dialog_open);
+    }
+
+    #[test]
+    fn cli_agent_submit_refuses_spawn_before_cloud_opt_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.coach_allowed = true;
+        app.coach.open = true;
+        app.coach.opted_in = true;
+        app.coach.engine = CoachEngine::CliAgent;
+        app.coach.cli_cloud_opted_in = false;
+        assert!(!app.coach.is_chat_ready());
+
+        let ctx = egui::Context::default();
+        app.submit_coach_request(CoachMode::Hint, "help".to_string(), None, &ctx);
+        assert!(!app.coach.streaming);
+        assert!(app.coach.current_turns().is_empty());
+        assert!(app
+            .coach
+            .server_error
+            .as_deref()
+            .is_some_and(|e| e.contains("opt-in required")));
     }
 }
