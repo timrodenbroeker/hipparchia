@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hipparchia_core::renderer::{create_device, Offscreen, Renderer};
 use hipparchia_core::{
     BufferElementKind, Context, DispatchDims, DitherAlgorithm, EllipseMode, GifConfig, GifMode,
-    HighlightColor, PrimitiveTopology, RectMode, StrokeCap, UniformValue, MAX_BUFFER_BYTES,
-    MAX_SIZE,
+    HighlightColor, MemoryGifEncoder, PrimitiveTopology, RectMode, StrokeCap, UniformValue,
+    MAX_BUFFER_BYTES, MAX_SIZE,
 };
 use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap};
 
@@ -379,6 +379,79 @@ impl SketchRunner {
         }
 
         Ok(())
+    }
+
+    /// Export an animated GIF in memory starting cleanly from frame 1 using a
+    /// fresh instance of the compiled wasm module (leaving live preview state
+    /// intact and performing no filesystem writes).
+    pub fn export_gif_bytes(&mut self, fps: u16, frames: u64) -> Result<Vec<u8>, SketchError> {
+        if frames == 0 {
+            return Err(SketchError::Gif("frames must be at least 1".to_string()));
+        }
+        let fps = fps.max(1);
+
+        let (mut store, instance) = instantiate_sketch(
+            &self.engine,
+            &self.module,
+            self.assets_dir.clone(),
+            self.device.clone(),
+            self.queue.clone(),
+            self.fuel_limit,
+        )?;
+
+        call_export_void(&mut store, &instance, "hp_setup", self.fuel_limit)?;
+        store.data_mut().ctx.apply_pending_size();
+        // Record export FPS in context metadata (gif_io_enabled is false, so no file I/O)
+        // so deterministic `time()` matches the export frame rate even without `save_gif(...)`.
+        store
+            .data_mut()
+            .ctx
+            .save_gif(fps, frames, GifMode::EveryFrame);
+
+        let (cw, ch) = store.data().ctx.canvas();
+        let offscreen = Offscreen::new(&self.device, (cw, ch));
+        let mut gif_encoder = MemoryGifEncoder::new(cw, ch, fps).map_err(SketchError::Gif)?;
+
+        for _ in 0..frames {
+            {
+                let ctx = &mut store.data_mut().ctx;
+                ctx.frame_count += 1;
+                ctx.check_duration();
+            }
+            call_export_void(&mut store, &instance, "hp_draw", self.fuel_limit)?;
+
+            let frame_cmds = store.data_mut().ctx.take_frame_commands();
+
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("hipparchia-export-encoder"),
+                });
+            self.renderer.render_frame(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &offscreen.texture,
+                &offscreen.view,
+                (cw, ch),
+                &frame_cmds,
+                store.data().ctx.images(),
+                store.data().ctx.buffers(),
+                store.data().ctx.textures(),
+            );
+            offscreen.encode_copy(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+            let rgba = offscreen
+                .map_readback(&self.device)
+                .map_err(SketchError::Render)?;
+
+            gif_encoder.add_frame(&rgba).map_err(SketchError::Gif)?;
+            if store.data().ctx.should_exit() {
+                break;
+            }
+        }
+
+        gif_encoder.finish().map_err(SketchError::Gif)
     }
 }
 

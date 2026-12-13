@@ -3305,7 +3305,7 @@ function renderGifPreviewModal() {
     gifPreviewImg.style.height = `${Math.round(gifPreview.height * scale)}px`;
     gifFrameSummary.textContent = `${gifPreview.frames} FRAMES @ ${gifPreview.fps} FPS`;
 }
-async function exportCurrentGif(download = true) {
+async function exportCurrentGif(download = false) {
     if (gifExporting || !runner)
         return null;
     const active = runner;
@@ -3581,7 +3581,7 @@ function renderHelpOverlayContent() {
         ["Alt+4", "[Global] Focus Output pane"],
         ["F8 / Shift+F8", "[Global] Jump to next / previous diagnostic"],
         ["j/k, Enter, Tab", "[Output] Select diagnostic, jump, Problems/Raw"],
-        ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (download + 128 KB preview)"],
+        ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (128 KB preview & download)"],
     ];
     if (aiPolicy !== "off") {
         moduleShortcuts.push(["Ctrl/Cmd+K", "[Global] Toggle opt-in AI Coach (WebGPU or remote server)"]);
@@ -4031,7 +4031,7 @@ function bindEvents() {
         // 7. GIF Export: Ctrl/Cmd+E or Alt+E
         if ((mod && !ev.shiftKey && key === "e") || (alt && key === "e")) {
             ev.preventDefault();
-            void exportCurrentGif(true);
+            void exportCurrentGif(false);
             return;
         }
         // 8. Playback: Ctrl/Cmd+P or Alt+P (Play/Pause), Alt+R (Restart), F6 (Step), Ctrl/Cmd+L or Alt+L (Loop)
@@ -4243,7 +4243,7 @@ function bindEvents() {
     btnRestart.addEventListener("click", () => void restartSketchAction());
     btnStep.addEventListener("click", () => void stepFrameAction());
     btnLoop.addEventListener("click", toggleLoopAction);
-    btnExportGif.addEventListener("click", () => void exportCurrentGif(true));
+    btnExportGif.addEventListener("click", () => void exportCurrentGif(false));
     btnGifPill.addEventListener("click", () => {
         if (gifPreview) {
             renderGifPreviewModal();
