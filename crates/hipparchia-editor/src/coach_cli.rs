@@ -18,7 +18,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(unix)]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ pub const DEFAULT_CLI_OVERALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default timeout for lightweight preflight checks (`--version`, `auth status`, `models`).
 pub const DEFAULT_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 /// Timeout for the one-time cached login-shell `PATH` probe on macOS/Linux.
+#[cfg(unix)]
 const LOGIN_SHELL_PATH_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Maximum lines kept in the per-process stderr ring buffer.
 const MAX_STDERR_LINES: usize = 40;
@@ -633,15 +636,45 @@ fn split_search_paths(raw: &OsStr, is_windows: bool) -> Vec<PathBuf> {
         std::env::split_paths(raw)
             .filter(|p| !p.as_os_str().is_empty())
             .collect()
-    } else {
-        let sep = if is_windows { ';' } else { ':' };
+    } else if is_windows {
         raw.to_string_lossy()
-            .split(sep)
+            .split(';')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .collect()
+    } else {
+        split_colon_paths_preserving_drive_letters(&raw.to_string_lossy())
     }
+}
+
+/// Splits a `:`-delimited Unix `PATH` string while keeping Windows drive prefixes (`C:\...`)
+/// intact when cross-platform tests simulate Unix discovery on a Windows host.
+fn split_colon_paths_preserving_drive_letters(text: &str) -> Vec<PathBuf> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let is_drive_colon = i == start + 1
+                && bytes[start].is_ascii_alphabetic()
+                && bytes.get(i + 1).is_some_and(|&b| b == b'\\' || b == b'/');
+            if !is_drive_colon {
+                let seg = text[start..i].trim();
+                if !seg.is_empty() {
+                    out.push(PathBuf::from(seg));
+                }
+                start = i + 1;
+            }
+        }
+        i += 1;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        out.push(PathBuf::from(tail));
+    }
+    out
 }
 
 fn resolve_explicit_path(path: &Path, is_windows: bool) -> Option<PathBuf> {
@@ -2826,9 +2859,12 @@ impl CliAgentBackend for MistralVibeBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coach::{assemble_prompt, format_coach_error, CoachMode, CoachPromptContext};
+    #[cfg(unix)]
+    use crate::coach::{assemble_prompt, CoachPromptContext};
+    use crate::coach::{format_coach_error, CoachMode};
     use crate::settings::CoachEngine;
 
+    #[cfg(unix)]
     fn sample_prompt(mode: CoachMode) -> AssembledPrompt {
         assemble_prompt(&CoachPromptContext {
             mode,
@@ -3612,6 +3648,25 @@ wait
                 );
             }
         }
+    }
+
+    #[test]
+    fn split_colon_paths_preserves_windows_drive_letters() {
+        assert_eq!(
+            split_colon_paths_preserving_drive_letters("/usr/local/bin:/opt/homebrew/bin"),
+            vec![
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+            ]
+        );
+        assert_eq!(
+            split_colon_paths_preserving_drive_letters(r"C:\Users\runner\env_path"),
+            vec![PathBuf::from(r"C:\Users\runner\env_path")]
+        );
+        assert_eq!(
+            split_colon_paths_preserving_drive_letters(r"C:\dir1:D:\dir2"),
+            vec![PathBuf::from(r"C:\dir1"), PathBuf::from(r"D:\dir2")]
+        );
     }
 
     #[test]

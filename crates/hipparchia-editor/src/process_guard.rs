@@ -467,6 +467,7 @@ impl Drop for WindowsJobObject {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
