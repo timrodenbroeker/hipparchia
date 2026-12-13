@@ -13,7 +13,7 @@
 ;   is configured in CI. Without it, the installer builds cleanly unsigned.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.1.5"
 #endif
 #ifndef StageDir
   #error "StageDir must be passed via /DStageDir=..."
