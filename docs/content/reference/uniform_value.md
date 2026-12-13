@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "UniformValue"
 description: "Value type accepted by `.uniform(name, value)` and `.set(name, value)` on PixelShader, RenderShader, and ComputeShader."
 ---
@@ -13,9 +13,9 @@ and `.set(name, value)` on [`PixelShader`](../pixel_shader/),
 | Rust type | WGSL declaration | Access in WGSL |
 |---|---|---|
 | `f32`, [`Float`](../float/) | `f32` | `u.<name>` |
-| `[f32; 2]`, [`Float2`](../float2/) (`Vec2`) | `vec2f` | `u.<name>` |
-| `[f32; 3]`, [`Float3`](../float3/) (`Vec3`) | `vec3f` | `u.<name>` |
-| `[f32; 4]`, [`Float4`](../float4/) (`Vec4`) | `vec4f` | `u.<name>` |
+| `[f32; 2]`, [`Vec2`](../vec2/) (`Float2`) | `vec2f` | `u.<name>` |
+| `[f32; 3]`, [`Vec3`](../vec3/) (`Float3`) | `vec3f` | `u.<name>` |
+| `[f32; 4]`, [`Vec4`](../vec4/) (`Float4`) | `vec4f` | `u.<name>` |
 | [`Matrix2`](../matrix2/) (`Float2x2`) | `mat2x2f` | `u.<name>` |
 | [`Matrix3`](../matrix3/) (`Float3x3`) | `mat3x3f` | `u.<name>` |
 | [`Matrix4`](../matrix4/) (`Float4x4`) | `mat4x4f` | `u.<name>` |

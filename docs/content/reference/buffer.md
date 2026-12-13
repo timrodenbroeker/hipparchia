@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "Buffer"
 description: "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback."
 ---

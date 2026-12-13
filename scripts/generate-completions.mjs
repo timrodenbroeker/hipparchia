@@ -707,6 +707,19 @@ const WGSL_KEYWORDS = [
   ["false", "false: bool", "WGSL boolean false literal."],
 ];
 
+const REF_DOC_ALIAS = new Map([
+  ["Float2", "Vec2"],
+  ["Float3", "Vec3"],
+  ["Float4", "Vec4"],
+  ["Float2x2", "Matrix2"],
+  ["Float3x3", "Matrix3"],
+  ["Float4x4", "Matrix4"],
+]);
+
+function lookupRefDoc(byTitle, name) {
+  return byTitle.get(name) || byTitle.get(REF_DOC_ALIAS.get(name));
+}
+
 function formatArgDetails(refDoc) {
   if (!refDoc) return "";
   const parts = [];
@@ -741,7 +754,7 @@ export function buildCatalogue() {
   const sortedPrelude = [...preludeNames].sort();
   for (const name of sortedPrelude) {
     const sym = symbols.get(name);
-    const refDoc = byTitle.get(sym.label) || byTitle.get(name);
+    const refDoc = lookupRefDoc(byTitle, sym.label) || lookupRefDoc(byTitle, name);
     const doc = firstSentence(sym.doc || refDoc?.description || "");
     const fullDetails = formatArgDetails(refDoc) || cleanDocText(sym.doc || "");
     const details = fullDetails === doc ? "" : fullDetails;
@@ -772,7 +785,7 @@ export function buildCatalogue() {
   // 2. Rust `::` static / enum variant items (owner -> items)
   const rustPathItems = [];
   for (const v of enumVariants) {
-    const refDoc = byTitle.get(v.owner);
+    const refDoc = lookupRefDoc(byTitle, v.owner);
     const doc = firstSentence(v.doc);
     const fullDetails = cleanDocText(v.doc);
     rustPathItems.push({
@@ -787,7 +800,7 @@ export function buildCatalogue() {
     });
   }
   for (const m of methods.filter((m) => m.isStatic)) {
-    const refDoc = byTitle.get(m.owner);
+    const refDoc = lookupRefDoc(byTitle, m.owner);
     const doc = firstSentence(m.doc);
     const fullDetails = cleanDocText(m.doc);
     rustPathItems.push({
@@ -806,7 +819,7 @@ export function buildCatalogue() {
   // 3. Rust `.` receiver methods (owner -> methods)
   const rustMethodItems = [];
   for (const m of methods.filter((m) => !m.isStatic)) {
-    const refDoc = byTitle.get(m.owner === "ThingList" ? "Thing" : m.owner);
+    const refDoc = lookupRefDoc(byTitle, m.owner === "ThingList" ? "Thing" : m.owner);
     const doc = firstSentence(m.doc);
     const fullDetails = cleanDocText(m.doc);
     rustMethodItems.push({

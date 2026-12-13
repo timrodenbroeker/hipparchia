@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "draw_triangles"
 description: "Draw triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`)."
 arguments:

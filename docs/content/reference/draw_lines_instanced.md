@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "draw_lines_instanced"
 description: "Draw instanced line segments (2 vertices per line) using a compiled RenderShader (`LineList`)."
 arguments:

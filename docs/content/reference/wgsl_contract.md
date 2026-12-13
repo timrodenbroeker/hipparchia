@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "WGSL contract"
 description: "Entry-point wrapping, uniform and binding rules, 3D clip-space depth conventions, and limits for Hipparchia WGSL shaders."
 ---

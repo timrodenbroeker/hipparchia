@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "texture_to_canvas"
 description: "Copy a Texture onto the canvas in draw order, restoring both 128-level grey and highlight pixels."
 arguments:

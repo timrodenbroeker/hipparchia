@@ -7,7 +7,7 @@ disableKinds = ["taxonomy", "term"]
 [params]
   description = "Documentation of the Hipparchia creative coding framework (Rust/WebGPU, GIF-only, 128x128 max, 128 gray levels)"
   # category order for the reference sidebar
-  ref_categories = ["Setup & lifecycle", "Input", "Console", "Color & style", "Shapes", "Images", "Modes", "Transform", "Math", "Random", "Lists", "GIF export", "Post-processing", "Constants & types"]
+  ref_categories = ["Setup & lifecycle", "Input", "Console", "Color & style", "Shapes", "Images", "Modes", "Transform", "Math", "Random", "Lists", "GIF export", "Shaders", "Post-processing", "Constants & types"]
 
 # the home page content lives in content/_index.md; the repo-root README.md
 # is a symlink to it (GitHub follows the symlink, Hugo reads the real file)

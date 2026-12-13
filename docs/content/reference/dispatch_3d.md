@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "Shaders"
 title: "dispatch_3d"
 description: "Run a ComputeShader for 3D invocations `id.x` in `0..x`, `id.y` in `0..y`, `id.z` in `0..z`."
 arguments:
