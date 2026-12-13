@@ -4257,3 +4257,56 @@ test("web editor Optimize tab HTML, worker wiring, and service worker precache s
   assert.ok(swJs.includes('"./dist/gif_optimize.js"'), "sw.js must precache gif_optimize.js");
   assert.ok(swJs.includes('"./dist/gif_worker.js"'), "sw.js must precache gif_worker.js");
 });
+
+test("web editor Optimize tab uses two-column grid, thin monochrome slider tracks, and stable modal height", () => {
+  const editorCss = fs.readFileSync(path.join(__dirname, "style.css"), "utf8");
+  const editorTs = fs.readFileSync(path.join(__dirname, "src", "editor.ts"), "utf8");
+  const editorJs = fs.readFileSync(path.join(__dirname, "dist", "editor.js"), "utf8");
+
+  assert.match(
+    editorCss,
+    /\.gif-opt-row\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*\d+px\s+minmax\(0,\s*1fr\);/,
+    "style.css must lay out .gif-opt-row as a two-column grid",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-row\s*>\s*:not\(\.gif-opt-label\)\s*\{[^}]*justify-self:\s*end;/,
+    "style.css must right-align Optimize controls in the second column",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-range::-webkit-slider-runnable-track\s*\{[^}]*height:\s*1px;/,
+    "style.css must style WebKit range sliders with a 1px horizontal track",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-range::-webkit-slider-thumb\s*\{[^}]*border:\s*1px\s+solid\s+var\(--fg\);/,
+    "style.css must style WebKit range thumbs as fg-outlined boxes",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-range::-moz-range-track\s*\{[^}]*height:\s*1px;/,
+    "style.css must style Firefox range sliders with a 1px horizontal track",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-range::-moz-range-progress\s*\{[^}]*height:\s*1px;[^}]*background:\s*var\(--fg\);/,
+    "style.css must style Firefox range filled segment with var(--fg)",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-main-layout\s*\{[^}]*min-height:\s*\d+px;/,
+    "style.css must reserve a stable min-height on .gif-main-layout across tabs",
+  );
+  assert.match(
+    editorCss,
+    /\.gif-opt-status\s*\{[^}]*text-align:\s*right;/,
+    "style.css must right-align the Target KB status line with the grid",
+  );
+  for (const [label, src] of [
+    ["src/editor.ts", editorTs],
+    ["dist/editor.js", editorJs],
+  ]) {
+    assert.match(src, /--range-pct/, `${label}: must sync --range-pct for slider track fills`);
+  }
+});

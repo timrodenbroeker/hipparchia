@@ -115,6 +115,9 @@ pub struct ExportedGifPreview {
     pub target_size_status: Option<(bool, String)>,
     pub reencoding: bool,
     pub optimize_generation: u64,
+    /// Remembered minimum body height so switching between Preview and Optimize
+    /// never jumps or spikes the modal height.
+    pub stable_body_height: f32,
 }
 
 /// User action emitted by [`show_gif_preview_window`].
@@ -263,6 +266,7 @@ pub fn export_gif_to_preview(
         target_size_status: None,
         reencoding: false,
         optimize_generation: 0,
+        stable_body_height: GIF_TAB_BODY_MIN_HEIGHT,
     })
 }
 
@@ -477,19 +481,30 @@ fn seg_button(
     .clicked()
 }
 
+const OPTIMIZE_LABEL_WIDTH: f32 = 90.0;
+const OPTIMIZE_ROW_HEIGHT: f32 = 20.0;
+const OPTIMIZE_VALUE_WIDTH: f32 = 68.0;
+const MONO_SLIDER_HANDLE_W: f32 = 8.0;
+const MONO_SLIDER_HANDLE_H: f32 = 12.0;
+const GIF_TAB_BODY_MIN_HEIGHT: f32 = 292.0;
+
+fn preview_display_size(preview: &ExportedGifPreview) -> Vec2 {
+    let max_dim = preview.width.max(preview.height) as f32;
+    let scale = if max_dim > 0.0 {
+        (256.0 / max_dim).min(4.0)
+    } else {
+        2.0
+    };
+    Vec2::new(
+        (preview.width as f32 * scale).round().max(1.0),
+        (preview.height as f32 * scale).round().max(1.0),
+    )
+}
+
 fn render_preview_image(ui: &mut egui::Ui, preview: &ExportedGifPreview, palette: MonoPalette) {
     ui.vertical_centered(|ui| {
         if let Some(tex) = &preview.texture {
-            let max_dim = preview.width.max(preview.height) as f32;
-            let scale = if max_dim > 0.0 {
-                (256.0 / max_dim).min(4.0)
-            } else {
-                2.0
-            };
-            let size = Vec2::new(
-                (preview.width as f32 * scale).round().max(1.0),
-                (preview.height as f32 * scale).round().max(1.0),
-            );
+            let size = preview_display_size(preview);
             egui::Frame::NONE
                 .stroke(Stroke::new(1.0, palette.fg))
                 .show(ui, |ui| {
@@ -497,6 +512,256 @@ fn render_preview_image(ui: &mut egui::Ui, preview: &ExportedGifPreview, palette
                 });
         }
     });
+}
+
+fn render_preview_image_centered(
+    ui: &mut egui::Ui,
+    preview: &ExportedGifPreview,
+    palette: MonoPalette,
+    box_size: Vec2,
+) {
+    let img_size = preview_display_size(preview);
+    let frame_h = img_size.y + 2.0;
+    let top_pad = ((box_size.y - frame_h) * 0.5).max(0.0).floor();
+    ui.allocate_ui_with_layout(
+        box_size,
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(box_size);
+            if top_pad > 0.0 {
+                ui.add_space(top_pad);
+            }
+            render_preview_image(ui, preview, palette);
+        },
+    );
+}
+
+/// Monochrome horizontal slider with a 1px grey full-width track line, brighter
+/// filled segment up to the handle, and a sharp square-cornered outlined box handle.
+fn mono_slider(
+    ui: &mut egui::Ui,
+    value: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+    step: u16,
+    width: f32,
+    palette: MonoPalette,
+) -> egui::Response {
+    let min = *range.start();
+    let max = (*range.end()).max(min);
+    let step = step.max(1);
+    *value = (*value).clamp(min, max);
+
+    let (rect, mut response) = ui.allocate_exact_size(
+        Vec2::new(width.max(MONO_SLIDER_HANDLE_W * 2.0), OPTIMIZE_ROW_HEIGHT),
+        egui::Sense::click_and_drag(),
+    );
+
+    let half_w = MONO_SLIDER_HANDLE_W * 0.5;
+    let track_left = rect.left() + half_w;
+    let track_right = rect.right() - half_w;
+    let track_span = (track_right - track_left).max(1.0);
+
+    if let Some(pos) = response.interact_pointer_pos() {
+        if response.clicked() || response.dragged() || response.is_pointer_button_down_on() {
+            let t = ((pos.x - track_left) / track_span).clamp(0.0, 1.0);
+            let span = f32::from(max.saturating_sub(min));
+            let raw = f32::from(min) + t * span;
+            let stepped = ((raw - f32::from(min)) / f32::from(step)).round() * f32::from(step)
+                + f32::from(min);
+            let next = (stepped.round() as u16).clamp(min, max);
+            if next != *value {
+                *value = next;
+                response.mark_changed();
+            }
+        }
+    }
+
+    if response.has_focus() {
+        let mut next = *value;
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                next = next.saturating_sub(step).max(min);
+            } else if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                next = next.saturating_add(step).min(max);
+            } else if i.key_pressed(egui::Key::Home) {
+                next = min;
+            } else if i.key_pressed(egui::Key::End) {
+                next = max;
+            }
+        });
+        if next != *value {
+            *value = next;
+            response.mark_changed();
+        }
+    }
+
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let center_y = rect.center().y;
+        let frac = if max > min {
+            f32::from(*value - min) / f32::from(max - min)
+        } else {
+            0.0
+        };
+        let handle_x = (track_left + frac * track_span).round();
+
+        // Full-width 1px grey horizontal track line
+        painter.line_segment(
+            [
+                egui::pos2(rect.left(), center_y),
+                egui::pos2(rect.right(), center_y),
+            ],
+            palette.rule(),
+        );
+
+        // Brighter filled track segment up to handle center
+        if handle_x > rect.left() {
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), center_y),
+                    egui::pos2(handle_x, center_y),
+                ],
+                palette.strong_rule(),
+            );
+        }
+
+        // White-outline (fg) square-cornered handle box sitting on the track
+        let handle_rect = egui::Rect::from_center_size(
+            egui::pos2(handle_x, center_y),
+            Vec2::new(MONO_SLIDER_HANDLE_W, MONO_SLIDER_HANDLE_H),
+        );
+        let handle_fill = if response.dragged() || response.hovered() {
+            palette.surface
+        } else {
+            palette.bg
+        };
+        let handle_stroke = if response.dragged() || response.has_focus() {
+            Stroke::new(1.5, palette.fg)
+        } else {
+            palette.strong_rule()
+        };
+        painter.rect_filled(handle_rect, egui::CornerRadius::ZERO, handle_fill);
+        painter.rect_stroke(
+            handle_rect,
+            egui::CornerRadius::ZERO,
+            handle_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    response
+}
+
+/// Two-column Optimize control row: left-aligned label in a fixed-width column,
+/// controls aligned flush to the right edge in natural left-to-right order.
+fn optimize_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    palette: MonoPalette,
+    add_controls: impl FnOnce(&mut egui::Ui),
+) {
+    let row_w = ui.available_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let right_w = (row_w - OPTIMIZE_LABEL_WIDTH - spacing).max(1.0);
+    let row_id = ui.make_persistent_id(("gif_opt_row_w", label));
+    let cached_w: Option<f32> = ui.ctx().data(|d| d.get_temp(row_id));
+
+    ui.horizontal(|ui| {
+        ui.set_min_height(OPTIMIZE_ROW_HEIGHT);
+        ui.allocate_ui_with_layout(
+            Vec2::new(OPTIMIZE_LABEL_WIDTH, OPTIMIZE_ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(OPTIMIZE_LABEL_WIDTH, OPTIMIZE_ROW_HEIGHT));
+                ui.label(RichText::new(label).color(palette.muted).small());
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(right_w, OPTIMIZE_ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(right_w, OPTIMIZE_ROW_HEIGHT));
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if let Some(w) = cached_w {
+                    let pad = (right_w - w).max(0.0);
+                    if pad > 0.0 {
+                        ui.add_space(pad);
+                    }
+                }
+                let inner = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    add_controls(ui);
+                });
+                let actual_w = inner.response.rect.width();
+                let needs_update = match cached_w {
+                    Some(prev) => (actual_w - prev).abs() > 0.5,
+                    None => true,
+                };
+                if needs_update && actual_w > 0.0 {
+                    ui.ctx().data_mut(|d| d.insert_temp(row_id, actual_w));
+                    ui.ctx().request_repaint();
+                }
+            },
+        );
+    });
+}
+
+/// Two-column Optimize slider row: left-aligned label, full-width thin-track
+/// monochrome slider, and right-aligned value readout flush to the row edge.
+fn optimize_slider_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+    step: u16,
+    format_readout: impl FnOnce(u16) -> (String, bool),
+    palette: MonoPalette,
+) -> bool {
+    let row_w = ui.available_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let right_w = (row_w - OPTIMIZE_LABEL_WIDTH - spacing).max(1.0);
+    let slider_gap = 6.0;
+    let slider_w = (right_w - OPTIMIZE_VALUE_WIDTH - slider_gap).max(40.0);
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.set_min_height(OPTIMIZE_ROW_HEIGHT);
+        ui.allocate_ui_with_layout(
+            Vec2::new(OPTIMIZE_LABEL_WIDTH, OPTIMIZE_ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(OPTIMIZE_LABEL_WIDTH, OPTIMIZE_ROW_HEIGHT));
+                ui.label(RichText::new(label).color(palette.muted).small());
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(right_w, OPTIMIZE_ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(right_w, OPTIMIZE_ROW_HEIGHT));
+                ui.spacing_mut().item_spacing.x = slider_gap;
+                if mono_slider(ui, value, range, step, slider_w, palette).changed() {
+                    changed = true;
+                }
+                let (text, muted) = format_readout(*value);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(OPTIMIZE_VALUE_WIDTH, OPTIMIZE_ROW_HEIGHT),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(Vec2::new(OPTIMIZE_VALUE_WIDTH, OPTIMIZE_ROW_HEIGHT));
+                        let color = if muted { palette.muted } else { palette.fg };
+                        ui.label(RichText::new(text).color(color).small());
+                    },
+                );
+            },
+        );
+    });
+
+    changed
 }
 
 fn render_optimize_controls(
@@ -530,8 +795,7 @@ fn render_optimize_controls(
         .unwrap_or((preview.width, preview.height));
 
     // 1. Speed (multiplier presets + frame delay in ms)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Speed:").color(palette.muted).small());
+    optimize_row(ui, "Speed:", palette, |ui| {
         let current_speed = effective_speed_multiplier(
             base_fps,
             preview.options.delay_cs,
@@ -547,30 +811,29 @@ fn render_optimize_controls(
             }
         }
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Delay:").color(palette.muted).small());
-        let mut delay_ms = preview.options.delay_ms();
-        let resp = ui.add(
-            egui::Slider::new(&mut delay_ms, 10..=1000)
-                .step_by(10.0)
-                .suffix(" ms"),
+    let mut delay_ms = preview.options.delay_ms().clamp(10, 1000) as u16;
+    if optimize_slider_row(
+        ui,
+        "Delay:",
+        &mut delay_ms,
+        10..=1000,
+        10,
+        |v| (format!("{v} ms"), false),
+        palette,
+    ) {
+        preview.options.delay_cs = ((delay_ms + 5) / 10).clamp(1, 100);
+        preview.speed_multiplier = effective_speed_multiplier(
+            base_fps,
+            preview.options.delay_cs,
+            preview.options.frame_skip,
         );
-        if resp.changed() {
-            preview.options.delay_cs = ((delay_ms + 5) / 10).clamp(1, 100) as u16;
-            preview.speed_multiplier = effective_speed_multiplier(
-                base_fps,
-                preview.options.delay_cs,
-                preview.options.frame_skip,
-            );
-            changed = true;
-        }
-    });
+        changed = true;
+    }
 
     ui.add_space(2.0);
 
     // 2. Frame skipping (keep every Nth frame: 1, 2, 3, 4)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Keep frames:").color(palette.muted).small());
+    optimize_row(ui, "Keep frames:", palette, |ui| {
         for (skip, label) in [(1u8, "All"), (2, "1/2"), (3, "1/3"), (4, "1/4")] {
             let enabled = skip == 1 || src_frames > 1;
             if seg_button(
@@ -606,21 +869,22 @@ fn render_optimize_controls(
     ui.add_space(2.0);
 
     // 3. Colours (2..=128 gray levels; highlight spot color preserved)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Colours:").color(palette.muted).small());
-        let mut colors = preview.options.colors;
-        if ui
-            .add(egui::Slider::new(&mut colors, 2..=128).suffix(" grays"))
-            .changed()
-        {
-            preview.options.colors = colors;
-            changed = true;
-        }
-    });
+    let mut colors = u16::from(preview.options.colors);
+    if optimize_slider_row(
+        ui,
+        "Colours:",
+        &mut colors,
+        2..=128,
+        1,
+        |v| (format!("{v} grays"), false),
+        palette,
+    ) {
+        preview.options.colors = colors as u8;
+        changed = true;
+    }
 
     // 4. Dithering (Off / Floyd / Bayer / BlueNoise)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Dither:").color(palette.muted).small());
+    optimize_row(ui, "Dither:", palette, |ui| {
         for d in [
             GifDither::None,
             GifDither::Floyd,
@@ -639,8 +903,7 @@ fn render_optimize_controls(
     ui.add_space(2.0);
 
     // 5. Scale (whole-number multiples 1x, 2x, 3x, 4x)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Scale:").color(palette.muted).small());
+    optimize_row(ui, "Scale:", palette, |ui| {
         for s in 1u8..=4 {
             let label = format!("{s}x");
             if seg_button(ui, &label, preview.options.scale == s, true, palette)
@@ -661,21 +924,28 @@ fn render_optimize_controls(
     ui.add_space(2.0);
 
     // 6. Lossy compression (0 = off ..= 200)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Lossy:").color(palette.muted).small());
-        let mut lossy = preview.options.lossy;
-        if ui.add(egui::Slider::new(&mut lossy, 0..=200)).changed() {
-            preview.options.lossy = lossy;
-            changed = true;
-        }
-        if preview.options.lossy == 0 {
-            ui.label(RichText::new("(off)").color(palette.muted).small());
-        }
-    });
+    let mut lossy = u16::from(preview.options.lossy);
+    if optimize_slider_row(
+        ui,
+        "Lossy:",
+        &mut lossy,
+        0..=200,
+        1,
+        |v| {
+            if v == 0 {
+                ("off".to_string(), true)
+            } else {
+                (format!("{v}"), false)
+            }
+        },
+        palette,
+    ) {
+        preview.options.lossy = lossy as u8;
+        changed = true;
+    }
 
     // 7. Frame differencing / transparency optimization (lossless)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Frame diff:").color(palette.muted).small());
+    optimize_row(ui, "Frame diff:", palette, |ui| {
         let label = if preview.options.frame_diff {
             "[ON: transparency diff]"
         } else {
@@ -690,8 +960,7 @@ fn render_optimize_controls(
     ui.add_space(2.0);
 
     // 8. Loop (Forever or N times)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Loop:").color(palette.muted).small());
+    optimize_row(ui, "Loop:", palette, |ui| {
         let is_forever = matches!(preview.options.loop_count, GifLoop::Forever);
         if seg_button(ui, "Forever", is_forever, true, palette) && !is_forever {
             preview.options.loop_count = GifLoop::Forever;
@@ -720,11 +989,10 @@ fn render_optimize_controls(
     ui.add_space(4.0);
 
     // 9. Target size (KB) auto-picker (prefilled to Hipparchia's 128 KB budget)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Target KB:").color(palette.muted).small());
+    optimize_row(ui, "Target KB:", palette, |ui| {
         let input_resp = ui.add(
             egui::TextEdit::singleline(&mut preview.target_size_kb_input)
-                .desired_width(56.0)
+                .desired_width(52.0)
                 .hint_text("128"),
         );
         if input_resp.changed() {
@@ -761,26 +1029,33 @@ fn render_optimize_controls(
         }
     });
 
-    if let Some((fits, summary)) = &preview.target_size_status {
-        let color = MonoPalette::gif_budget_color(*fits, palette.dark_mode);
-        ui.add(egui::Label::new(RichText::new(summary).color(color).small()).wrap());
-    } else if let Some(target_bytes) = parse_target_size_kb(&preview.target_size_kb_input) {
-        let fits_now = preview.file_size <= target_bytes;
-        let color = MonoPalette::gif_budget_color(fits_now, palette.dark_mode);
-        let msg = if fits_now {
-            format!(
-                "Fits target ({} <= {})",
-                format_kb(preview.file_size),
-                format_kb(target_bytes)
-            )
+    let status_line: Option<(bool, String)> =
+        if let Some((fits, summary)) = &preview.target_size_status {
+            Some((*fits, summary.clone()))
+        } else if let Some(target_bytes) = parse_target_size_kb(&preview.target_size_kb_input) {
+            let fits_now = preview.file_size <= target_bytes;
+            let msg = if fits_now {
+                format!(
+                    "Fits target ({} <= {})",
+                    format_kb(preview.file_size),
+                    format_kb(target_bytes)
+                )
+            } else {
+                format!(
+                    "Over target ({} > {}) — click [FIT TO TARGET]",
+                    format_kb(preview.file_size),
+                    format_kb(target_bytes)
+                )
+            };
+            Some((fits_now, msg))
         } else {
-            format!(
-                "Over target ({} > {}) — click [FIT TO TARGET]",
-                format_kb(preview.file_size),
-                format_kb(target_bytes)
-            )
+            None
         };
-        ui.add(egui::Label::new(RichText::new(msg).color(color).small()).wrap());
+    if let Some((fits, msg)) = status_line {
+        let color = MonoPalette::gif_budget_color(fits, palette.dark_mode);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.add(egui::Label::new(RichText::new(msg).color(color).small()).wrap());
+        });
     }
 
     if let Some(action) = fit_action {
@@ -818,14 +1093,17 @@ pub fn show_gif_preview_window(
         .stroke(palette.strong_rule())
         .inner_margin(Margin::same(8));
 
+    let active_tab = preview.active_tab;
     let viewport_w = ctx.content_rect().width().max(320.0);
-    let desired_w = match preview.active_tab {
+    let desired_w = match active_tab {
         GifPreviewTab::Preview => 380.0_f32.min(viewport_w - 24.0),
-        GifPreviewTab::Optimize => 680.0_f32.min(viewport_w - 24.0),
+        GifPreviewTab::Optimize => 700.0_f32.min(viewport_w - 24.0),
     };
     let inner_w = (desired_w - frame.total_margin().sum().x).max(260.0);
+    let body_min_h = preview.stable_body_height.max(GIF_TAB_BODY_MIN_HEIGHT);
 
     let mut close_clicked = false;
+    let mut pending_tab: Option<GifPreviewTab> = None;
     let mut action: Option<GifPreviewAction> = None;
 
     egui::Window::new("GIF EXPORT PREVIEW")
@@ -870,18 +1148,20 @@ pub fn show_gif_preview_window(
                 if tab_button(
                     ui,
                     "Preview",
-                    preview.active_tab == GifPreviewTab::Preview,
+                    active_tab == GifPreviewTab::Preview,
                     palette,
-                ) {
-                    preview.active_tab = GifPreviewTab::Preview;
+                ) && active_tab != GifPreviewTab::Preview
+                {
+                    pending_tab = Some(GifPreviewTab::Preview);
                 }
                 if tab_button(
                     ui,
                     "Optimize",
-                    preview.active_tab == GifPreviewTab::Optimize,
+                    active_tab == GifPreviewTab::Optimize,
                     palette,
-                ) {
-                    preview.active_tab = GifPreviewTab::Optimize;
+                ) && active_tab != GifPreviewTab::Optimize
+                {
+                    pending_tab = Some(GifPreviewTab::Optimize);
                 }
                 if preview.reencoding {
                     ui.label(RichText::new("[RE-ENCODING...]").color(palette.muted).small());
@@ -955,19 +1235,29 @@ pub fn show_gif_preview_window(
             thin_hrule(ui, palette);
             ui.add_space(6.0);
 
-            match preview.active_tab {
+            match active_tab {
                 GifPreviewTab::Preview => {
-                    render_preview_image(ui, preview, palette);
+                    render_preview_image_centered(
+                        ui,
+                        preview,
+                        palette,
+                        Vec2::new(inner_w, body_min_h),
+                    );
                 }
                 GifPreviewTab::Optimize => {
                     if inner_w >= 560.0 {
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui(Vec2::new(268.0, 0.0), |ui| {
-                                ui.set_min_width(268.0);
-                                render_preview_image(ui, preview, palette);
-                            });
+                        let body_resp = ui.horizontal_top(|ui| {
+                            render_preview_image_centered(
+                                ui,
+                                preview,
+                                palette,
+                                Vec2::new(268.0, body_min_h),
+                            );
                             ui.add_space(8.0);
+                            let controls_w = ui.available_width().max(260.0);
                             ui.vertical(|ui| {
+                                ui.set_width(controls_w);
+                                ui.set_min_height(body_min_h);
                                 if let Some(opt_action) =
                                     render_optimize_controls(ui, preview, palette)
                                 {
@@ -975,14 +1265,22 @@ pub fn show_gif_preview_window(
                                 }
                             });
                         });
+                        let measured_h = body_resp.response.rect.height();
+                        if measured_h > preview.stable_body_height + 0.5 {
+                            preview.stable_body_height = measured_h;
+                        }
                     } else {
                         render_preview_image(ui, preview, palette);
                         ui.add_space(6.0);
                         thin_hrule(ui, palette);
                         ui.add_space(6.0);
-                        if let Some(opt_action) = render_optimize_controls(ui, preview, palette) {
-                            action = Some(opt_action);
-                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(inner_w);
+                            if let Some(opt_action) = render_optimize_controls(ui, preview, palette)
+                            {
+                                action = Some(opt_action);
+                            }
+                        });
                     }
                 }
             }
@@ -1029,6 +1327,12 @@ pub fn show_gif_preview_window(
                 });
             });
         });
+
+    if let Some(next_tab) = pending_tab {
+        preview.active_tab = next_tab;
+        ctx.request_discard("gif preview tab switch");
+        ctx.request_repaint();
+    }
 
     if close_clicked {
         *open = false;
@@ -1186,6 +1490,7 @@ mod tests {
             target_size_status: None,
             reencoding: false,
             optimize_generation: 0,
+            stable_body_height: GIF_TAB_BODY_MIN_HEIGHT,
         }
     }
 
@@ -1458,6 +1763,474 @@ mod tests {
         assert_eq!(parse_target_size_kb("0.5"), Some(512));
         assert_eq!(parse_target_size_kb(""), None);
         assert_eq!(parse_target_size_kb("-5"), None);
+    }
+
+    fn find_window_outer_rect(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, best: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rs) => {
+                    if rs.rect.width() >= 250.0 && rs.rect.height() >= 200.0 {
+                        let area = rs.rect.width() * rs.rect.height();
+                        let best_area = best.map_or(0.0, |r| r.width() * r.height());
+                        if area > best_area {
+                            *best = Some(rs.rect);
+                        }
+                    }
+                }
+                egui::Shape::Vec(children) => {
+                    for ch in children {
+                        visit(ch, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut best = None;
+        for cs in shapes {
+            visit(&cs.shape, &mut best);
+        }
+        best
+    }
+
+    #[test]
+    fn tab_switch_keeps_window_height_stable_without_spike() {
+        let ctx = egui::Context::default();
+        crate::theme::install_embedded_font(&ctx);
+        let palette = crate::theme::apply_theme(&ctx, true);
+        let mut preview = make_synthetic_preview(8);
+        let mut open = true;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1000.0, 800.0));
+
+        let run_frame = |ctx: &egui::Context,
+                         preview: &mut ExportedGifPreview,
+                         open: &mut bool,
+                         events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = show_gif_preview_window(ui.ctx(), preview, open, true, palette);
+                },
+            );
+            let win_rect = find_window_outer_rect(&out.shapes);
+            out.textures_delta.clear();
+            (out, win_rect)
+        };
+
+        // Settle Preview tab
+        let mut prev_out = None;
+        let mut prev_rect = None;
+        for _ in 0..3 {
+            let (out, rect) = run_frame(&ctx, &mut preview, &mut open, vec![]);
+            prev_out = Some(out);
+            prev_rect = rect;
+        }
+        let prev_out = prev_out.unwrap();
+        let preview_settled = prev_rect.expect("preview window rect");
+
+        let opt_tab_pos = prev_out
+            .shapes
+            .iter()
+            .find_map(|c| find_text_center(std::slice::from_ref(&c.shape), "Optimize"))
+            .expect("Optimize tab button");
+
+        // Click Optimize and observe click frame + following frames
+        let (_, click_opt_rect) = run_frame(
+            &ctx,
+            &mut preview,
+            &mut open,
+            vec![
+                egui::Event::PointerMoved(opt_tab_pos),
+                egui::Event::PointerButton {
+                    pos: opt_tab_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: opt_tab_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, opt_f1_rect) = run_frame(&ctx, &mut preview, &mut open, vec![]);
+        let (opt_out, opt_f2_rect) = run_frame(&ctx, &mut preview, &mut open, vec![]);
+
+        let prev_tab_pos = opt_out
+            .shapes
+            .iter()
+            .find_map(|c| find_text_center(std::slice::from_ref(&c.shape), "Preview"))
+            .expect("Preview tab button");
+
+        // Click Preview and observe click frame + following frames
+        let (_, click_prev_rect) = run_frame(
+            &ctx,
+            &mut preview,
+            &mut open,
+            vec![
+                egui::Event::PointerMoved(prev_tab_pos),
+                egui::Event::PointerButton {
+                    pos: prev_tab_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: prev_tab_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, back_f1_rect) = run_frame(&ctx, &mut preview, &mut open, vec![]);
+        let (_, back_f2_rect) = run_frame(&ctx, &mut preview, &mut open, vec![]);
+
+        let heights = [
+            ("preview_settled", preview_settled),
+            ("click_opt", click_opt_rect.unwrap()),
+            ("opt_f1", opt_f1_rect.unwrap()),
+            ("opt_f2", opt_f2_rect.unwrap()),
+            ("click_prev", click_prev_rect.unwrap()),
+            ("back_f1", back_f1_rect.unwrap()),
+            ("back_f2", back_f2_rect.unwrap()),
+        ];
+        let base_h = preview_settled.height();
+        let base_top = preview_settled.top();
+        for (name, r) in &heights {
+            assert!(
+                (r.height() - base_h).abs() <= 1.0,
+                "{name} height {:.1} differed from baseline {:.1} (rect={r:?})",
+                r.height(),
+                base_h
+            );
+            assert!(
+                (r.top() - base_top).abs() <= 1.0,
+                "{name} top {:.1} shifted from baseline {:.1} (rect={r:?})",
+                r.top(),
+                base_top
+            );
+        }
+
+        // Also verify with a full 256px-displayed preview and 2-line over-target status
+        let mut big_preview = make_synthetic_preview(4);
+        big_preview.width = 128;
+        big_preview.height = 128;
+        big_preview.file_size = 150 * 1024;
+        let big_ctx = egui::Context::default();
+        crate::theme::install_embedded_font(&big_ctx);
+        let _ = crate::theme::apply_theme(&big_ctx, true);
+        let mut big_open = true;
+        let mut big_prev_rect = None;
+        for _ in 0..3 {
+            let (_, r) = run_frame(&big_ctx, &mut big_preview, &mut big_open, vec![]);
+            big_prev_rect = r;
+        }
+        big_preview.active_tab = GifPreviewTab::Optimize;
+        let mut big_opt_rect = None;
+        for _ in 0..3 {
+            let (_, r) = run_frame(&big_ctx, &mut big_preview, &mut big_open, vec![]);
+            big_opt_rect = r;
+        }
+        let bp = big_prev_rect.expect("big preview rect");
+        let bo = big_opt_rect.expect("big optimize rect");
+        assert!(
+            (bp.height() - bo.height()).abs() <= 1.0,
+            "128x128 over-target Preview ({:.1}) and Optimize ({:.1}) heights must match",
+            bp.height(),
+            bo.height()
+        );
+    }
+
+    fn collect_text_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                    ));
+                }
+                egui::Shape::Vec(children) => {
+                    for ch in children {
+                        visit(ch, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            visit(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    fn collect_line_segments(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> Vec<([egui::Pos2; 2], Stroke)> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<([egui::Pos2; 2], Stroke)>) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } => {
+                    out.push((*points, *stroke));
+                }
+                egui::Shape::Vec(children) => {
+                    for ch in children {
+                        visit(ch, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            visit(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    fn collect_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::RectShape> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(rs) => out.push(rs.clone()),
+                egui::Shape::Vec(children) => {
+                    for ch in children {
+                        visit(ch, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            visit(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn optimize_tab_aligns_two_column_grid_and_paints_monochrome_slider_tracks() {
+        for dark_mode in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme::install_embedded_font(&ctx);
+            let palette = crate::theme::apply_theme(&ctx, dark_mode);
+            let mut preview = make_synthetic_preview(8);
+            preview.active_tab = GifPreviewTab::Optimize;
+            let mut open = true;
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1000.0, 800.0));
+
+            let mut out = None;
+            for _ in 0..3 {
+                let mut frame_out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show_gif_preview_window(
+                            ui.ctx(),
+                            &mut preview,
+                            &mut open,
+                            true,
+                            palette,
+                        );
+                    },
+                );
+                frame_out.textures_delta.clear();
+                out = Some(frame_out);
+            }
+            let out = out.unwrap();
+            let texts = collect_text_rects(&out.shapes);
+            let lines = collect_line_segments(&out.shapes);
+            let rects = collect_rects(&out.shapes);
+            let win_rect = find_window_outer_rect(&out.shapes).expect("window outer rect");
+
+            // 1. All Optimize row labels share the exact same left X column
+            let labels = [
+                "Speed:",
+                "Delay:",
+                "Keep frames:",
+                "Colours:",
+                "Dither:",
+                "Scale:",
+                "Lossy:",
+                "Frame diff:",
+                "Loop:",
+                "Target KB:",
+            ];
+            let label_rects: Vec<(&str, egui::Rect)> = labels
+                .iter()
+                .map(|&lbl| {
+                    let r = texts
+                        .iter()
+                        .find(|(t, _)| t == lbl)
+                        .unwrap_or_else(|| panic!("missing label {lbl}"))
+                        .1;
+                    (lbl, r)
+                })
+                .collect();
+            let col_left = label_rects[0].1.left();
+            for (lbl, r) in &label_rects {
+                assert!(
+                    (r.left() - col_left).abs() <= 1.0,
+                    "label {lbl} left {:.1} did not align with Speed: left {:.1} (dark={dark_mode})",
+                    r.left(),
+                    col_left
+                );
+            }
+
+            // 2. Dither buttons stay in natural left-to-right order (Off < Floyd < Bayer < BlueNoise)
+            let dither_x: Vec<f32> = ["Off", "Floyd", "Bayer", "BlueNoise"]
+                .iter()
+                .map(|&btn| {
+                    texts
+                        .iter()
+                        .find(|(t, _)| t == btn)
+                        .unwrap_or_else(|| panic!("missing dither button {btn}"))
+                        .1
+                        .left()
+                })
+                .collect();
+            for pair in dither_x.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "Dither buttons must stay left-to-right: {dither_x:?}"
+                );
+            }
+
+            // 3. Right-edge alignment: slider readouts, parenthetical readouts, rightmost buttons, and status line
+            let inner_right = win_rect.right() - 9.0; // Frame inner_margin (8) + 1px stroke
+            for needle in [
+                "70 ms",
+                "(8f)",
+                "128 grays",
+                "(16x16)",
+                "off",
+                "Fits target",
+            ] {
+                let r = texts
+                    .iter()
+                    .find(|(t, _)| t.starts_with(needle))
+                    .unwrap_or_else(|| panic!("missing right-aligned text {needle}"))
+                    .1;
+                assert!(
+                    (r.right() - inner_right).abs() <= 2.5,
+                    "text '{needle}' right {:.1} should align near inner_right {:.1} (win={win_rect:?}, col_left={col_left:.1}, dark={dark_mode})",
+                    r.right(),
+                    inner_right
+                );
+            }
+            for btn_label in ["BlueNoise", "[OFF]", "N times", "[RESET]"] {
+                let text_rect = texts
+                    .iter()
+                    .find(|(t, _)| t == btn_label)
+                    .unwrap_or_else(|| panic!("missing rightmost button {btn_label}"))
+                    .1;
+                let btn_rect = rects
+                    .iter()
+                    .find(|rs| {
+                        rs.rect.contains(text_rect.center())
+                            && rs.rect.height() <= 26.0
+                            && rs.rect.width() >= text_rect.width()
+                    })
+                    .unwrap_or_else(|| panic!("missing button frame for {btn_label}"))
+                    .rect;
+                assert!(
+                    (btn_rect.right() - inner_right).abs() <= 2.5,
+                    "button '{btn_label}' right {:.1} should align near inner_right {:.1} (dark={dark_mode})",
+                    btn_rect.right(),
+                    inner_right
+                );
+            }
+
+            // 4. All three sliders (Delay, Colours, Lossy) paint a 1px grey horizontal track and square handle
+            let slider_rows = ["Delay:", "Colours:", "Lossy:"];
+            for lbl in slider_rows {
+                let lbl_rect = label_rects.iter().find(|(l, _)| *l == lbl).unwrap().1;
+                let track = lines.iter().find(|([a, b], stroke)| {
+                    (a.y - b.y).abs() < 0.5
+                        && (a.y - lbl_rect.center().y).abs() <= 4.0
+                        && (b.x - a.x) >= 80.0
+                        && stroke.color == palette.muted
+                        && (stroke.width - 1.0).abs() < 0.1
+                });
+                let ([t0, t1], _) = track.unwrap_or_else(|| {
+                    panic!("expected 1px grey slider track on row {lbl} (dark={dark_mode})")
+                });
+                let handle = rects.iter().find(|rs| {
+                    (rs.rect.center().y - t0.y).abs() <= 1.5
+                        && rs.rect.center().x >= t0.x - 1.0
+                        && rs.rect.center().x <= t1.x + 1.0
+                        && (rs.rect.width() - MONO_SLIDER_HANDLE_W).abs() <= 0.5
+                        && (rs.rect.height() - MONO_SLIDER_HANDLE_H).abs() <= 0.5
+                        && rs.corner_radius == egui::CornerRadius::ZERO
+                        && rs.stroke.color == palette.fg
+                });
+                assert!(
+                    handle.is_some(),
+                    "expected square fg-outlined slider handle on row {lbl} (dark={dark_mode})"
+                );
+            }
+
+            // 5. Clicking on the Colours slider track updates colors and emits Reencode
+            let colors_lbl = label_rects
+                .iter()
+                .find(|(l, _)| *l == "Colours:")
+                .unwrap()
+                .1;
+            let ([ct0, ct1], _) = lines
+                .iter()
+                .find(|([a, b], stroke)| {
+                    (a.y - b.y).abs() < 0.5
+                        && (a.y - colors_lbl.center().y).abs() <= 4.0
+                        && (b.x - a.x) >= 80.0
+                        && stroke.color == palette.muted
+                })
+                .expect("Colours slider track");
+            let click_mid = egui::pos2((ct0.x + ct1.x) * 0.5, ct0.y);
+            let mut slider_action = None;
+            let mut click_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(click_mid),
+                        egui::Event::PointerButton {
+                            pos: click_mid,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: click_mid,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    slider_action =
+                        show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+                },
+            );
+            click_out.textures_delta.clear();
+            match slider_action {
+                Some(GifPreviewAction::Reencode(opts)) => {
+                    assert!(
+                        opts.colors < 128 && opts.colors > 2,
+                        "clicking midpoint of Colours slider should pick mid value, got {}",
+                        opts.colors
+                    );
+                }
+                other => panic!("expected Reencode from Colours slider click, got {other:?}"),
+            }
+        }
     }
 
     #[test]
