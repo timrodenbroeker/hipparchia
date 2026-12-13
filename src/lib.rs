@@ -44,7 +44,7 @@ mod blit;
 
 pub use hipparchia_core::{
     background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, cos, dispatch,
-    dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+    dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced, draw_points,
     draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
     draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
     highlight, image, image_size, is_recording_gif, line, list, log, map, mouse_pressed, mouse_x,

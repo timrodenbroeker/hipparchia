@@ -855,6 +855,7 @@ pub fn encode_gif_optimized(
                     h,
                     DitherAlgorithm::Floyd,
                     opts.colors,
+                    (0, 0),
                 );
             }
             GifDither::Bayer => {
@@ -865,6 +866,7 @@ pub fn encode_gif_optimized(
                     h,
                     DitherAlgorithm::Bayer,
                     opts.colors,
+                    (0, 0),
                 );
             }
             GifDither::BlueNoise => {
@@ -875,6 +877,7 @@ pub fn encode_gif_optimized(
                     h,
                     DitherAlgorithm::BlueNoise,
                     opts.colors,
+                    (0, 0),
                 );
             }
             GifDither::None => {

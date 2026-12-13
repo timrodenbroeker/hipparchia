@@ -534,7 +534,7 @@ test("completion_catalogue.rs and completion_catalogue.ts match generator verbat
   );
 
   // Spot-check prelude functions, enum variants, methods, 76 WGSL helpers, 6 uniforms
-  for (const name of ["rect", "fill", "background", "draw_shader", "PixelShader", "list!", "sketch!"]) {
+  for (const name of ["rect", "fill", "background", "dither", "dither_offset", "draw_shader", "PixelShader", "list!", "sketch!"]) {
     assert.ok(RUST_ITEMS.some((i) => i.label === name), `missing Rust item ${name}`);
   }
   assert.ok(RUST_PATH_ITEMS.some((p) => p.owner === "HighlightColor" && p.label === "Red"));

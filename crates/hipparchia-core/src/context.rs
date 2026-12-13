@@ -126,6 +126,8 @@ pub struct Context {
     pub(crate) duration: Option<u64>,
     /// Active dithering (algorithm + color count 2..=16), set by `dither()`.
     pub(crate) dither: Option<(DitherAlgorithm, u8)>,
+    /// Ordered dither pattern offset in pixels, set by `dither_offset()`.
+    pub(crate) dither_offset: (i32, i32),
     /// Set by the window runner when "s" is pressed: record the next frame
     /// into an active [`crate::gif::GifMode::OnKey`] GIF recording.
     pub(crate) gif_frame_requested: bool,
@@ -215,6 +217,7 @@ impl Context {
             should_exit: false,
             duration: None,
             dither: None,
+            dither_offset: (0, 0),
             gif_frame_requested: false,
             assets_dir: None,
             captured_logs: None,
@@ -277,6 +280,7 @@ impl Context {
             should_exit: false,
             duration: None,
             dither: None,
+            dither_offset: (0, 0),
             gif_frame_requested: false,
             assets_dir: None,
             captured_logs: None,
@@ -416,6 +420,11 @@ impl Context {
     /// Configured dithering algorithm and color count (set via [`Context::dither`]), if any.
     pub fn dither_config(&self) -> Option<(DitherAlgorithm, u8)> {
         self.dither
+    }
+
+    /// Configured ordered dither pattern offset in pixels (set via [`Context::dither_offset`]).
+    pub fn dither_offset_config(&self) -> (i32, i32) {
+        self.dither_offset
     }
 
     /// Set the sketch name used for auto-named GIF exports (`<name>-1.gif`, ...).
@@ -570,6 +579,7 @@ impl Context {
             clear,
             steps,
             dither: self.dither,
+            dither_offset: self.dither_offset,
         }
     }
 

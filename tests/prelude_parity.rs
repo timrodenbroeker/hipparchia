@@ -91,6 +91,7 @@ macro_rules! check_prelude_api {
 
                 // Post-processing
                 let _: fn(DitherAlgorithm, u8) = dither;
+                let _: fn(i32, i32) = dither_offset;
 
                 // GPU (shaders, compute, buffers & textures)
                 let _: fn(&PixelShader) = draw_shader;

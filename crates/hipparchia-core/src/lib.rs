@@ -28,7 +28,7 @@ mod values;
 
 pub use api::{
     background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
-    dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+    dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced, draw_points,
     draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
     draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
     highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y,
@@ -71,13 +71,13 @@ pub use values::{
 pub mod prelude {
     pub use crate::api::{
         background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
-        dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
-        draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
-        draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
-        highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y,
-        no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif, save_gif_to,
-        scale, scale_uniform, size, square, stroke, stroke_cap, stroke_weight, texture_to_canvas,
-        time, translate, width, zoom,
+        dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced,
+        draw_points, draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader,
+        draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
+        frame_count, height, highlight, image, image_size, is_recording_gif, line, log,
+        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode,
+        rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap,
+        stroke_weight, texture_to_canvas, time, translate, width, zoom,
     };
     pub use crate::buffer::{Buffer, BufferElement};
     pub use crate::color::{HighlightColor, StrokeCap};

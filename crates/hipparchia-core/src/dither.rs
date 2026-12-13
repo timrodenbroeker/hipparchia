@@ -1,10 +1,10 @@
 //! Post-process dithering: quantize every frame to 2..=16 gray levels, either
 //! by error diffusion (Floyd-Steinberg) or ordered dithering (4x4 Bayer matrix
-//! or 64x64 tileable blue-noise threshold map). The dithered canvas is what the
+//! or 128x128 tileable blue-noise threshold map). The dithered canvas is what the
 //! window shows and what the GIF records.
 
 use crate::context::Context;
-use crate::dither_blue_noise::{BLUE_NOISE_64, BLUE_NOISE_MASK, BLUE_NOISE_SIZE};
+use crate::dither_blue_noise::{BLUE_NOISE_128, BLUE_NOISE_MASK, BLUE_NOISE_SIZE};
 
 /// Dithering algorithm used by [`Context::dither`].
 #[repr(u32)]
@@ -14,7 +14,7 @@ pub enum DitherAlgorithm {
     Floyd = 0,
     /// Ordered dithering with a 4x4 Bayer matrix (regular pattern).
     Bayer = 1,
-    /// Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).
+    /// Ordered dithering with a 128x128 tileable blue-noise threshold map (smooth, flicker-free animation).
     BlueNoise = 2,
 }
 
@@ -36,6 +36,14 @@ impl Context {
     /// preview window and the exported GIF.
     pub fn dither(&mut self, algorithm: DitherAlgorithm, colors: u8) {
         self.dither = Some((algorithm, colors.clamp(2, 16)));
+    }
+
+    /// Shift the ordered dither threshold map (`Bayer` and `BlueNoise`) by
+    /// `(x, y)` pixels with wraparound over the tile. Useful for keeping the
+    /// dither pattern locked to scrolling or panning content. Ignored by
+    /// `DitherAlgorithm::Floyd`.
+    pub fn dither_offset(&mut self, x: i32, y: i32) {
+        self.dither_offset = (x, y);
     }
 }
 
@@ -77,7 +85,20 @@ pub(crate) fn quantization_palette_levels(colors: u8) -> Vec<u8> {
 /// Quantize an RGBA frame in place (gray value in r = g = b) to `colors`
 /// evenly spaced levels in 0..=255. All pixels are treated as unmasked gray.
 pub fn apply(pixels: &mut [u8], width: u32, height: u32, algorithm: DitherAlgorithm, colors: u8) {
-    apply_with_mask(pixels, None, width, height, algorithm, colors);
+    apply_with_mask_offset(pixels, None, width, height, algorithm, colors, (0, 0));
+}
+
+/// Like [`apply`], shifting ordered dither threshold-map lookups by `offset`
+/// pixels (with wraparound). Ignored by [`DitherAlgorithm::Floyd`].
+pub fn apply_with_offset(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    algorithm: DitherAlgorithm,
+    colors: u8,
+    offset: (i32, i32),
+) {
+    apply_with_mask_offset(pixels, None, width, height, algorithm, colors, offset);
 }
 
 /// Quantize an RGBA frame in place to `colors` evenly spaced gray levels in
@@ -95,6 +116,28 @@ pub fn apply_with_mask(
     algorithm: DitherAlgorithm,
     colors: u8,
 ) {
+    apply_with_mask_offset(
+        pixels,
+        highlight_mask,
+        width,
+        height,
+        algorithm,
+        colors,
+        (0, 0),
+    );
+}
+
+/// Like [`apply_with_mask`], shifting ordered dither threshold-map lookups by
+/// `offset` pixels (with wraparound). Ignored by [`DitherAlgorithm::Floyd`].
+pub fn apply_with_mask_offset(
+    pixels: &mut [u8],
+    highlight_mask: Option<&[u8]>,
+    width: u32,
+    height: u32,
+    algorithm: DitherAlgorithm,
+    colors: u8,
+    offset: (i32, i32),
+) {
     apply_with_mask_levels(
         pixels,
         highlight_mask,
@@ -102,10 +145,11 @@ pub fn apply_with_mask(
         height,
         algorithm,
         colors.clamp(2, 16),
+        offset,
     );
 }
 
-/// Extended version of [`apply_with_mask`] supporting `2..=128` gray levels
+/// Extended version of [`apply_with_mask_offset`] supporting `2..=128` gray levels
 /// (used by GIF export optimization while keeping the sketch `dither()` API
 /// clamped to `2..=16`).
 pub(crate) fn apply_with_mask_levels(
@@ -115,6 +159,7 @@ pub(crate) fn apply_with_mask_levels(
     height: u32,
     algorithm: DitherAlgorithm,
     colors: u8,
+    offset: (i32, i32),
 ) {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 {
@@ -135,7 +180,10 @@ pub(crate) fn apply_with_mask_levels(
         DitherAlgorithm::Bayer => {
             // Ordered 4x4 Bayer dithering: exact integer equivalent of
             // `nearest(px + ((b + 0.5)/16 - 0.5) * (255 / n))`.
+            let ox = offset.0 as u32;
+            let oy = offset.1 as u32;
             for y in 0..h {
+                let ty = ((y as u32).wrapping_sub(oy) as usize) & 3;
                 for x in 0..w {
                     let idx = y * w + x;
                     if is_highlighted(idx) {
@@ -143,7 +191,8 @@ pub(crate) fn apply_with_mask_levels(
                     }
                     let i = idx * 4;
                     let px = pixels[i] as i32;
-                    let b = BAYER4[y & 3][x & 3];
+                    let tx = ((x as u32).wrapping_sub(ox) as usize) & 3;
+                    let b = BAYER4[ty][tx];
                     let num = 32 * px * n + 255 * (2 * b - 15) + 4080;
                     let k = if num <= 0 {
                         0
@@ -158,10 +207,13 @@ pub(crate) fn apply_with_mask_levels(
             }
         }
         DitherAlgorithm::BlueNoise => {
-            // Ordered 64x64 blue-noise dithering: exact integer equivalent of
+            // Ordered 128x128 blue-noise dithering: exact integer equivalent of
             // `nearest(px + ((b + 0.5)/256 - 0.5) * (255 / n))`.
+            let ox = offset.0 as u32;
+            let oy = offset.1 as u32;
             for y in 0..h {
-                let row = (y & BLUE_NOISE_MASK) * BLUE_NOISE_SIZE;
+                let ty = ((y as u32).wrapping_sub(oy) as usize) & BLUE_NOISE_MASK;
+                let row = ty * BLUE_NOISE_SIZE;
                 for x in 0..w {
                     let idx = y * w + x;
                     if is_highlighted(idx) {
@@ -169,7 +221,8 @@ pub(crate) fn apply_with_mask_levels(
                     }
                     let i = idx * 4;
                     let px = pixels[i] as i32;
-                    let b = BLUE_NOISE_64[row + (x & BLUE_NOISE_MASK)] as i32;
+                    let tx = ((x as u32).wrapping_sub(ox) as usize) & BLUE_NOISE_MASK;
+                    let b = BLUE_NOISE_128[row + tx] as i32;
                     let num = 512 * px * n + 255 * (2 * b + 1);
                     let k = (num / 130_560).min(n) as usize;
                     let q = palette[k];
@@ -405,7 +458,7 @@ mod tests {
                 for y in 0..h {
                     for x in 0..w {
                         let i = (y * w + x) * 4;
-                        let b = BLUE_NOISE_64
+                        let b = BLUE_NOISE_128
                             [(y % BLUE_NOISE_SIZE) * BLUE_NOISE_SIZE + (x % BLUE_NOISE_SIZE)];
                         let t = (b as f32 + 0.5) / 256.0;
                         let q = nearest(pixels[i] as f32 + (t - 0.5) * step);
@@ -901,9 +954,8 @@ mod tests {
                 assert_eq!(cpu[opq + 1], cpu[opq + 2]);
             }
 
-            // Scene E: 128x128 gradient + moving circle on GPU exercises 64x64
-            // blue-noise tiling across all four quadrants AND verifies GPU static
-            // region invariance + exact CPU parity.
+            // Scene E: 128x128 gradient + moving circle on GPU exercises the full 128x128
+            // blue-noise map AND verifies GPU static region invariance + exact CPU parity.
             let render_moving_frame =
                 |renderer: &mut Renderer, circle_x: f32| -> (Vec<u8>, Vec<u8>) {
                     let mut h = Context::new(128, 128);
@@ -948,6 +1000,343 @@ mod tests {
                 &gpu_2[below_start..],
                 "GPU BlueNoise altered static gradient below moving circle"
             );
+        });
+    }
+
+    #[test]
+    fn dither_offset_zero_is_identical_to_default_for_all_algorithms() {
+        let (w, h) = (64u32, 64u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let g = ((x * 3 + y * 5) & 255) as u8;
+                let i = (y * w as usize + x) * 4;
+                base[i] = g;
+                base[i + 1] = g;
+                base[i + 2] = g;
+                base[i + 3] = 255;
+            }
+        }
+        for algo in [
+            DitherAlgorithm::Floyd,
+            DitherAlgorithm::Bayer,
+            DitherAlgorithm::BlueNoise,
+        ] {
+            for colors in [2u8, 3, 4, 8, 16] {
+                let mut a = base.clone();
+                let mut b = base.clone();
+                apply(&mut a, w, h, algo, colors);
+                apply_with_offset(&mut b, w, h, algo, colors, (0, 0));
+                assert_eq!(
+                    a, b,
+                    "offset (0, 0) diverged from default apply for {algo:?} colors={colors}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dither_offset_moves_pattern_with_shifted_content_for_ordered_algos() {
+        let (w, h) = (64usize, 64usize);
+        // Smooth 2D gradient so every pixel exercises non-trivial thresholding.
+        let sample_gray = |x: i32, y: i32| -> u8 {
+            let gx = x.rem_euclid(64) * 3;
+            let gy = y.rem_euclid(64) * 2;
+            ((gx + gy) % 220 + 18) as u8
+        };
+        let build_canvas = |shift_x: i32, shift_y: i32| -> Vec<u8> {
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let g = sample_gray(x as i32 - shift_x, y as i32 - shift_y);
+                    let i = (y * w + x) * 4;
+                    px[i] = g;
+                    px[i + 1] = g;
+                    px[i + 2] = g;
+                    px[i + 3] = 255;
+                }
+            }
+            px
+        };
+
+        let base_src = build_canvas(0, 0);
+        for algo in [DitherAlgorithm::BlueNoise, DitherAlgorithm::Bayer] {
+            for colors in [2u8, 3, 4] {
+                let mut base_dithered = base_src.clone();
+                apply_with_offset(&mut base_dithered, w as u32, h as u32, algo, colors, (0, 0));
+
+                for &(kx, ky) in &[(1, 0), (7, 0), (-5, 0), (13, -9), (-17, 11)] {
+                    let shifted_src = build_canvas(kx, ky);
+                    let mut shifted_with_offset = shifted_src.clone();
+                    apply_with_offset(
+                        &mut shifted_with_offset,
+                        w as u32,
+                        h as u32,
+                        algo,
+                        colors,
+                        (kx, ky),
+                    );
+
+                    // Every overlapping pixel must carry the exact same dither dot
+                    // after shifting both content and dither pattern by (kx, ky).
+                    for y in 0..h as i32 {
+                        let sy = y + ky;
+                        if !(0..h as i32).contains(&sy) {
+                            continue;
+                        }
+                        for x in 0..w as i32 {
+                            let sx = x + kx;
+                            if !(0..w as i32).contains(&sx) {
+                                continue;
+                            }
+                            let bi = (y as usize * w + x as usize) * 4;
+                            let si = (sy as usize * w + sx as usize) * 4;
+                            assert_eq!(
+                                &shifted_with_offset[si..si + 4],
+                                &base_dithered[bi..bi + 4],
+                                "{algo:?} colors={colors} shift=({kx},{ky}): pixel ({x},{y}) -> ({sx},{sy}) dither dot did not travel with content"
+                            );
+                        }
+                    }
+
+                    // Sanity check: without dither_offset, the shifted content's
+                    // overlapping dots swim relative to the screen-fixed pattern.
+                    let mut shifted_no_offset = shifted_src;
+                    apply_with_offset(
+                        &mut shifted_no_offset,
+                        w as u32,
+                        h as u32,
+                        algo,
+                        colors,
+                        (0, 0),
+                    );
+                    let mut differs = false;
+                    'check_swim: for y in 0..h as i32 {
+                        let sy = y + ky;
+                        if !(0..h as i32).contains(&sy) {
+                            continue;
+                        }
+                        for x in 0..w as i32 {
+                            let sx = x + kx;
+                            if !(0..w as i32).contains(&sx) {
+                                continue;
+                            }
+                            let bi = (y as usize * w + x as usize) * 4;
+                            let si = (sy as usize * w + sx as usize) * 4;
+                            if shifted_no_offset[si] != base_dithered[bi] {
+                                differs = true;
+                                break 'check_swim;
+                            }
+                        }
+                    }
+                    assert!(
+                        differs,
+                        "expected screen-fixed {algo:?} (colors={colors}, shift=({kx},{ky})) to differ from pattern-locked dither"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn floyd_ignores_dither_offset() {
+        let (w, h) = (32u32, 32u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let g = ((x * 7 + y * 3) & 255) as u8;
+                let i = (y * w as usize + x) * 4;
+                base[i] = g;
+                base[i + 1] = g;
+                base[i + 2] = g;
+                base[i + 3] = 255;
+            }
+        }
+        let mut expected = base.clone();
+        apply(&mut expected, w, h, DitherAlgorithm::Floyd, 3);
+        for offset in [(0, 0), (1, 0), (-7, 13), (128, -64), (i32::MIN, i32::MAX)] {
+            let mut got = base.clone();
+            apply_with_offset(&mut got, w, h, DitherAlgorithm::Floyd, 3, offset);
+            assert_eq!(
+                got, expected,
+                "Floyd should ignore dither_offset {offset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dither_offset_wraps_at_tile_size_and_for_negative_values() {
+        let (w, h) = (48u32, 48u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let g = ((x * 4 + y * 5) % 210 + 20) as u8;
+                let i = (y * w as usize + x) * 4;
+                base[i] = g;
+                base[i + 1] = g;
+                base[i + 2] = g;
+                base[i + 3] = 255;
+            }
+        }
+
+        let run = |algo: DitherAlgorithm, off: (i32, i32)| -> Vec<u8> {
+            let mut px = base.clone();
+            apply_with_offset(&mut px, w, h, algo, 3, off);
+            px
+        };
+
+        // Bayer wraps every 4 pixels.
+        let bayer_0 = run(DitherAlgorithm::Bayer, (0, 0));
+        for eq in [(4, 0), (0, 4), (-4, -8), (128, -128)] {
+            assert_eq!(
+                run(DitherAlgorithm::Bayer, eq),
+                bayer_0,
+                "Bayer offset {eq:?} should wrap to (0, 0)"
+            );
+        }
+        let bayer_1_2 = run(DitherAlgorithm::Bayer, (1, 2));
+        for eq in [(5, -2), (-3, 6), (1 - 400, 2 + 400)] {
+            assert_eq!(
+                run(DitherAlgorithm::Bayer, eq),
+                bayer_1_2,
+                "Bayer offset {eq:?} should wrap to (1, 2)"
+            );
+        }
+
+        // BlueNoise wraps every 128 pixels.
+        let bn_0 = run(DitherAlgorithm::BlueNoise, (0, 0));
+        for eq in [(128, 0), (0, 128), (-128, -256), (512, -384)] {
+            assert_eq!(
+                run(DitherAlgorithm::BlueNoise, eq),
+                bn_0,
+                "BlueNoise offset {eq:?} should wrap to (0, 0)"
+            );
+        }
+        let bn_neg = run(DitherAlgorithm::BlueNoise, (-1, -5));
+        assert_eq!(
+            run(DitherAlgorithm::BlueNoise, (127, 123)),
+            bn_neg,
+            "BlueNoise negative offset (-1, -5) should equal (127, 123)"
+        );
+        let bn_17_43 = run(DitherAlgorithm::BlueNoise, (17, 43));
+        for eq in [(17 + 128, 43 - 128), (17 - 256, 43 + 384)] {
+            assert_eq!(
+                run(DitherAlgorithm::BlueNoise, eq),
+                bn_17_43,
+                "BlueNoise offset {eq:?} should wrap to (17, 43)"
+            );
+        }
+        // Extreme i32 bounds wrap cleanly without overflow.
+        let extreme = (i32::MIN, i32::MAX);
+        let reduced = (extreme.0.rem_euclid(128), extreme.1.rem_euclid(128));
+        for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::BlueNoise] {
+            assert_eq!(
+                run(algo, extreme),
+                run(algo, reduced),
+                "{algo:?} extreme offset {extreme:?} should match reduced {reduced:?}"
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_and_cpu_dither_match_with_nonzero_offsets_and_highlights() {
+        use crate::color::HighlightColor;
+        use crate::renderer::{
+            render_frame_to_rgba, render_frame_to_rgba_cpu, with_test_device, Renderer,
+        };
+
+        with_test_device(|device, queue| {
+            let mut renderer = Renderer::new(device, wgpu::TextureFormat::Rgba8Unorm);
+
+            for algo in [
+                DitherAlgorithm::Bayer,
+                DitherAlgorithm::BlueNoise,
+                DitherAlgorithm::Floyd,
+            ] {
+                for &(ox, oy) in &[(0, 0), (11, -7), (-135, 260), (i32::MIN, i32::MAX)] {
+                    let mut h = Context::new(64, 64);
+                    h.set_gpu(device.clone(), queue.clone());
+                    h.dither(algo, 3);
+                    h.dither_offset(ox, oy);
+                    h.no_stroke();
+                    for y in 0..64 {
+                        let level = (y * 2).min(127) as u8;
+                        h.fill(level);
+                        h.rect(0.0, y as f32, 64.0, 1.0);
+                    }
+                    h.highlight(HighlightColor::Yellow);
+                    h.rect(20.0, 20.0, 16.0, 16.0);
+
+                    let frame = h.take_frame_commands();
+                    let gpu = render_frame_to_rgba(
+                        device,
+                        queue,
+                        &mut renderer,
+                        (64, 64),
+                        &frame,
+                        h.images(),
+                        h.buffers(),
+                        h.textures(),
+                    )
+                    .expect("GPU render failed");
+                    let (cpu, _) = render_frame_to_rgba_cpu((64, 64), &frame, h.images());
+                    assert_eq!(
+                        gpu, cpu,
+                        "GPU vs CPU mismatch for {algo:?} with dither_offset({ox}, {oy})"
+                    );
+                    let hl = (28 * 64 + 28) * 4;
+                    assert_eq!(
+                        &gpu[hl..hl + 4],
+                        &[255, 255, 0, 255],
+                        "highlight pixel altered for {algo:?} with dither_offset({ox}, {oy})"
+                    );
+                }
+            }
+
+            // Verify on GPU that shifting a drawn gradient box by (k, 0) with
+            // dither_offset(k, 0) produces the exact same dither dots on the box.
+            for algo in [DitherAlgorithm::BlueNoise, DitherAlgorithm::Bayer] {
+                let render_box = |renderer: &mut Renderer, shift_x: i32| -> Vec<u8> {
+                    let mut h = Context::new(64, 32);
+                    h.set_gpu(device.clone(), queue.clone());
+                    h.dither(algo, 3);
+                    h.dither_offset(shift_x, 0);
+                    h.background(0);
+                    h.no_stroke();
+                    for x in 0..32 {
+                        let level = (16 + x * 3).min(127) as u8;
+                        h.fill(level);
+                        h.rect((8 + shift_x + x) as f32, 4.0, 1.0, 24.0);
+                    }
+                    let frame = h.take_frame_commands();
+                    render_frame_to_rgba(
+                        device,
+                        queue,
+                        renderer,
+                        (64, 32),
+                        &frame,
+                        h.images(),
+                        h.buffers(),
+                        h.textures(),
+                    )
+                    .expect("GPU render failed")
+                };
+
+                let frame_a = render_box(&mut renderer, 0);
+                let frame_b = render_box(&mut renderer, 13);
+                for y in 4..28usize {
+                    for x in 0..32usize {
+                        let ia = (y * 64 + (8 + x)) * 4;
+                        let ib = (y * 64 + (8 + 13 + x)) * 4;
+                        assert_eq!(
+                            &frame_a[ia..ia + 4],
+                            &frame_b[ib..ib + 4],
+                            "GPU {algo:?} dither dot at box ({x},{y}) did not move with dither_offset(13, 0)"
+                        );
+                    }
+                }
+            }
         });
     }
 }

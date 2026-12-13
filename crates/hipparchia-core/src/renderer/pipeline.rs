@@ -61,6 +61,7 @@ pub struct FrameCommands {
     pub clear: wgpu::Color,
     pub steps: Vec<RenderStep>,
     pub dither: Option<(DitherAlgorithm, u8)>,
+    pub dither_offset: (i32, i32),
 }
 
 struct ScratchTarget {
@@ -2182,6 +2183,7 @@ impl Renderer {
                 size,
                 algo,
                 colors,
+                frame.dither_offset,
             );
         }
     }

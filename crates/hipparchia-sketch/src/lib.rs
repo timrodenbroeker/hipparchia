@@ -52,7 +52,7 @@ pub enum DitherAlgorithm {
     Floyd = 0,
     /// Ordered dithering with a 4x4 Bayer matrix (regular pattern).
     Bayer = 1,
-    /// Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).
+    /// Ordered dithering with a 128x128 tileable blue-noise threshold map (smooth, flicker-free animation).
     BlueNoise = 2,
 }
 
@@ -149,6 +149,7 @@ mod host {
         pub(crate) fn hp_scale_uniform(s: f32);
 
         pub(crate) fn hp_dither(algorithm: u32, colors: u32);
+        pub(crate) fn hp_dither_offset(x: i32, y: i32);
         pub(crate) fn hp_save_gif(fps: u32, frames: u64, mode: u32);
         pub(crate) fn hp_save_gif_to(
             path_ptr: *const u8,
@@ -409,6 +410,9 @@ mod host {
     }
 
     pub(crate) unsafe fn hp_dither(algorithm: u32, colors: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_dither_offset(x: i32, y: i32) {
         unimplemented!("{MSG}")
     }
     pub(crate) unsafe fn hp_save_gif(fps: u32, frames: u64, mode: u32) {
@@ -2814,6 +2818,12 @@ pub fn dither(algorithm: DitherAlgorithm, colors: u8) {
     unsafe { hp_dither(algorithm as u32, colors as u32) };
 }
 
+/// Shift the ordered dither threshold map (`Bayer` / `BlueNoise`) by `(x, y)`
+/// pixels with wraparound. Ignored by `DitherAlgorithm::Floyd`.
+pub fn dither_offset(x: i32, y: i32) {
+    unsafe { hp_dither_offset(x, y) };
+}
+
 /// Record the next `frames` frames as an animated GIF at `fps` frames per second.
 pub fn save_gif(fps: u16, frames: u64, mode: GifMode) {
     unsafe { hp_save_gif(fps as u32, frames, mode as u32) };
@@ -3045,13 +3055,13 @@ macro_rules! sketch {
 pub mod prelude {
     pub use crate::{
         background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, cos, dispatch,
-        dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
-        draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
-        draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
-        highlight, image, image_size, is_recording_gif, line, list, log, map, mouse_pressed,
-        mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random, random_max,
-        random_range, random_unit, rect, rect_mode, rotate, save_gif, save_gif_to, scale,
-        scale_uniform, sin, size, sketch, square, stroke, stroke_cap, stroke_weight, tan,
+        dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced,
+        draw_points, draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader,
+        draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
+        frame_count, height, highlight, image, image_size, is_recording_gif, line, list, log, map,
+        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random,
+        random_max, random_range, random_unit, rect, rect_mode, rotate, save_gif, save_gif_to,
+        scale, scale_uniform, sin, size, sketch, square, stroke, stroke_cap, stroke_weight, tan,
         texture_to_canvas, time, translate, update_and_draw, width, zoom, Buffer, BufferElement,
         ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2, Float2x2, Float3, Float3x3,
         Float4, Float4x4, GifMode, HighlightColor, List, ListExt, Matrix2, Matrix3, Matrix4,

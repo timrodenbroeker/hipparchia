@@ -154,6 +154,7 @@ export class HipparchiaCore {
     static create(width: number, height: number, prefer_webgpu: boolean): Promise<HipparchiaCore>;
     dispatch_compute_id(id: number, dims: number, x: number, y: number, z: number): void;
     dither(algorithm: DitherAlgorithm, colors: number): void;
+    dither_offset(x: number, y: number): void;
     dither_raw(algorithm: number, colors: number): void;
     draw_render_shader_id(id: number, topology: number, vertex_count: number, instance_count: number): void;
     draw_render_shader_quads_id(id: number, vertex_count: number, instance_count: number, size: number): void;
@@ -432,6 +433,7 @@ export interface InitOutput {
     readonly hipparchiacore_create: (a: number, b: number, c: number) => any;
     readonly hipparchiacore_dispatch_compute_id: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly hipparchiacore_dither: (a: number, b: number, c: number) => void;
+    readonly hipparchiacore_dither_offset: (a: number, b: number, c: number) => void;
     readonly hipparchiacore_dither_raw: (a: number, b: number, c: number) => void;
     readonly hipparchiacore_draw_render_shader_id: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly hipparchiacore_draw_render_shader_quads_id: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -526,10 +528,10 @@ export interface InitOutput {
     readonly wgslvalidationerror_column: (a: number) => number;
     readonly wgslvalidationerror_line: (a: number) => number;
     readonly wgslvalidationerror_message: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_4856: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_4878: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_3563: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_3563_150: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_4858: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_4880: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_3565: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_3565_151: (a: number, b: number, c: any) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
