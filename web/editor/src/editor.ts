@@ -3824,7 +3824,7 @@ function renderGifPreviewModal(): void {
   gifFrameSummary.textContent = `${gifPreview.frames} FRAMES @ ${gifPreview.fps} FPS`;
 }
 
-async function exportCurrentGif(download = true): Promise<ExportedGifPreview | null> {
+async function exportCurrentGif(download = false): Promise<ExportedGifPreview | null> {
   if (gifExporting || !runner) return null;
 
   const active = runner;
@@ -4130,7 +4130,7 @@ function renderHelpOverlayContent(): void {
     ["Alt+4", "[Global] Focus Output pane"],
     ["F8 / Shift+F8", "[Global] Jump to next / previous diagnostic"],
     ["j/k, Enter, Tab", "[Output] Select diagnostic, jump, Problems/Raw"],
-    ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (download + 128 KB preview)"],
+    ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (128 KB preview & download)"],
   ];
   if (aiPolicy !== "off") {
     moduleShortcuts.push(["Ctrl/Cmd+K", "[Global] Toggle opt-in AI Coach (WebGPU or remote server)"]);
@@ -4625,7 +4625,7 @@ function bindEvents(): void {
     // 7. GIF Export: Ctrl/Cmd+E or Alt+E
     if ((mod && !ev.shiftKey && key === "e") || (alt && key === "e")) {
       ev.preventDefault();
-      void exportCurrentGif(true);
+      void exportCurrentGif(false);
       return;
     }
 
@@ -4844,7 +4844,7 @@ function bindEvents(): void {
   btnRestart.addEventListener("click", () => void restartSketchAction());
   btnStep.addEventListener("click", () => void stepFrameAction());
   btnLoop.addEventListener("click", toggleLoopAction);
-  btnExportGif.addEventListener("click", () => void exportCurrentGif(true));
+  btnExportGif.addEventListener("click", () => void exportCurrentGif(false));
   btnGifPill.addEventListener("click", () => {
     if (gifPreview) {
       renderGifPreviewModal();

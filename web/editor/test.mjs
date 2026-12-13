@@ -3952,3 +3952,47 @@ test("web Coach retrieval covers RenderShader, ComputeShader, Buffer, and Textur
   const texHits = retrieveReferenceDocs("Texture canvas_to_texture tex_sample", 3);
   assert.ok(texHits.some((d) => d.slug === "texture" || d.slug === "canvas_to_texture"));
 });
+
+test("web editor [EXPORT GIF] and shortcut open preview dialog without auto-downloading", () => {
+  const editorTs = fs.readFileSync(path.join(__dirname, "src", "editor.ts"), "utf8");
+  const editorJs = fs.readFileSync(path.join(__dirname, "dist", "editor.js"), "utf8");
+  const editorHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+
+  for (const [label, src] of [
+    ["src/editor.ts", editorTs],
+    ["dist/editor.js", editorJs],
+  ]) {
+    assert.match(
+      src,
+      /async function exportCurrentGif\(download = false\)/,
+      `${label}: exportCurrentGif must default download to false`,
+    );
+    assert.doesNotMatch(
+      src,
+      /exportCurrentGif\(\s*true\s*\)/,
+      `${label}: UI triggers must not auto-download via exportCurrentGif(true)`,
+    );
+    assert.match(
+      src,
+      /btnExportGif\.addEventListener\("click",\s*\(\)\s*=>\s*void exportCurrentGif\(false\)\)/,
+      `${label}: [EXPORT GIF] click handler must open preview without auto-downloading`,
+    );
+    assert.match(
+      src,
+      /if\s*\(download\)\s*\{\s*triggerBlobDownload\(blob,\s*filename\);\s*\}/,
+      `${label}: exportCurrentGif must only call triggerBlobDownload when download is true`,
+    );
+    assert.match(
+      src,
+      /btnGifDownload\.addEventListener\("click",\s*\(\)\s*=>\s*\{[\s\S]*?triggerBlobDownload\(blob,\s*gifPreview\.filename\);/,
+      `${label}: [DOWNLOAD .GIF] dialog button must trigger the GIF download`,
+    );
+  }
+
+  const modalMatch = editorHtml.match(/<div id="gif-modal"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
+  assert.ok(modalMatch, "index.html must define #gif-modal");
+  assert.ok(
+    modalMatch[0].includes('id="btn-gif-download"'),
+    "index.html must keep #btn-gif-download inside #gif-modal",
+  );
+});
