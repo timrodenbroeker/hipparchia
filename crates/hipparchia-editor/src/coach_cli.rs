@@ -4157,7 +4157,15 @@ wait
     #[test]
     fn mistral_vibe_agent_turn_is_refused_without_spawning() {
         use crate::coach_agent::{run_agent_edit_turn, AgentToolbox, McpLimits};
-        let prompt = sample_prompt(CoachMode::Code);
+        // `sample_prompt` is unix-only; this test runs on every platform.
+        let prompt = assemble_prompt(&CoachPromptContext {
+            mode: CoachMode::Code,
+            question: "make it bigger".to_string(),
+            sketch_source: "fn draw() {}".to_string(),
+            diagnostics: Vec::new(),
+            focused_diagnostic: None,
+            history: Vec::new(),
+        });
         let cancel = Arc::new(AtomicBool::new(false));
         let missing = Path::new("/definitely/not/a/vibe/binary");
         let req = CliTurnRequest {
