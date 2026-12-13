@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hipparchia_core::renderer::{create_device, Offscreen, Renderer};
 use hipparchia_core::{
-    Context, DitherAlgorithm, EllipseMode, GifConfig, GifMode, HighlightColor, RectMode,
-    StrokeCap, UniformValue, MAX_SIZE,
+    Context, DitherAlgorithm, EllipseMode, GifConfig, GifMode, HighlightColor, PrimitiveTopology,
+    RectMode, StrokeCap, UniformValue, MAX_SIZE,
 };
 use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap};
 
@@ -194,6 +194,7 @@ impl SketchRunner {
         }
         self.store = store;
         self.instance = instance;
+        self.renderer.clear_shader_caches();
         Ok(())
     }
 
@@ -841,6 +842,71 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
         "hp_draw_shader",
         |mut c: Caller<'_, HostState>, id: u32| {
             c.data_mut().ctx.draw_shader_id(id);
+        },
+    )?;
+
+    // Render shaders
+    linker.func_wrap(
+        M,
+        "hp_render_shader_new",
+        |mut c: Caller<'_, HostState>, ptr: u32, len: u32| -> Result<u32, wasmtime::Error> {
+            let src = read_guest_str(&mut c, ptr, len, MAX_GUEST_STR_LEN)?;
+            Ok(c.data_mut().ctx.render_shader_new(&src))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_uniform",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         x: f32,
+         y: f32,
+         z: f32,
+         w: f32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            if let Some(val) = UniformValue::from_raw(kind, x, y, z, w) {
+                c.data_mut().ctx.render_shader_uniform(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_set",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         x: f32,
+         y: f32,
+         z: f32,
+         w: f32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            if let Some(val) = UniformValue::from_raw(kind, x, y, z, w) {
+                c.data_mut().ctx.render_shader_set(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_draw_render_shader",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         topology: u32,
+         vertex_count: u32,
+         instance_count: u32| {
+            if let Some(topo) = PrimitiveTopology::from_u32(topology) {
+                c.data_mut()
+                    .ctx
+                    .draw_render_shader_id(id, topo, vertex_count, instance_count);
+            }
         },
     )?;
 

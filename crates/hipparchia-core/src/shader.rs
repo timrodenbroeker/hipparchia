@@ -14,12 +14,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::context::Context;
 
+pub use crate::shader_render::{
+    pixel_to_clip, validate_render_wgsl, PrimitiveTopology, RenderShader, RenderShaderDraw,
+    MAX_DRAW_INSTANCES, MAX_DRAW_TOTAL_VERTICES, MAX_DRAW_VERTICES, MAX_FRAME_VERTICES,
+    MAX_GPU_PASSES_PER_FRAME, MAX_VARYING_FIELDS,
+};
+
 /// Default policy for issue #1: `draw_shader` leaves highlight pixels unchanged
 /// (preserving their exact spot color and highlight mask). Flip to `false` to
 /// let pixel shaders process highlight pixels into grayscale too.
 pub const PRESERVE_HIGHLIGHTS_IN_SHADER: bool = true;
 
-/// Built-in WGSL helper library automatically available inside every [`PixelShader`].
+/// Built-in WGSL helper library automatically available inside every shader.
 pub(crate) const SHADER_LIB_WGSL: &str = include_str!("shader_lib.wgsl");
 
 /// Complete list of public built-in helper function names injected into every
@@ -106,6 +112,16 @@ pub const BUILTIN_HELPER_NAMES: &[&str] = &[
     "sdf_repeat_limited",
 ];
 
+/// Built-in WGSL helper function names from `shader_lib.wgsl` (shared across
+/// `PixelShader` and `RenderShader`, excluding `PixelShader`-only `canvas`).
+pub const BUILTIN_SHADER_LIB_NAMES: &[&str] = match BUILTIN_HELPER_NAMES.split_first() {
+    Some((_, rest)) => rest,
+    None => &[],
+};
+
+/// Maximum number of custom `.uniform(...)` fields per shader.
+pub const MAX_CUSTOM_UNIFORMS: usize = 64;
+
 const BUILTIN_UNIFORM_FIELDS: &[&str] = &[
     "resolution",
     "mouse",
@@ -119,7 +135,33 @@ const BUILTIN_UNIFORM_FIELDS: &[&str] = &[
 /// `frame`, `mouse_pressed`, `progress`). Naturally 16-byte aligned.
 pub(crate) const BUILTIN_UNIFORM_HEADER_BYTES: usize = 32;
 
-static NEXT_SHADER_ID: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_SHADER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Shader stage kind used to format [`ShaderError`] diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShaderKind {
+    Pixel,
+    Render,
+}
+
+impl ShaderKind {
+    pub(crate) fn error_prefix(self) -> &'static str {
+        match self {
+            ShaderKind::Pixel => "pixel shader error",
+            ShaderKind::Render => "render shader error",
+        }
+    }
+}
+
+/// Deduplicated runtime cap category for shader draw limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ShaderLimitKind {
+    DrawVertices,
+    DrawInstances,
+    DrawTotalVertices,
+    FrameGpuPasses,
+    FrameVertices,
+}
 
 /// Value of a custom [`PixelShader`] uniform (`f32`, `vec2f`, or `vec4f`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,10 +250,11 @@ impl From<[f32; 4]> for UniformValue {
     }
 }
 
-/// Validation or compilation error for a [`PixelShader`], with line and column
-/// numbers relative to the user's own WGSL source text.
+/// Validation or compilation error for a [`PixelShader`] or [`RenderShader`],
+/// with line and column numbers relative to the user's own WGSL source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShaderError {
+    pub(crate) kind: ShaderKind,
     /// Human-readable error message.
     pub message: String,
     /// 1-indexed line number inside the user's shader text, if located there.
@@ -224,15 +267,16 @@ pub struct ShaderError {
 
 impl fmt::Display for ShaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = self.kind.error_prefix();
         match (self.line, self.column) {
             (Some(line), Some(col)) => {
-                write!(f, "pixel shader error (line {line}, col {col}): {}", self.message)?;
+                write!(f, "{prefix} (line {line}, col {col}): {}", self.message)?;
             }
             (Some(line), None) => {
-                write!(f, "pixel shader error (line {line}): {}", self.message)?;
+                write!(f, "{prefix} (line {line}): {}", self.message)?;
             }
             (None, _) => {
-                write!(f, "pixel shader error: {}", self.message)?;
+                write!(f, "{prefix}: {}", self.message)?;
             }
         }
         if let Some(snippet) = &self.snippet {
@@ -343,6 +387,7 @@ impl PixelShader {
             source: source.into(),
             uniforms: Vec::new(),
             validation: Err(ShaderError {
+                kind: ShaderKind::Pixel,
                 message: "uninitialized".to_string(),
                 line: None,
                 column: None,
@@ -518,9 +563,32 @@ pub(crate) fn pack_uniform_buffer(
     buf
 }
 
-fn validate_uniform_name(name: &str) -> Result<(), ShaderError> {
+pub(crate) fn validate_uniforms(
+    uniforms: &[(String, UniformValue)],
+    kind: ShaderKind,
+) -> Result<(), ShaderError> {
+    if uniforms.len() > MAX_CUSTOM_UNIFORMS {
+        return Err(ShaderError {
+            kind,
+            message: format!(
+                "too many custom uniforms ({}, maximum is {MAX_CUSTOM_UNIFORMS})",
+                uniforms.len()
+            ),
+            line: None,
+            column: None,
+            snippet: None,
+        });
+    }
+    for (name, _) in uniforms {
+        validate_uniform_name(name, kind)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_uniform_name(name: &str, kind: ShaderKind) -> Result<(), ShaderError> {
     if name.is_empty() {
         return Err(ShaderError {
+            kind,
             message: "uniform name cannot be empty".to_string(),
             line: None,
             column: None,
@@ -533,6 +601,7 @@ fn validate_uniform_name(name: &str) -> Result<(), ShaderError> {
     let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !valid_first || !valid_rest {
         return Err(ShaderError {
+            kind,
             message: format!("uniform name '{name}' is not a valid WGSL identifier"),
             line: None,
             column: None,
@@ -541,6 +610,7 @@ fn validate_uniform_name(name: &str) -> Result<(), ShaderError> {
     }
     if BUILTIN_UNIFORM_FIELDS.contains(&name) {
         return Err(ShaderError {
+            kind,
             message: format!("uniform name '{name}' collides with built-in uniform 'u.{name}'"),
             line: None,
             column: None,
@@ -549,6 +619,7 @@ fn validate_uniform_name(name: &str) -> Result<(), ShaderError> {
     }
     if name.starts_with("_hp_") {
         return Err(ShaderError {
+            kind,
             message: format!("uniform name '{name}' uses reserved internal prefix '_hp_'"),
             line: None,
             column: None,
@@ -640,7 +711,7 @@ pub(crate) fn wrap_wgsl(user_source: &str, uniforms: &[(String, UniformValue)]) 
 
 /// Convert a byte offset inside `source` into 1-indexed `(line, column)` and an
 /// optional formatted snippet pointing to that column.
-fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usize, Option<String>) {
+pub(crate) fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usize, Option<String>) {
     let clamped = byte_offset.min(source.len());
     // Ensure we land on a UTF-8 char boundary.
     let mut offset = clamped;
@@ -667,6 +738,42 @@ fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usize, O
     (line_num, col, snippet)
 }
 
+/// Advance `pos` past ASCII whitespace, `//` line comments, and nested `/* */`
+/// block comments in WGSL `bytes`.
+pub(crate) fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
+    let len = bytes.len();
+    while pos < len {
+        if bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
+            pos += 2;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+        } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            pos += 2;
+            let mut depth = 1usize;
+            while pos + 1 < len && depth > 0 {
+                if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                    depth += 1;
+                    pos += 2;
+                } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            if depth > 0 {
+                pos = len;
+            }
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
 /// Scan `user_source` (skipping `//` and nested `/* */` comments) for top-level
 /// `fn <name>` declarations that collide with any built-in helper name.
 fn find_builtin_helper_collision(user_source: &str) -> Option<(&'static str, usize)> {
@@ -678,41 +785,8 @@ fn find_builtin_helper_collision(user_source: &str) -> Option<(&'static str, usi
     let is_ident_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
     let is_ident_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
 
-    let skip_ws_and_comments = |mut pos: usize| -> usize {
-        while pos < len {
-            if bytes[pos].is_ascii_whitespace() {
-                pos += 1;
-            } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
-                pos += 2;
-                while pos < len && bytes[pos] != b'\n' {
-                    pos += 1;
-                }
-            } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-                pos += 2;
-                let mut depth = 1usize;
-                while pos + 1 < len && depth > 0 {
-                    if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-                        depth += 1;
-                        pos += 2;
-                    } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
-                        depth -= 1;
-                        pos += 2;
-                    } else {
-                        pos += 1;
-                    }
-                }
-                if depth > 0 {
-                    pos = len;
-                }
-            } else {
-                break;
-            }
-        }
-        pos
-    };
-
     while i < len {
-        i = skip_ws_and_comments(i);
+        i = skip_ws_and_comments(bytes, i);
         if i >= len {
             break;
         }
@@ -732,7 +806,7 @@ fn find_builtin_helper_collision(user_source: &str) -> Option<(&'static str, usi
                     i += 1;
                 }
                 if brace_depth == 0 && &user_source[start..i] == "fn" {
-                    let name_start = skip_ws_and_comments(i);
+                    let name_start = skip_ws_and_comments(bytes, i);
                     if name_start < len && is_ident_start(bytes[name_start]) {
                         let mut name_end = name_start + 1;
                         while name_end < len && is_ident_cont(bytes[name_end]) {
@@ -765,6 +839,7 @@ fn map_span_to_error(
             let rel = pos - wrapped.user_byte_start;
             let (line, col, snippet) = byte_offset_to_line_col(user_source, rel);
             return ShaderError {
+                kind: ShaderKind::Pixel,
                 message: raw_message,
                 line: Some(line),
                 column: Some(col),
@@ -782,6 +857,7 @@ fn map_span_to_error(
                 )
             };
             return ShaderError {
+                kind: ShaderKind::Pixel,
                 message: msg,
                 line: None,
                 column: None,
@@ -790,6 +866,7 @@ fn map_span_to_error(
         }
     }
     ShaderError {
+        kind: ShaderKind::Pixel,
         message: raw_message,
         line: None,
         column: None,
@@ -813,12 +890,11 @@ pub(crate) fn wrap_and_validate(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
 ) -> Result<WrappedWgsl, ShaderError> {
-    for (name, _) in uniforms {
-        validate_uniform_name(name)?;
-    }
+    validate_uniforms(uniforms, ShaderKind::Pixel)?;
     if let Some((builtin, byte_pos)) = find_builtin_helper_collision(user_source) {
         let (line, col, snippet) = byte_offset_to_line_col(user_source, byte_pos);
         return Err(ShaderError {
+            kind: ShaderKind::Pixel,
             message: format!(
                 "function '{builtin}' collides with a built-in helper of the same name"
             ),
@@ -893,7 +969,7 @@ pub(crate) fn wrap_and_validate(
     Ok(wrapped)
 }
 
-fn format_validation_error(err: &naga::valid::ValidationError) -> String {
+pub(crate) fn format_validation_error(err: &naga::valid::ValidationError) -> String {
     use std::error::Error as _;
     let mut parts = vec![err.to_string()];
     let mut current: Option<&dyn std::error::Error> = err.source();
@@ -918,9 +994,31 @@ impl Context {
         }
     }
 
-    fn report_shader_error_once(&mut self, key: ShaderCacheKey, err: &ShaderError) {
+    pub(crate) fn report_shader_error_once(&mut self, key: ShaderCacheKey, err: &ShaderError) {
         if self.reported_shader_errors.insert(key) {
             self.report_diagnostic(err.to_string());
+        }
+    }
+
+    pub(crate) fn report_limit_once(
+        &mut self,
+        kind: ShaderLimitKind,
+        key: ShaderCacheKey,
+        msg: String,
+    ) {
+        if self.reported_limit_errors.insert((kind, key)) {
+            self.report_diagnostic(msg);
+        }
+    }
+
+    pub(crate) fn capture_builtin_uniforms(&self) -> BuiltinUniforms {
+        BuiltinUniforms {
+            resolution: [self.canvas.0 as f32, self.canvas.1 as f32],
+            mouse: [self.mouse_x, self.mouse_y],
+            time: self.time(),
+            frame: self.frame_count as f32,
+            mouse_pressed: if self.mouse_pressed { 1.0 } else { 0.0 },
+            progress: self.progress(),
         }
     }
 
@@ -949,14 +1047,20 @@ impl Context {
             }
         };
 
-        let builtins = BuiltinUniforms {
-            resolution: [self.canvas.0 as f32, self.canvas.1 as f32],
-            mouse: [self.mouse_x, self.mouse_y],
-            time: self.time(),
-            frame: self.frame_count as f32,
-            mouse_pressed: if self.mouse_pressed { 1.0 } else { 0.0 },
-            progress: self.progress(),
-        };
+        if self.frame_gpu_passes >= crate::shader_render::MAX_GPU_PASSES_PER_FRAME {
+            self.report_limit_once(
+                ShaderLimitKind::FrameGpuPasses,
+                key,
+                format!(
+                    "shader limit exceeded: maximum {} GPU shader passes per frame; skipping draw",
+                    crate::shader_render::MAX_GPU_PASSES_PER_FRAME
+                ),
+            );
+            return;
+        }
+        self.frame_gpu_passes += 1;
+
+        let builtins = self.capture_builtin_uniforms();
         let uniform_bytes = shader.pack_uniforms(builtins);
 
         self.flush_geometry_step();
@@ -1014,23 +1118,28 @@ impl Context {
     /// Report validation errors for any invalid host-registered shaders (called
     /// by wasm hosts right after `setup()` so broken shaders surface immediately).
     pub fn report_pending_shader_errors(&mut self) {
-        let errors: Vec<(ShaderCacheKey, ShaderError)> = self
+        let mut errors: Vec<(ShaderCacheKey, ShaderError)> = self
             .host_shaders
             .iter()
             .filter_map(|s| s.error().map(|e| (s.cache_key(), e.clone())))
             .collect();
+        errors.extend(
+            self.host_render_shaders
+                .iter()
+                .filter_map(|s| s.error().map(|e| (s.cache_key(), e.clone()))),
+        );
         for (key, err) in errors {
             self.report_shader_error_once(key, &err);
         }
     }
 
     /// Emit a single notice when running on the CPU software fallback and a
-    /// sketch attempts to use pixel shaders.
+    /// sketch attempts to use WGSL shaders.
     pub fn report_cpu_shader_fallback_once(&mut self) {
         if !self.cpu_shader_notice_emitted {
             self.cpu_shader_notice_emitted = true;
             self.report_diagnostic(
-                "pixel shader notice: WebGPU is unavailable (running on CPU software fallback); pixel shaders are skipped and the canvas is left unchanged."
+                "shader notice: WebGPU is unavailable (running on CPU software fallback); WGSL shaders (PixelShader, RenderShader) are skipped and the canvas is left unchanged."
                     .to_string(),
             );
         }

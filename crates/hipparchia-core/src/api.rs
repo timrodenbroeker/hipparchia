@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::dither::DitherAlgorithm;
 use crate::gif::GifMode;
 use crate::modes::{EllipseMode, RectMode};
-use crate::shader::PixelShader;
+use crate::shader::{PixelShader, RenderShader};
 
 thread_local! {
     static CURRENT_CTX: RefCell<Option<Context>> = const { RefCell::new(None) };
@@ -277,6 +277,36 @@ pub fn dither(algorithm: DitherAlgorithm, colors: u8) {
 /// in order.
 pub fn draw_shader(shader: &PixelShader) {
     with_current_ctx(|ctx| ctx.draw_shader(shader));
+}
+
+/// Draw `count` 1x1 pixel points using `shader` (`PointList`).
+pub fn draw_points(shader: &RenderShader, count: u32) {
+    with_current_ctx(|ctx| ctx.draw_points(shader, count));
+}
+
+/// Draw `vertex_count` vertices as line segments (`LineList`, 2 vertices per line).
+pub fn draw_lines(shader: &RenderShader, vertex_count: u32) {
+    with_current_ctx(|ctx| ctx.draw_lines(shader, vertex_count));
+}
+
+/// Draw `vertex_count` vertices as triangles (`TriangleList`, 3 vertices per triangle).
+pub fn draw_triangles(shader: &RenderShader, vertex_count: u32) {
+    with_current_ctx(|ctx| ctx.draw_triangles(shader, vertex_count));
+}
+
+/// Instanced point draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    with_current_ctx(|ctx| ctx.draw_points_instanced(shader, vertex_count, instances));
+}
+
+/// Instanced line-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    with_current_ctx(|ctx| ctx.draw_lines_instanced(shader, vertex_count, instances));
+}
+
+/// Instanced triangle-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    with_current_ctx(|ctx| ctx.draw_triangles_instanced(shader, vertex_count, instances));
 }
 
 // --- GIF export ---

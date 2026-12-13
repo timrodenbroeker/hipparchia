@@ -504,7 +504,7 @@ export function parseSketchLib(source) {
     }
   }
 
-  // PixelShader derives Default
+  // PixelShader and RenderShader derive Default
   methods.push({
     owner: "PixelShader",
     label: "default",
@@ -512,6 +512,14 @@ export function parseSketchLib(source) {
     isStatic: true,
     signature: "PixelShader::default() -> PixelShader",
     doc: "Empty pass-through placeholder shader (for #[derive(Default)] sketch fields).",
+  });
+  methods.push({
+    owner: "RenderShader",
+    label: "default",
+    kind: "fn",
+    isStatic: true,
+    signature: "RenderShader::default() -> RenderShader",
+    doc: "Empty placeholder render shader (for #[derive(Default)] sketch fields).",
   });
 
   // Verify every prelude symbol was extracted
@@ -938,7 +946,7 @@ export function buildCoachApiCard(cat) {
     lines.push(`- ${owner}: ${entries.join(", ")}`);
   }
 
-  lines.push("", "Methods (List<T>, Thing, PixelShader):");
+  lines.push("", "Methods (List<T>, Thing, PixelShader, RenderShader):");
   const methodGroups = new Map();
   for (const m of cat.rustMethodItems) {
     if (!methodGroups.has(m.owner)) methodGroups.set(m.owner, []);

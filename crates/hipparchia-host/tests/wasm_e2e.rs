@@ -857,3 +857,105 @@ sketch!(CursorEcho);
     assert_eq!(&frame.rgba[hit..hit + 4], &[255, 255, 255, 255]);
     assert_eq!(&frame.rgba[0..4], &[0, 0, 0, 255]);
 }
+
+
+#[test]
+fn render_shader_runs_through_wasm_host_reset_and_gif_export() {
+    let code = r##"
+use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct RenderDemo {
+    quad: RenderShader,
+    pts: RenderShader,
+}
+
+impl Sketch for RenderDemo {
+    fn setup(&mut self) {
+        size(32, 32);
+        dur(2);
+
+        self.quad = RenderShader::new(
+            r#"
+            struct Varyings {
+                bright: f32,
+            }
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                var corners = array<vec2f, 6>(
+                    vec2f(4.0, 4.0), vec2f(14.0, 4.0), vec2f(14.0, 14.0),
+                    vec2f(4.0, 4.0), vec2f(14.0, 14.0), vec2f(4.0, 14.0),
+                );
+                return Vertex(corners[index], Varyings(u.level));
+            }
+            fn fragment(v: Varyings) -> vec4f {
+                return vec4f(vec3f(v.bright), 1.0);
+            }
+            "#,
+        )
+        .uniform("level", 1.0);
+
+        self.pts = RenderShader::new(
+            r#"
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                return Vertex(vec2f(20.5 + f32(instance) * 2.0, 20.5));
+            }
+            fn fragment() -> vec4f {
+                return vec4f(1.0, 1.0, 1.0, 1.0);
+            }
+            "#,
+        );
+    }
+
+    fn draw(&mut self) {
+        background(0);
+        self.quad.set("level", if frame_count() == 1 { 1.0 } else { 0.5 });
+        draw_triangles(&self.quad, 6);
+        draw_points_instanced(&self.pts, 1, 3);
+    }
+}
+
+sketch!(RenderDemo);
+"##;
+    let wasm = compile_inline_wasm(code, "hipparchia", "render-shader-e2e");
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, repo_root()).expect("load ok");
+    runner.setup().expect("setup ok");
+    assert!(runner.take_logs().is_empty(), "valid RenderShader should log no errors");
+
+    runner.step().expect("frame 1");
+    let f1 = runner.frame();
+    let px = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 32 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    assert_eq!(px(f1.rgba, 9, 9), [255, 255, 255, 255]);
+    assert_eq!(px(f1.rgba, 20, 20), [255, 255, 255, 255]);
+    assert_eq!(px(f1.rgba, 22, 20), [255, 255, 255, 255]);
+    assert_eq!(px(f1.rgba, 24, 20), [255, 255, 255, 255]);
+    assert_eq!(px(f1.rgba, 0, 0), [0, 0, 0, 255]);
+
+    runner.step().expect("frame 2");
+    let f2 = runner.frame();
+    let q2 = px(f2.rgba, 9, 9);
+    assert!((q2[0] as i32 - 128).abs() <= 2, "frame 2 uniform level=0.5 expected ~128, got {q2:?}");
+
+    // Export GIF and verify frame 1 matches white quad
+    let dir = temp_test_dir("render-shader-gif");
+    let gif_path = dir.join("out.gif");
+    runner.export_gif(&gif_path, 15, 2).expect("export_gif ok");
+    let file = std::fs::File::open(&gif_path).expect("open gif");
+    let decoder =
+        image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).expect("decode gif");
+    let frames = image::AnimationDecoder::into_frames(decoder)
+        .collect_frames()
+        .expect("collect frames");
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].buffer().get_pixel(9, 9).0, [255, 255, 255, 255]);
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Reset clears caches and runs cleanly again
+    runner.reset().expect("reset ok");
+    runner.setup().expect("setup after reset");
+    runner.step().expect("frame 1 after reset");
+    assert_eq!(px(runner.frame().rgba, 9, 9), [255, 255, 255, 255]);
+}

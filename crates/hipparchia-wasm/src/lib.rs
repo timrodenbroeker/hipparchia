@@ -15,7 +15,8 @@ use hipparchia_core::renderer::{
     create_device_async, render_frame_to_rgba_cpu, Offscreen, Renderer,
 };
 use hipparchia_core::{
-    validate_wgsl, Context, MemoryGifEncoder, UniformValue, GRAY_LEVELS, MAX_SIZE,
+    validate_render_wgsl, validate_wgsl, Context, MemoryGifEncoder, PrimitiveTopology,
+    UniformValue, GRAY_LEVELS, MAX_SIZE,
 };
 use wasm_bindgen::prelude::*;
 
@@ -274,6 +275,7 @@ impl HipparchiaCore {
         self.last_rgba = vec![0u8; (cw * ch * 4) as usize];
         if let Some(gpu) = &mut self.gpu {
             gpu.offscreen = None;
+            gpu.renderer.clear_shader_caches();
         }
     }
 
@@ -608,6 +610,55 @@ impl HipparchiaCore {
         self.ctx.draw_shader_id(id);
     }
 
+    pub fn render_shader_new(&mut self, source: &str) -> u32 {
+        self.ctx.render_shader_new(source)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_shader_uniform_raw(
+        &mut self,
+        id: u32,
+        name: &str,
+        kind: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) {
+        if let Some(val) = UniformValue::from_raw(kind, x, y, z, w) {
+            self.ctx.render_shader_uniform(id, name, val);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_shader_set_raw(
+        &mut self,
+        id: u32,
+        name: &str,
+        kind: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) {
+        if let Some(val) = UniformValue::from_raw(kind, x, y, z, w) {
+            self.ctx.render_shader_set(id, name, val);
+        }
+    }
+
+    pub fn draw_render_shader_id(
+        &mut self,
+        id: u32,
+        topology: u32,
+        vertex_count: u32,
+        instance_count: u32,
+    ) {
+        if let Some(topo) = PrimitiveTopology::from_u32(topology) {
+            self.ctx
+                .draw_render_shader_id(id, topo, vertex_count, instance_count);
+        }
+    }
+
     pub fn report_pending_shader_errors(&mut self) {
         self.ctx.report_pending_shader_errors();
     }
@@ -805,6 +856,27 @@ pub fn validate_wgsl_shader(source: &str, uniforms_spec: &str) -> Option<WgslVal
     }
 }
 
+/// Validate a user WGSL `RenderShader` snippet with `naga` using the exact same
+/// wrapping, `Varyings` flattening, and built-in helper library as `RenderShader::new`.
+///
+/// `uniforms_spec` lists declared custom uniforms one per line as `name:f32`,
+/// `name:vec2f`, or `name:vec4f`. Returns `undefined` when valid.
+#[wasm_bindgen]
+pub fn validate_render_wgsl_shader(
+    source: &str,
+    uniforms_spec: &str,
+) -> Option<WgslValidationError> {
+    let uniforms = parse_uniforms_spec(uniforms_spec);
+    match validate_render_wgsl(source, &uniforms) {
+        Ok(()) => None,
+        Err(err) => Some(WgslValidationError {
+            message: err.message,
+            line: err.line.map(|n| n as u32),
+            column: err.column.map(|n| n as u32),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,5 +993,54 @@ mod tests {
             "expected naga root cause in wasm WGSL error, got: {}",
             ret_err.message()
         );
+    }
+
+    #[test]
+    fn cpu_core_skips_render_shader_with_single_notice_and_reports_invalid_wgsl() {
+        let mut core = HipparchiaCore::new(16, 16);
+        let id = core.render_shader_new(
+            "fn vertex(index: u32, instance: u32) -> Vertex { return Vertex(vec2f(8.0, 8.0)); }\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
+        );
+        assert!(id > 0);
+        core.report_pending_shader_errors();
+        assert!(core.take_logs().is_empty());
+
+        for _ in 0..3 {
+            core.begin_frame();
+            core.background(0);
+            core.draw_render_shader_id(id, 0, 1, 1);
+            let rgba = core.render_frame_cpu();
+            assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        }
+        let logs = core.take_logs();
+        assert_eq!(logs.len(), 1, "CPU fallback notice must fire once, got: {logs:?}");
+
+        let bad = core.render_shader_new(
+            "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(nope);\n}\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
+        );
+        core.report_pending_shader_errors();
+        let err_logs = core.take_logs();
+        assert_eq!(err_logs.len(), 1);
+        assert!(err_logs[0].contains("line 2"), "got: {}", err_logs[0]);
+        core.draw_render_shader_id(bad, 0, 1, 1);
+        assert!(core.take_logs().is_empty());
+    }
+
+    #[test]
+    fn validate_render_wgsl_shader_accepts_varyings_and_reports_user_lines() {
+        let ok = validate_render_wgsl_shader(
+            "struct Varyings { bright: f32 }\nfn vertex(index: u32, instance: u32) -> Vertex { return Vertex(u.offset, Varyings(u.gain)); }\nfn fragment(v: Varyings) -> vec4f { return vec4f(vec3f(v.bright), 1.0); }\n",
+            "gain:f32\noffset:vec2f",
+        );
+        assert!(ok.is_none(), "expected valid RenderShader with custom uniforms");
+
+        let err = validate_render_wgsl_shader(
+            "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(missing_var);\n}\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
+            "",
+        )
+        .expect("expected WGSL error");
+        assert_eq!(err.line(), Some(2));
+        assert!(err.column().is_some());
+        assert!(!err.message().is_empty());
     }
 }

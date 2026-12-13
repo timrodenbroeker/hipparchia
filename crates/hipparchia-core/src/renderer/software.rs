@@ -369,7 +369,7 @@ pub fn render_frame_to_rgba_cpu(
                 images,
                 image_assets,
             ),
-            RenderStep::Shader(_) => {
+            RenderStep::Shader(_) | RenderStep::Render(_) => {
                 skipped_shaders = true;
             }
         }

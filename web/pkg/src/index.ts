@@ -16,6 +16,7 @@ export {
   next_random_seed,
   sin_deg,
   tan_deg,
+  validate_render_wgsl_shader,
   validate_wgsl_shader,
   type InitInput,
   type InitOutput,
