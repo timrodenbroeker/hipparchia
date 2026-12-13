@@ -1,6 +1,6 @@
 [package]
 name = "hipparchia-core"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 description = "Window-free core for Hipparchia: Context API, WebGPU offscreen rasterization, dithering, and GIF recording"
 
