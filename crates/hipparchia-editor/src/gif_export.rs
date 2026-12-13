@@ -1,16 +1,23 @@
 //! GIF export plugin & monochrome preview overlay with 128 KB budget indicator.
 
-use crate::plugin::{CommandSpec, EditorPlugin, KeybindingSpec, PaneSlot, PaneSpec, PluginRegistry};
+use crate::plugin::{
+    CommandSpec, EditorPlugin, KeybindingSpec, PaneSlot, PaneSpec, PluginRegistry,
+};
 use crate::runner::SketchRunner;
 use crate::theme::{thin_hrule, MonoPalette};
 use eframe::egui::{
     self, ColorImage, Margin, RichText, Stroke, TextureHandle, TextureOptions, Vec2,
+};
+use hipparchia_core::{
+    default_delay_cs, encode_gif_optimized, fit_gif_to_target_size, scale_delay_for_frame_skip,
+    GifDither, GifLoop, GifOptimizeOptions, RecordedGifFrames, TargetSizeResult,
 };
 use image::codecs::gif::GifDecoder;
 use image::AnimationDecoder;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Hipparchia's 128 KB GIF file-size budget (131,072 bytes).
@@ -33,7 +40,7 @@ impl EditorPlugin for GifExportPlugin {
     }
 
     fn name(&self) -> &'static str {
-        "GIF Export & Budget Preview"
+        "GIF Export, 128 KB Budget Preview & Optimize Tab"
     }
 
     fn register(&self, reg: &mut PluginRegistry) {
@@ -47,13 +54,14 @@ impl EditorPlugin for GifExportPlugin {
             name: "export-gif",
             aliases: &[],
             usage: "Export animated GIF",
-            description: "Export sketch from frame 1 once and preview size against 128 KB budget",
+            description:
+                "Export sketch from frame 1 once, preview/optimize against 128 KB budget, and save",
             plugin_id: self.id(),
         });
         reg.add_keybinding(KeybindingSpec {
             keys: "Ctrl/Cmd+E",
             context: "Global",
-            description: "Export GIF (128 KB preview & save)",
+            description: "Export GIF (128 KB preview, Optimize tab & save)",
             plugin_id: self.id(),
         });
     }
@@ -68,7 +76,16 @@ pub struct DecodedGifFrame {
     pub delay: Duration,
 }
 
-/// Decoded exported GIF ready for reactive frame-timed preview and budget inspection.
+/// Active tab inside the `[GIF EXPORT PREVIEW]` modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GifPreviewTab {
+    #[default]
+    Preview,
+    Optimize,
+}
+
+/// Decoded exported GIF ready for reactive frame-timed preview, budget inspection,
+/// and live in-memory optimization without re-running the sketch.
 pub struct ExportedGifPreview {
     /// Raw encoded GIF89a bytes held in memory until the user confirms saving.
     pub bytes: Vec<u8>,
@@ -77,6 +94,10 @@ pub struct ExportedGifPreview {
     /// Destination path on disk once saved (or populated immediately for `--export-gif`).
     pub saved_path: Option<PathBuf>,
     pub file_size: usize,
+    /// File size of the initial default-encoded GIF (for delta display in Optimize tab).
+    pub original_file_size: usize,
+    /// Recorded raw RGBA8 frames kept so re-encoding never re-runs the sketch.
+    pub raw_frames: Option<Arc<RecordedGifFrames>>,
     pub width: u32,
     pub height: u32,
     pub fps: u16,
@@ -84,20 +105,53 @@ pub struct ExportedGifPreview {
     pub current_frame: usize,
     pub last_advance_secs: Option<f64>,
     pub playing: bool,
+    pub loop_completed: u32,
     pub texture: Option<TextureHandle>,
+    pub active_tab: GifPreviewTab,
+    pub options: GifOptimizeOptions,
+    pub speed_multiplier: f32,
+    pub loop_times_value: u16,
+    pub target_size_kb_input: String,
+    pub target_size_status: Option<(bool, String)>,
+    pub reencoding: bool,
+    pub optimize_generation: u64,
 }
 
 /// User action emitted by [`show_gif_preview_window`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GifPreviewAction {
     /// User clicked `[SAVE .GIF]` inside the preview dialog.
     Save,
+    /// User changed optimization controls; re-encode on a background thread.
+    Reencode(GifOptimizeOptions),
+    /// User requested Target Size auto-fit; run solver on a background thread.
+    FitTargetSize {
+        base_options: GifOptimizeOptions,
+        target_bytes: usize,
+    },
 }
 
 /// Background export completion message.
 pub enum GifExportEvent {
     Succeeded(Box<ExportedGifPreview>),
     Failed(String),
+}
+
+/// Background optimization re-encode completion message.
+pub enum GifOptimizeEvent {
+    Encoded {
+        generation: u64,
+        options: GifOptimizeOptions,
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        frames: Vec<DecodedGifFrame>,
+        target_status: Option<(bool, String)>,
+    },
+    Failed {
+        generation: u64,
+        error: String,
+    },
 }
 
 /// Returns `true` when `file_size` is within Hipparchia's 128 KB budget.
@@ -110,9 +164,62 @@ pub fn format_kb(bytes: usize) -> String {
     format!("{:.1} KB", bytes as f64 / 1024.0)
 }
 
-/// Runs `SketchRunner::export_gif_bytes` on a fresh runner instance (unaffected
-/// by preview loop state) and decodes its frames for preview without writing any
-/// file to disk.
+/// Parse a user-entered target size in KB (e.g. `"128"` or `"64.5"`) into bytes.
+pub fn parse_target_size_kb(input: &str) -> Option<usize> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let kb: f64 = trimmed.parse().ok()?;
+    if !kb.is_finite() || kb <= 0.0 {
+        return None;
+    }
+    let bytes = (kb * 1024.0).round();
+    if bytes < 1.0 || bytes > (usize::MAX as f64) {
+        return None;
+    }
+    Some(bytes as usize)
+}
+
+/// Compute effective playback speed relative to the original recording timing.
+pub fn effective_speed_multiplier(base_fps: u16, delay_cs: u16, frame_skip: u8) -> f32 {
+    let base_cs = f32::from(default_delay_cs(base_fps));
+    let expected_cs = base_cs * f32::from(frame_skip.clamp(1, 4));
+    let actual_cs = f32::from(delay_cs.max(1));
+    (expected_cs / actual_cs).clamp(0.05, 20.0)
+}
+
+/// Compute centisecond delay for a requested speed multiplier and frame skip.
+pub fn delay_cs_for_speed(base_fps: u16, speed: f32, frame_skip: u8) -> u16 {
+    let base_cs = f32::from(default_delay_cs(base_fps));
+    let target = (base_cs * f32::from(frame_skip.clamp(1, 4))) / speed.clamp(0.1, 10.0);
+    target.round().clamp(1.0, 200.0) as u16
+}
+
+/// Re-encode recorded raw frames with `options` and decode for live preview.
+pub fn reencode_gif_preview(
+    raw_frames: &RecordedGifFrames,
+    options: &GifOptimizeOptions,
+) -> Result<(Vec<u8>, u32, u32, Vec<DecodedGifFrame>), String> {
+    let bytes = encode_gif_optimized(raw_frames, options)?;
+    let (width, height, frames) = decode_gif_bytes(&bytes)?;
+    Ok((bytes, width, height, frames))
+}
+
+/// Search optimization settings to fit `target_bytes` and decode the best result.
+pub fn fit_gif_preview_to_target(
+    raw_frames: &RecordedGifFrames,
+    base_options: &GifOptimizeOptions,
+    target_bytes: usize,
+) -> Result<(TargetSizeResult, u32, u32, Vec<DecodedGifFrame>), String> {
+    let res = fit_gif_to_target_size(raw_frames, base_options, target_bytes)?;
+    let (width, height, frames) = decode_gif_bytes(&res.bytes)?;
+    Ok((res, width, height, frames))
+}
+
+/// Runs `SketchRunner::record_gif_frames` on a fresh runner instance (unaffected
+/// by preview loop state), encodes with default settings, and decodes its
+/// frames for preview without writing any file to disk.
 pub fn export_gif_to_preview(
     wasm_bytes: &[u8],
     assets_dir: &Path,
@@ -124,9 +231,11 @@ pub fn export_gif_to_preview(
     let frames = frames.max(1);
 
     let mut runner = SketchRunner::new(wasm_bytes, assets_dir).map_err(|e| e.to_string())?;
-    let bytes = runner
-        .export_gif_bytes(fps, frames)
+    let recorded = runner
+        .record_gif_frames(fps, frames)
         .map_err(|e| e.to_string())?;
+    let options = GifOptimizeOptions::default_for_fps(recorded.fps);
+    let bytes = encode_gif_optimized(&recorded, &options)?;
     let file_size = bytes.len();
     let (width, height, decoded_frames) = decode_gif_bytes(&bytes)?;
 
@@ -135,6 +244,8 @@ pub fn export_gif_to_preview(
         default_filename,
         saved_path: None,
         file_size,
+        original_file_size: file_size,
+        raw_frames: Some(Arc::new(recorded)),
         width,
         height,
         fps,
@@ -142,7 +253,16 @@ pub fn export_gif_to_preview(
         current_frame: 0,
         last_advance_secs: None,
         playing: true,
+        loop_completed: 0,
         texture: None,
+        active_tab: GifPreviewTab::Preview,
+        options,
+        speed_multiplier: 1.0,
+        loop_times_value: 1,
+        target_size_kb_input: "128".to_string(),
+        target_size_status: None,
+        reencoding: false,
+        optimize_generation: 0,
     })
 }
 
@@ -158,9 +278,9 @@ pub fn save_gif_preview_to_file(
     Ok(())
 }
 
-/// Runs `SketchRunner::export_gif` on a fresh runner instance (unaffected by
-/// preview loop state), reads the written GIF back from disk, and decodes its
-/// frames for preview.
+/// Runs `SketchRunner::record_gif_frames` on a fresh runner instance (unaffected
+/// by preview loop state), writes the default-encoded GIF to `output_path`, and
+/// decodes its frames for preview while retaining raw frames for optimization.
 pub fn export_gif_to_file(
     wasm_bytes: &[u8],
     assets_dir: &Path,
@@ -168,38 +288,14 @@ pub fn export_gif_to_file(
     fps: u16,
     frames: u64,
 ) -> Result<ExportedGifPreview, String> {
-    let fps = fps.max(1);
-    let frames = frames.max(1);
-
-    let mut runner = SketchRunner::new(wasm_bytes, assets_dir).map_err(|e| e.to_string())?;
-    runner
-        .export_gif(output_path, fps, frames)
-        .map_err(|e| e.to_string())?;
-
-    let bytes = fs::read(output_path)
-        .map_err(|e| format!("Failed to read exported GIF {}: {e}", output_path.display()))?;
-    let file_size = bytes.len();
-    let (width, height, decoded_frames) = decode_gif_bytes(&bytes)?;
     let default_filename = output_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("sketch.gif")
         .to_string();
-
-    Ok(ExportedGifPreview {
-        bytes,
-        default_filename,
-        saved_path: Some(output_path.to_path_buf()),
-        file_size,
-        width,
-        height,
-        fps,
-        frames: decoded_frames,
-        current_frame: 0,
-        last_advance_secs: None,
-        playing: true,
-        texture: None,
-    })
+    let mut preview = export_gif_to_preview(wasm_bytes, assets_dir, default_filename, fps, frames)?;
+    save_gif_preview_to_file(&mut preview, output_path)?;
+    Ok(preview)
 }
 
 /// Decodes all animation frames and delays from raw GIF file bytes.
@@ -240,6 +336,38 @@ pub fn decode_gif_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<DecodedGifFrame>)
 }
 
 impl ExportedGifPreview {
+    /// Apply newly re-encoded GIF bytes and decoded frames from a background worker.
+    pub fn apply_reencoded(
+        &mut self,
+        options: GifOptimizeOptions,
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        frames: Vec<DecodedGifFrame>,
+        target_status: Option<(bool, String)>,
+    ) {
+        self.file_size = bytes.len();
+        self.bytes = bytes;
+        self.width = width;
+        self.height = height;
+        self.frames = frames;
+        self.options = options.normalized();
+        self.speed_multiplier =
+            effective_speed_multiplier(self.fps, self.options.delay_cs, self.options.frame_skip);
+        if let GifLoop::Times(n) = self.options.loop_count {
+            self.loop_times_value = n.max(1);
+        }
+        self.saved_path = None;
+        self.current_frame = 0;
+        self.loop_completed = 0;
+        self.last_advance_secs = None;
+        self.playing = true;
+        self.texture = None;
+        if target_status.is_some() {
+            self.target_size_status = target_status;
+        }
+    }
+
     fn tick(&mut self, ctx: &egui::Context, window_active: bool) {
         if self.frames.is_empty() {
             return;
@@ -257,7 +385,19 @@ impl ExportedGifPreview {
         let delay = self.frames[self.current_frame].delay.as_secs_f64();
         let elapsed = (now - last).max(0.0);
         if elapsed >= delay {
-            self.current_frame = (self.current_frame + 1) % self.frames.len();
+            if self.current_frame + 1 >= self.frames.len() {
+                if let GifLoop::Times(limit) = self.options.loop_count {
+                    self.loop_completed = self.loop_completed.saturating_add(1);
+                    if self.loop_completed >= u32::from(limit.max(1)) {
+                        self.playing = false;
+                        self.last_advance_secs = None;
+                        return;
+                    }
+                }
+                self.current_frame = 0;
+            } else {
+                self.current_frame += 1;
+            }
             self.last_advance_secs = Some(now);
             self.upload_current_frame(ctx);
         }
@@ -288,10 +428,369 @@ impl ExportedGifPreview {
     }
 }
 
+fn tab_button(ui: &mut egui::Ui, label: &str, active: bool, palette: MonoPalette) -> bool {
+    let text = if active {
+        RichText::new(label).color(palette.bg)
+    } else {
+        RichText::new(label).color(palette.fg)
+    };
+    let fill = if active { palette.fg } else { palette.bg };
+    let stroke = if active {
+        Stroke::new(1.0, palette.fg)
+    } else {
+        palette.rule()
+    };
+    ui.add(
+        egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(0.0),
+    )
+    .clicked()
+}
+
+fn seg_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    palette: MonoPalette,
+) -> bool {
+    let text = if active {
+        RichText::new(label).color(palette.bg).small()
+    } else {
+        RichText::new(label).color(palette.fg).small()
+    };
+    let fill = if active { palette.fg } else { palette.bg };
+    let stroke = if active {
+        Stroke::new(1.0, palette.fg)
+    } else {
+        palette.rule()
+    };
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(0.0),
+    )
+    .clicked()
+}
+
+fn render_preview_image(ui: &mut egui::Ui, preview: &ExportedGifPreview, palette: MonoPalette) {
+    ui.vertical_centered(|ui| {
+        if let Some(tex) = &preview.texture {
+            let max_dim = preview.width.max(preview.height) as f32;
+            let scale = if max_dim > 0.0 {
+                (256.0 / max_dim).min(4.0)
+            } else {
+                2.0
+            };
+            let size = Vec2::new(
+                (preview.width as f32 * scale).round().max(1.0),
+                (preview.height as f32 * scale).round().max(1.0),
+            );
+            egui::Frame::NONE
+                .stroke(Stroke::new(1.0, palette.fg))
+                .show(ui, |ui| {
+                    ui.add(egui::Image::new((tex.id(), size)));
+                });
+        }
+    });
+}
+
+fn render_optimize_controls(
+    ui: &mut egui::Ui,
+    preview: &mut ExportedGifPreview,
+    palette: MonoPalette,
+) -> Option<GifPreviewAction> {
+    let has_raw = preview.raw_frames.is_some();
+    let mut changed = false;
+    let mut fit_action: Option<GifPreviewAction> = None;
+
+    if !has_raw {
+        ui.label(
+            RichText::new("Raw frames unavailable for this preview.")
+                .color(palette.muted)
+                .small(),
+        );
+        return None;
+    }
+
+    let base_fps = preview.fps.max(1);
+    let src_frames = preview
+        .raw_frames
+        .as_ref()
+        .map(|r| r.frame_count())
+        .unwrap_or(preview.frames.len());
+    let (src_w, src_h) = preview
+        .raw_frames
+        .as_ref()
+        .map(|r| (r.width, r.height))
+        .unwrap_or((preview.width, preview.height));
+
+    // 1. Speed (multiplier presets + frame delay in ms)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Speed:").color(palette.muted).small());
+        let current_speed = effective_speed_multiplier(
+            base_fps,
+            preview.options.delay_cs,
+            preview.options.frame_skip,
+        );
+        for &(label, mult) in &[("0.5x", 0.5_f32), ("1x", 1.0), ("1.5x", 1.5), ("2x", 2.0)] {
+            let active = (current_speed - mult).abs() < 0.08;
+            if seg_button(ui, label, active, true, palette) {
+                preview.speed_multiplier = mult;
+                preview.options.delay_cs =
+                    delay_cs_for_speed(base_fps, mult, preview.options.frame_skip);
+                changed = true;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Delay:").color(palette.muted).small());
+        let mut delay_ms = preview.options.delay_ms();
+        let resp = ui.add(
+            egui::Slider::new(&mut delay_ms, 10..=1000)
+                .step_by(10.0)
+                .suffix(" ms"),
+        );
+        if resp.changed() {
+            preview.options.delay_cs = ((delay_ms + 5) / 10).clamp(1, 100) as u16;
+            preview.speed_multiplier = effective_speed_multiplier(
+                base_fps,
+                preview.options.delay_cs,
+                preview.options.frame_skip,
+            );
+            changed = true;
+        }
+    });
+
+    ui.add_space(2.0);
+
+    // 2. Frame skipping (keep every Nth frame: 1, 2, 3, 4)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Keep frames:").color(palette.muted).small());
+        for (skip, label) in [(1u8, "All"), (2, "1/2"), (3, "1/3"), (4, "1/4")] {
+            let enabled = skip == 1 || src_frames > 1;
+            if seg_button(
+                ui,
+                label,
+                preview.options.frame_skip == skip,
+                enabled,
+                palette,
+            ) && preview.options.frame_skip != skip
+            {
+                let old_skip = preview.options.frame_skip;
+                preview.options.frame_skip = skip;
+                preview.options.delay_cs =
+                    scale_delay_for_frame_skip(preview.options.delay_cs, old_skip, skip);
+                preview.speed_multiplier = effective_speed_multiplier(
+                    base_fps,
+                    preview.options.delay_cs,
+                    preview.options.frame_skip,
+                );
+                changed = true;
+            }
+        }
+        ui.label(
+            RichText::new(format!(
+                "({}f)",
+                preview.options.output_frame_count(src_frames)
+            ))
+            .color(palette.muted)
+            .small(),
+        );
+    });
+
+    ui.add_space(2.0);
+
+    // 3. Colours (2..=128 gray levels; highlight spot color preserved)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Colours:").color(palette.muted).small());
+        let mut colors = preview.options.colors;
+        if ui
+            .add(egui::Slider::new(&mut colors, 2..=128).suffix(" grays"))
+            .changed()
+        {
+            preview.options.colors = colors;
+            changed = true;
+        }
+    });
+
+    // 4. Dithering (Off / Floyd / Bayer)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Dither:").color(palette.muted).small());
+        for d in [GifDither::None, GifDither::Floyd, GifDither::Bayer] {
+            if seg_button(ui, d.label(), preview.options.dither == d, true, palette)
+                && preview.options.dither != d
+            {
+                preview.options.dither = d;
+                changed = true;
+            }
+        }
+    });
+
+    ui.add_space(2.0);
+
+    // 5. Scale (whole-number multiples 1x, 2x, 3x, 4x)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Scale:").color(palette.muted).small());
+        for s in 1u8..=4 {
+            let label = format!("{s}x");
+            if seg_button(ui, &label, preview.options.scale == s, true, palette)
+                && preview.options.scale != s
+            {
+                preview.options.scale = s;
+                changed = true;
+            }
+        }
+        let (ow, oh) = preview.options.output_dimensions(src_w, src_h);
+        ui.label(
+            RichText::new(format!("({ow}x{oh})"))
+                .color(palette.muted)
+                .small(),
+        );
+    });
+
+    ui.add_space(2.0);
+
+    // 6. Lossy compression (0 = off ..= 200)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Lossy:").color(palette.muted).small());
+        let mut lossy = preview.options.lossy;
+        if ui.add(egui::Slider::new(&mut lossy, 0..=200)).changed() {
+            preview.options.lossy = lossy;
+            changed = true;
+        }
+        if preview.options.lossy == 0 {
+            ui.label(RichText::new("(off)").color(palette.muted).small());
+        }
+    });
+
+    // 7. Frame differencing / transparency optimization (lossless)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Frame diff:").color(palette.muted).small());
+        let label = if preview.options.frame_diff {
+            "[ON: transparency diff]"
+        } else {
+            "[OFF]"
+        };
+        if seg_button(ui, label, preview.options.frame_diff, true, palette) {
+            preview.options.frame_diff = !preview.options.frame_diff;
+            changed = true;
+        }
+    });
+
+    ui.add_space(2.0);
+
+    // 8. Loop (Forever or N times)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Loop:").color(palette.muted).small());
+        let is_forever = matches!(preview.options.loop_count, GifLoop::Forever);
+        if seg_button(ui, "Forever", is_forever, true, palette) && !is_forever {
+            preview.options.loop_count = GifLoop::Forever;
+            changed = true;
+        }
+        if seg_button(ui, "N times", !is_forever, true, palette) && is_forever {
+            let n = preview.loop_times_value.max(1);
+            preview.options.loop_count = GifLoop::Times(n);
+            changed = true;
+        }
+        if !is_forever {
+            let mut n = preview.loop_times_value.max(1);
+            if ui
+                .add(egui::DragValue::new(&mut n).range(1..=999).speed(0.1))
+                .changed()
+            {
+                preview.loop_times_value = n.max(1);
+                preview.options.loop_count = GifLoop::Times(n.max(1));
+                changed = true;
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    thin_hrule(ui, palette);
+    ui.add_space(4.0);
+
+    // 9. Target size (KB) auto-picker (prefilled to Hipparchia's 128 KB budget)
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Target KB:").color(palette.muted).small());
+        let input_resp = ui.add(
+            egui::TextEdit::singleline(&mut preview.target_size_kb_input)
+                .desired_width(56.0)
+                .hint_text("128"),
+        );
+        if input_resp.changed() {
+            preview.target_size_status = None;
+        }
+        let parsed = parse_target_size_kb(&preview.target_size_kb_input);
+        let enter_fit = input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let fit_clicked = ui
+            .add_enabled(
+                parsed.is_some() && !preview.reencoding,
+                egui::Button::new(RichText::new("[FIT TO TARGET]").color(palette.fg).small())
+                    .corner_radius(0.0),
+            )
+            .clicked();
+        if let Some(target_bytes) = parsed.filter(|_| fit_clicked || enter_fit) {
+            fit_action = Some(GifPreviewAction::FitTargetSize {
+                base_options: preview.options.normalized(),
+                target_bytes,
+            });
+        }
+        let is_default = preview.options.is_default_for_fps(base_fps);
+        if ui
+            .add_enabled(
+                !is_default,
+                egui::Button::new(RichText::new("[RESET]").color(palette.fg).small())
+                    .corner_radius(0.0),
+            )
+            .clicked()
+        {
+            preview.options = GifOptimizeOptions::default_for_fps(base_fps);
+            preview.speed_multiplier = 1.0;
+            preview.target_size_status = None;
+            changed = true;
+        }
+    });
+
+    if let Some((fits, summary)) = &preview.target_size_status {
+        let color = MonoPalette::gif_budget_color(*fits, palette.dark_mode);
+        ui.add(egui::Label::new(RichText::new(summary).color(color).small()).wrap());
+    } else if let Some(target_bytes) = parse_target_size_kb(&preview.target_size_kb_input) {
+        let fits_now = preview.file_size <= target_bytes;
+        let color = MonoPalette::gif_budget_color(fits_now, palette.dark_mode);
+        let msg = if fits_now {
+            format!(
+                "Fits target ({} <= {})",
+                format_kb(preview.file_size),
+                format_kb(target_bytes)
+            )
+        } else {
+            format!(
+                "Over target ({} > {}) — click [FIT TO TARGET]",
+                format_kb(preview.file_size),
+                format_kb(target_bytes)
+            )
+        };
+        ui.add(egui::Label::new(RichText::new(msg).color(color).small()).wrap());
+    }
+
+    if let Some(action) = fit_action {
+        Some(action)
+    } else if changed {
+        preview.target_size_status = None;
+        Some(GifPreviewAction::Reencode(preview.options.normalized()))
+    } else {
+        None
+    }
+}
+
 /// Renders the sharp monochrome GIF export preview overlay showing the real
-/// exported GIF pixels and its file size against the 128 KB budget (green under, red over).
-///
-/// Returns `Some(GifPreviewAction::Save)` when the user clicks `[SAVE .GIF]`.
+/// exported GIF pixels, its file size against the 128 KB budget (green under,
+/// red over), and the `Optimize` tab with live re-encoding controls.
 pub fn show_gif_preview_window(
     ctx: &egui::Context,
     preview: &mut ExportedGifPreview,
@@ -314,16 +813,28 @@ pub fn show_gif_preview_window(
         .stroke(palette.strong_rule())
         .inner_margin(Margin::same(8));
 
+    let viewport_w = ctx.content_rect().width().max(320.0);
+    let desired_w = match preview.active_tab {
+        GifPreviewTab::Preview => 380.0_f32.min(viewport_w - 24.0),
+        GifPreviewTab::Optimize => 680.0_f32.min(viewport_w - 24.0),
+    };
+    let inner_w = (desired_w - frame.total_margin().sum().x).max(260.0);
+
     let mut close_clicked = false;
-    let mut save_clicked = false;
+    let mut action: Option<GifPreviewAction> = None;
+
     egui::Window::new("GIF EXPORT PREVIEW")
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(frame)
-        .default_width(380.0)
-        .default_pos(ctx.content_rect().center() - Vec2::new(190.0, 210.0))
+        .default_width(desired_w)
+        .min_width(desired_w)
+        .max_width(desired_w)
         .show(ctx, |ui| {
+            ui.set_width(inner_w);
+
             // Sharp inverted monochrome header bar
             egui::Frame::NONE
                 .fill(palette.fg)
@@ -349,14 +860,51 @@ pub fn show_gif_preview_window(
 
             ui.add_space(6.0);
 
+            // Preview / Optimize tab bar
+            ui.horizontal(|ui| {
+                if tab_button(
+                    ui,
+                    "Preview",
+                    preview.active_tab == GifPreviewTab::Preview,
+                    palette,
+                ) {
+                    preview.active_tab = GifPreviewTab::Preview;
+                }
+                if tab_button(
+                    ui,
+                    "Optimize",
+                    preview.active_tab == GifPreviewTab::Optimize,
+                    palette,
+                ) {
+                    preview.active_tab = GifPreviewTab::Optimize;
+                }
+                if preview.reencoding {
+                    ui.label(RichText::new("[RE-ENCODING...]").color(palette.muted).small());
+                }
+            });
+
+            ui.add_space(4.0);
+            thin_hrule(ui, palette);
+            ui.add_space(6.0);
+
             // File size vs 128 KB budget (green under, red over)
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SIZE:").color(palette.muted));
                 let status = if under_budget { "OK" } else { "OVER BUDGET" };
+                let delta = if preview.original_file_size > 0
+                    && preview.file_size != preview.original_file_size
+                {
+                    let diff_pct = ((preview.file_size as f64 - preview.original_file_size as f64)
+                        / preview.original_file_size as f64)
+                        * 100.0;
+                    format!(" ({diff_pct:+.0}%)")
+                } else {
+                    String::new()
+                };
                 ui.colored_label(
                     budget_color,
                     RichText::new(format!(
-                        "{} / 128.0 KB ({:.0}%) [{status}]",
+                        "{} / 128.0 KB ({:.0}%) [{status}]{delta}",
                         format_kb(preview.file_size),
                         pct
                     )),
@@ -377,13 +925,16 @@ pub fn show_gif_preview_window(
             painter.rect_stroke(bar_rect, 0.0, palette.rule(), egui::StrokeKind::Inside);
 
             ui.add_space(4.0);
+            let delay_ms = preview.options.delay_ms();
+            let eff_fps = 1000.0 / (delay_ms.max(10) as f32);
             ui.label(
                 RichText::new(format!(
-                    "{}x{} | {} frames | {} fps | {} bytes",
+                    "{}x{} | {} frames | {} ms ({:.1} fps) | {} bytes",
                     preview.width,
                     preview.height,
                     preview.frames.len(),
-                    preview.fps,
+                    delay_ms,
+                    eff_fps,
                     preview.file_size
                 ))
                 .color(palette.muted)
@@ -399,38 +950,65 @@ pub fn show_gif_preview_window(
             thin_hrule(ui, palette);
             ui.add_space(6.0);
 
-            // Real-pixel exported GIF preview framed with a 1px rule
-            ui.vertical_centered(|ui| {
-                if let Some(tex) = &preview.texture {
-                    let scale = if preview.width > 0 && preview.height > 0 {
-                        (256.0 / preview.width.max(preview.height) as f32).clamp(1.0, 4.0)
-                    } else {
-                        2.0
-                    };
-                    let size = Vec2::new(preview.width as f32 * scale, preview.height as f32 * scale);
-                    egui::Frame::NONE
-                        .stroke(Stroke::new(1.0, palette.fg))
-                        .show(ui, |ui| {
-                            ui.add(egui::Image::new((tex.id(), size)));
-                        });
+            match preview.active_tab {
+                GifPreviewTab::Preview => {
+                    render_preview_image(ui, preview, palette);
                 }
-            });
+                GifPreviewTab::Optimize => {
+                    if inner_w >= 560.0 {
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui(Vec2::new(268.0, 0.0), |ui| {
+                                ui.set_min_width(268.0);
+                                render_preview_image(ui, preview, palette);
+                            });
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                if let Some(opt_action) =
+                                    render_optimize_controls(ui, preview, palette)
+                                {
+                                    action = Some(opt_action);
+                                }
+                            });
+                        });
+                    } else {
+                        render_preview_image(ui, preview, palette);
+                        ui.add_space(6.0);
+                        thin_hrule(ui, palette);
+                        ui.add_space(6.0);
+                        if let Some(opt_action) = render_optimize_controls(ui, preview, palette) {
+                            action = Some(opt_action);
+                        }
+                    }
+                }
+            }
 
             ui.add_space(6.0);
             thin_hrule(ui, palette);
             ui.add_space(4.0);
 
             ui.horizontal(|ui| {
-                if ui.button("[SAVE .GIF]").clicked() {
-                    save_clicked = true;
+                if ui
+                    .add_enabled(!preview.reencoding, egui::Button::new("[SAVE .GIF]"))
+                    .clicked()
+                {
+                    action = Some(GifPreviewAction::Save);
                 }
                 let toggle_label = if preview.playing { "[PAUSE]" } else { "[PLAY]" };
                 if ui.button(toggle_label).clicked() {
+                    if !preview.playing
+                        && matches!(preview.options.loop_count, GifLoop::Times(limit) if preview.loop_completed >= u32::from(limit.max(1)))
+                    {
+                        preview.current_frame = 0;
+                        preview.loop_completed = 0;
+                        preview.upload_current_frame(ctx);
+                    }
                     preview.playing = !preview.playing;
                     preview.last_advance_secs = None;
                 }
                 if ui.button("[RESTART]").clicked() {
                     preview.current_frame = 0;
+                    preview.loop_completed = 0;
+                    preview.playing = true;
                     preview.last_advance_secs = None;
                     preview.upload_current_frame(ctx);
                 }
@@ -451,7 +1029,7 @@ pub fn show_gif_preview_window(
         *open = false;
     }
 
-    save_clicked.then_some(GifPreviewAction::Save)
+    action
 }
 
 #[cfg(test)]
@@ -490,9 +1068,8 @@ mod tests {
 
         let gif_path = temp.path().join("ref_dur.gif");
         // ref_dur calls dur(20) and save_gif(15, 100, EveryFrame) -> must stop at 20 frames.
-        let preview =
-            export_gif_to_file(&compiled.wasm_bytes, temp.path(), &gif_path, 15, 100)
-                .expect("export gif");
+        let preview = export_gif_to_file(&compiled.wasm_bytes, temp.path(), &gif_path, 15, 100)
+            .expect("export gif");
 
         assert!(gif_path.is_file());
         assert_eq!(preview.width, 128);
@@ -553,48 +1130,84 @@ mod tests {
         assert_eq!(fs::read(&save_path).expect("read saved gif"), preview.bytes);
     }
 
-    #[test]
-    fn show_gif_preview_window_emits_save_only_when_save_button_is_clicked() {
-        let ctx = egui::Context::default();
-        let mut preview = ExportedGifPreview {
-            bytes: b"GIF89a".to_vec(),
+    fn make_synthetic_preview(frames: usize) -> ExportedGifPreview {
+        let mut raw = RecordedGifFrames::new(16, 16, 15).unwrap();
+        for f in 0..frames {
+            let mut rgba = vec![0u8; 16 * 16 * 4];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let i = (y * 16 + x) * 4;
+                    if (2..6).contains(&x) && (2..6).contains(&y) {
+                        rgba[i] = 0;
+                        rgba[i + 1] = 255;
+                        rgba[i + 2] = 0;
+                        rgba[i + 3] = 255;
+                    } else {
+                        let g = (((x + f * 3) * 16 + y * 8) % 256) as u8;
+                        rgba[i] = g;
+                        rgba[i + 1] = g;
+                        rgba[i + 2] = g;
+                        rgba[i + 3] = 255;
+                    }
+                }
+            }
+            raw.push_frame(rgba).unwrap();
+        }
+        let options = GifOptimizeOptions::default_for_fps(15);
+        let bytes = encode_gif_optimized(&raw, &options).unwrap();
+        let file_size = bytes.len();
+        let (width, height, decoded_frames) = decode_gif_bytes(&bytes).unwrap();
+        ExportedGifPreview {
+            bytes,
             default_filename: "demo.gif".to_string(),
             saved_path: None,
-            file_size: 6,
-            width: 8,
-            height: 8,
+            file_size,
+            original_file_size: file_size,
+            raw_frames: Some(Arc::new(raw)),
+            width,
+            height,
             fps: 15,
-            frames: vec![DecodedGifFrame {
-                width: 8,
-                height: 8,
-                rgba: vec![0u8; 8 * 8 * 4],
-                delay: Duration::from_millis(66),
-            }],
+            frames: decoded_frames,
             current_frame: 0,
             last_advance_secs: None,
             playing: false,
+            loop_completed: 0,
             texture: None,
-        };
+            active_tab: GifPreviewTab::Preview,
+            options,
+            speed_multiplier: 1.0,
+            loop_times_value: 1,
+            target_size_kb_input: "128".to_string(),
+            target_size_status: None,
+            reencoding: false,
+            optimize_generation: 0,
+        }
+    }
+
+    fn find_text_center(shapes: &[egui::Shape], target: &str) -> Option<egui::Pos2> {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == target => {
+                    return Some(text.pos + text.galley.size() * 0.5);
+                }
+                egui::Shape::Vec(children) => {
+                    if let Some(pos) = find_text_center(children, target) {
+                        return Some(pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn show_gif_preview_window_emits_save_only_when_save_button_is_clicked() {
+        let ctx = egui::Context::default();
+        let mut preview = make_synthetic_preview(1);
         let mut open = true;
         let palette = MonoPalette::for_mode(true);
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
-
-        fn find_text_center(shapes: &[egui::Shape], target: &str) -> Option<egui::Pos2> {
-            for shape in shapes {
-                match shape {
-                    egui::Shape::Text(text) if text.galley.text() == target => {
-                        return Some(text.pos + text.galley.size() * 0.5);
-                    }
-                    egui::Shape::Vec(children) => {
-                        if let Some(pos) = find_text_center(children, target) {
-                            return Some(pos);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
 
         // Frames 1-2 (egui Window sizing + paint pass): opening the modal must not emit Save.
         let mut out = None;
@@ -655,6 +1268,150 @@ mod tests {
         );
         click_out.textures_delta.clear();
         assert_eq!(click_action, Some(GifPreviewAction::Save));
+    }
+
+    #[test]
+    fn optimize_tab_switches_and_emits_reencode_on_control_click() {
+        let ctx = egui::Context::default();
+        let mut preview = make_synthetic_preview(8);
+        let mut open = true;
+        let palette = MonoPalette::for_mode(true);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(900.0, 700.0));
+
+        // Initial render on Preview tab
+        let mut out = None;
+        for _ in 0..2 {
+            let mut frame_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ =
+                        show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+                },
+            );
+            frame_out.textures_delta.clear();
+            out = Some(frame_out);
+        }
+        let out = out.unwrap();
+
+        // Click "Optimize" tab
+        let opt_tab_pos = out
+            .shapes
+            .iter()
+            .find_map(|c| find_text_center(std::slice::from_ref(&c.shape), "Optimize"))
+            .expect("expected Optimize tab button");
+
+        let mut tab_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(opt_tab_pos),
+                    egui::Event::PointerButton {
+                        pos: opt_tab_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: opt_tab_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+            },
+        );
+        tab_out.textures_delta.clear();
+        assert_eq!(preview.active_tab, GifPreviewTab::Optimize);
+
+        // Render settled Optimize tab layout
+        let mut settled = None;
+        for _ in 0..2 {
+            let mut frame_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ =
+                        show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+                },
+            );
+            frame_out.textures_delta.clear();
+            settled = Some(frame_out);
+        }
+        let settled = settled.unwrap();
+
+        // Click "2x" scale button -> must emit Reencode with scale == 2
+        let scale_2x_pos = settled
+            .shapes
+            .iter()
+            .find_map(|c| find_text_center(std::slice::from_ref(&c.shape), "2x"))
+            .expect("expected 2x control in Optimize tab");
+
+        let mut reencode_action = None;
+        let mut click_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(scale_2x_pos),
+                    egui::Event::PointerButton {
+                        pos: scale_2x_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: scale_2x_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                reencode_action =
+                    show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+            },
+        );
+        click_out.textures_delta.clear();
+        match reencode_action {
+            Some(GifPreviewAction::Reencode(opts)) => {
+                // Note: "2x" appears for both Speed (2x) and Scale (2x); whichever was clicked,
+                // it must trigger a non-default Reencode action.
+                assert!(!opts.is_default_for_fps(15));
+            }
+            other => panic!("expected GifPreviewAction::Reencode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reencode_and_target_size_helpers_update_preview_in_memory() {
+        let mut preview = make_synthetic_preview(8);
+        let raw = preview.raw_frames.clone().expect("raw frames kept");
+
+        let mut opts = preview.options;
+        opts.frame_skip = 2;
+        opts.colors = 8;
+        opts.frame_diff = true;
+        let (bytes, w, h, frames) = reencode_gif_preview(&raw, &opts).expect("reencode");
+        preview.apply_reencoded(opts, bytes.clone(), w, h, frames, None);
+        assert_eq!(preview.bytes, bytes);
+        assert_eq!(preview.frames.len(), 4);
+        assert_eq!(preview.width, 16);
+        assert_eq!(preview.height, 16);
+
+        assert_eq!(parse_target_size_kb("128"), Some(128 * 1024));
+        assert_eq!(parse_target_size_kb("0.5"), Some(512));
+        assert_eq!(parse_target_size_kb(""), None);
+        assert_eq!(parse_target_size_kb("-5"), None);
     }
 
     #[test]

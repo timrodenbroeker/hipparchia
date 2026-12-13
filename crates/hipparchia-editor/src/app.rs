@@ -28,9 +28,10 @@ use crate::diagnostics::{
     append_sketch_macro, detect_missing_sketch_macro, has_missing_main_error, CompilerDiagnostic,
 };
 use crate::gif_export::{
-    export_gif_to_file, export_gif_to_preview, format_kb, is_within_budget,
-    save_gif_preview_to_file, show_gif_preview_window, ExportedGifPreview, GifExportEvent,
-    GifExportPlugin, GifPreviewAction, DEFAULT_EXPORT_FPS, DEFAULT_EXPORT_FRAMES,
+    export_gif_to_file, export_gif_to_preview, fit_gif_preview_to_target, format_kb,
+    is_within_budget, reencode_gif_preview, save_gif_preview_to_file, show_gif_preview_window,
+    ExportedGifPreview, GifExportEvent, GifExportPlugin, GifOptimizeEvent, GifPreviewAction,
+    DEFAULT_EXPORT_FPS, DEFAULT_EXPORT_FRAMES,
 };
 use crate::help::show_help_overlay;
 use crate::library::{
@@ -38,7 +39,9 @@ use crate::library::{
     materialize_bundled_assets, materialize_example_source, BundledExample, BundledTemplate,
     BUNDLED_TEMPLATES,
 };
-use crate::output_pane::{show_output_pane, OutputAction, OutputPaneState, OutputPlugin, OutputTab};
+use crate::output_pane::{
+    show_output_pane, OutputAction, OutputPaneState, OutputPlugin, OutputTab,
+};
 use crate::plugin::PluginRegistry;
 use crate::runner::{SketchError, SketchRunner};
 use crate::settings::{CoachEngine, EditorSettings};
@@ -49,9 +52,7 @@ use crate::starter::{
     default_sketch_path, default_sketches_dir, ensure_default_sketch_file, DEFAULT_SKETCH_SOURCE,
 };
 use crate::syntax::{RustSyntaxHighlighter, SyntaxPlugin};
-use crate::theme::{
-    apply_theme, install_embedded_font, thin_hrule, MonoPalette,
-};
+use crate::theme::{apply_theme, install_embedded_font, thin_hrule, MonoPalette};
 use crate::toolchain::{ToolchainResolver, ToolchainStatus};
 use crate::updater::{
     open_url_in_browser, should_start_update_check, spawn_cleanup_stale_backup_on_launch,
@@ -327,14 +328,23 @@ impl ActiveSketch {
         match &mut self.texture {
             Some(tex) => tex.set(image, CANVAS_TEXTURE_OPTIONS),
             None => {
-                self.texture = Some(ctx.load_texture(
-                    "hipparchia-live-canvas",
-                    image,
-                    CANVAS_TEXTURE_OPTIONS,
-                ));
+                self.texture =
+                    Some(ctx.load_texture("hipparchia-live-canvas", image, CANVAS_TEXTURE_OPTIONS));
             }
         }
     }
+}
+
+enum GifOptimizeJob {
+    Encode {
+        generation: u64,
+        options: hipparchia_core::GifOptimizeOptions,
+    },
+    FitTarget {
+        generation: u64,
+        base_options: hipparchia_core::GifOptimizeOptions,
+        target_bytes: usize,
+    },
 }
 
 pub struct EditorApp {
@@ -417,6 +427,10 @@ pub struct EditorApp {
     gif_export_error: Option<String>,
     gif_tx: Sender<GifExportEvent>,
     gif_rx: Receiver<GifExportEvent>,
+    gif_opt_tx: Sender<GifOptimizeEvent>,
+    gif_opt_rx: Receiver<GifOptimizeEvent>,
+    gif_opt_in_flight: bool,
+    gif_opt_pending: Option<GifOptimizeJob>,
     gif_preview: Option<ExportedGifPreview>,
     gif_preview_open: bool,
     pending_auto_export_gif: Option<PathBuf>,
@@ -541,6 +555,7 @@ impl EditorApp {
         let (build_tx, build_rx) = mpsc::channel();
         let (watch_tx, watch_rx) = mpsc::channel();
         let (gif_tx, gif_rx) = mpsc::channel();
+        let (gif_opt_tx, gif_opt_rx) = mpsc::channel();
         let (coach_tx, coach_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
 
@@ -631,6 +646,10 @@ impl EditorApp {
             gif_export_error: None,
             gif_tx,
             gif_rx,
+            gif_opt_tx,
+            gif_opt_rx,
+            gif_opt_in_flight: false,
+            gif_opt_pending: None,
             gif_preview: None,
             gif_preview_open: false,
             pending_auto_export_gif: options.auto_export_gif,
@@ -725,10 +744,8 @@ impl EditorApp {
     }
 
     fn refresh_merged_diagnostics(&mut self) {
-        self.diagnostics = merge_diagnostics(
-            &self.compiler_diagnostics,
-            self.wgsl_checker.diagnostics(),
-        );
+        self.diagnostics =
+            merge_diagnostics(&self.compiler_diagnostics, self.wgsl_checker.diagnostics());
     }
 
     fn poll_wgsl_validation(&mut self, ctx: &egui::Context) {
@@ -922,11 +939,7 @@ impl EditorApp {
         }
     }
 
-    fn create_from_template(
-        &mut self,
-        template: &'static BundledTemplate,
-        ctx: &egui::Context,
-    ) {
+    fn create_from_template(&mut self, template: &'static BundledTemplate, ctx: &egui::Context) {
         let Some(dest_dir) = self.ensure_my_sketches_dir() else {
             return;
         };
@@ -1329,6 +1342,7 @@ impl EditorApp {
             match ev {
                 GifExportEvent::Succeeded(preview) => {
                     self.gif_export_error = None;
+                    self.gif_opt_pending = None;
                     self.gif_preview = Some(*preview);
                     self.gif_preview_open = true;
                 }
@@ -1336,6 +1350,136 @@ impl EditorApp {
                     self.gif_export_error = Some(err);
                     self.output_state.open = true;
                 }
+            }
+        }
+    }
+
+    fn schedule_gif_optimize(&mut self, action: GifPreviewAction, ctx: &egui::Context) {
+        let Some(preview) = &mut self.gif_preview else {
+            return;
+        };
+        if preview.raw_frames.is_none() {
+            return;
+        }
+        preview.optimize_generation = preview.optimize_generation.wrapping_add(1);
+        let generation = preview.optimize_generation;
+        preview.reencoding = true;
+
+        let job = match action {
+            GifPreviewAction::Reencode(options) => GifOptimizeJob::Encode {
+                generation,
+                options,
+            },
+            GifPreviewAction::FitTargetSize {
+                base_options,
+                target_bytes,
+            } => GifOptimizeJob::FitTarget {
+                generation,
+                base_options,
+                target_bytes,
+            },
+            GifPreviewAction::Save => return,
+        };
+
+        if self.gif_opt_in_flight {
+            self.gif_opt_pending = Some(job);
+        } else {
+            self.spawn_gif_optimize_job(job, ctx);
+        }
+    }
+
+    fn spawn_gif_optimize_job(&mut self, job: GifOptimizeJob, ctx: &egui::Context) {
+        let Some(raw_frames) = self.gif_preview.as_ref().and_then(|p| p.raw_frames.clone()) else {
+            return;
+        };
+        self.gif_opt_in_flight = true;
+        let tx = self.gif_opt_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        thread::Builder::new()
+            .name("hipparchia-gif-optimize".into())
+            .spawn(move || {
+                let ev = match job {
+                    GifOptimizeJob::Encode {
+                        generation,
+                        options,
+                    } => match reencode_gif_preview(&raw_frames, &options) {
+                        Ok((bytes, width, height, frames)) => GifOptimizeEvent::Encoded {
+                            generation,
+                            options,
+                            bytes,
+                            width,
+                            height,
+                            frames,
+                            target_status: None,
+                        },
+                        Err(error) => GifOptimizeEvent::Failed { generation, error },
+                    },
+                    GifOptimizeJob::FitTarget {
+                        generation,
+                        base_options,
+                        target_bytes,
+                    } => {
+                        match fit_gif_preview_to_target(&raw_frames, &base_options, target_bytes) {
+                            Ok((res, width, height, frames)) => GifOptimizeEvent::Encoded {
+                                generation,
+                                options: res.options,
+                                bytes: res.bytes,
+                                width,
+                                height,
+                                frames,
+                                target_status: Some((res.fits, res.summary)),
+                            },
+                            Err(error) => GifOptimizeEvent::Failed { generation, error },
+                        }
+                    }
+                };
+                let _ = tx.send(ev);
+                ctx_clone.request_repaint();
+            })
+            .expect("failed to spawn GIF optimize thread");
+    }
+
+    fn poll_gif_optimize_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.gif_opt_rx.try_recv() {
+            self.gif_opt_in_flight = false;
+            match ev {
+                GifOptimizeEvent::Encoded {
+                    generation,
+                    options,
+                    bytes,
+                    width,
+                    height,
+                    frames,
+                    target_status,
+                } => {
+                    if let Some(preview) = &mut self.gif_preview {
+                        if generation == preview.optimize_generation {
+                            preview.apply_reencoded(
+                                options,
+                                bytes,
+                                width,
+                                height,
+                                frames,
+                                target_status,
+                            );
+                            preview.reencoding = false;
+                            self.gif_export_error = None;
+                        }
+                    }
+                }
+                GifOptimizeEvent::Failed { generation, error } => {
+                    if let Some(preview) = &mut self.gif_preview {
+                        if generation == preview.optimize_generation {
+                            preview.reencoding = false;
+                            self.gif_export_error = Some(error);
+                            self.output_state.open = true;
+                        }
+                    }
+                }
+            }
+            if let Some(pending) = self.gif_opt_pending.take() {
+                self.spawn_gif_optimize_job(pending, ctx);
             }
         }
     }
@@ -1495,10 +1639,7 @@ impl EditorApp {
     }
 
     fn start_coach_sidecar(&mut self, ctx: &egui::Context) {
-        if !self.coach_allowed
-            || !self.coach.open
-            || self.coach.engine != CoachEngine::BuiltIn
-        {
+        if !self.coach_allowed || !self.coach.open || self.coach.engine != CoachEngine::BuiltIn {
             return;
         }
         let Some(binary_path) = self.coach.bundled_llama_path.clone() else {
@@ -1562,9 +1703,7 @@ impl EditorApp {
         cf_client_id: String,
         cf_client_secret: String,
     ) {
-        let host_key = validate_server_endpoint(endpoint)
-            .ok()
-            .map(|v| v.host_key);
+        let host_key = validate_server_endpoint(endpoint).ok().map(|v| v.host_key);
         let id_clean = cf_client_id.trim().to_string();
         let secret_clean = cf_client_secret.trim().to_string();
         if !id_clean.is_empty() && !secret_clean.is_empty() {
@@ -1589,10 +1728,7 @@ impl EditorApp {
     }
 
     fn refresh_coach_models(&mut self, ctx: &egui::Context) {
-        if !self.coach_allowed
-            || !self.coach.open
-            || self.coach.engine != CoachEngine::External
-        {
+        if !self.coach_allowed || !self.coach.open || self.coach.engine != CoachEngine::External {
             return;
         }
         let validated = match check_server_endpoint_access(
@@ -1763,8 +1899,7 @@ impl EditorApp {
         while let Ok(ev) = self.coach_rx.try_recv() {
             match ev {
                 CoachEvent::ModelsLoaded { endpoint, result } => {
-                    if self.coach.engine != CoachEngine::External
-                        || endpoint != self.coach.endpoint
+                    if self.coach.engine != CoachEngine::External || endpoint != self.coach.endpoint
                     {
                         continue;
                     }
@@ -2057,7 +2192,9 @@ impl EditorApp {
             } => {
                 let normalized_host = host_key.trim().to_ascii_lowercase();
                 if !normalized_host.is_empty() {
-                    self.coach.trusted_remote_hosts.insert(normalized_host.clone());
+                    self.coach
+                        .trusted_remote_hosts
+                        .insert(normalized_host.clone());
                     self.settings.trust_remote_host(&normalized_host);
                 }
                 self.coach.pending_remote_confirm = None;
@@ -2084,7 +2221,11 @@ impl EditorApp {
                     self.coach.draft_model = model.clone();
                     self.settings.ai_model = Some(model);
                 }
-                self.apply_external_cf_access(&self.coach.endpoint.clone(), cf_client_id, cf_client_secret);
+                self.apply_external_cf_access(
+                    &self.coach.endpoint.clone(),
+                    cf_client_id,
+                    cf_client_secret,
+                );
                 let _ = self.settings.save();
                 self.refresh_coach_models(ctx);
             }
@@ -2123,11 +2264,10 @@ impl EditorApp {
                 if !enabled {
                     let current = resolve_builtin_model(Some(&self.coach.builtin_model_id));
                     if current.experimental && !self.coach.is_builtin_downloaded(current.id) {
-                        let fallback = default_builtin_model_for_ram(
-                            self.coach.detected_system_ram_gb,
-                        )
-                        .id
-                        .to_string();
+                        let fallback =
+                            default_builtin_model_for_ram(self.coach.detected_system_ram_gb)
+                                .id
+                                .to_string();
                         self.coach.builtin_model_id = fallback.clone();
                         self.coach.draft_builtin_model_id = fallback.clone();
                         self.settings.ai_builtin_model = Some(fallback);
@@ -2175,11 +2315,9 @@ impl EditorApp {
                 let _ = remove_downloaded_model(&self.coach.models_dir, model);
                 self.coach.refresh_downloaded_models();
                 if model.retired {
-                    let fallback = default_builtin_model_for_ram(
-                        self.coach.detected_system_ram_gb,
-                    )
-                    .id
-                    .to_string();
+                    let fallback = default_builtin_model_for_ram(self.coach.detected_system_ram_gb)
+                        .id
+                        .to_string();
                     if self.coach.builtin_model_id == model.id {
                         self.coach.builtin_model_id = fallback.clone();
                         self.settings.ai_builtin_model = Some(fallback.clone());
@@ -2250,12 +2388,7 @@ impl EditorApp {
                 }
             }
             CoachAction::RetryTurn(turn_id) => {
-                if let Some(turn) = self
-                    .coach
-                    .current_turns()
-                    .iter()
-                    .find(|t| t.id == turn_id)
-                {
+                if let Some(turn) = self.coach.current_turns().iter().find(|t| t.id == turn_id) {
                     let mode = turn.mode;
                     let question = turn.retry_question.clone();
                     let diag = turn.retry_diagnostic.clone();
@@ -2288,7 +2421,10 @@ impl EditorApp {
     }
 
     fn effective_last_update_check(&self) -> Option<u64> {
-        match (self.settings.update_last_check, self.last_update_check_attempt) {
+        match (
+            self.settings.update_last_check,
+            self.last_update_check_attempt,
+        ) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         }
@@ -2434,8 +2570,7 @@ impl EditorApp {
                 self.close_coach();
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.update_ui.cancel_flag = Some(Arc::clone(&cancel));
-                self.update_ui.install_stage =
-                    Some(crate::updater::InstallStage::Downloading);
+                self.update_ui.install_stage = Some(crate::updater::InstallStage::Downloading);
                 self.update_ui.downloaded_bytes = 0;
                 self.update_ui.total_bytes = update.asset.size;
                 self.update_ui.error = None;
@@ -2910,7 +3045,10 @@ impl EditorApp {
                     }
                     let save_lbl = if self.dirty { "[SAVE*]" } else { "[SAVE]" };
                     if ui
-                        .add_enabled(!self.is_read_only(), egui::Button::new(save_lbl).frame(false))
+                        .add_enabled(
+                            !self.is_read_only(),
+                            egui::Button::new(save_lbl).frame(false),
+                        )
                         .on_hover_text("Save & compile sketch (Ctrl/Cmd+S)")
                         .clicked()
                     {
@@ -2994,7 +3132,11 @@ impl EditorApp {
 
         if let Some(help) = self.toolchain_status.help_message() {
             egui::Panel::top("toolchain_banner")
-                .frame(egui::Frame::NONE.fill(p.surface).inner_margin(Margin::symmetric(8, 4)))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(8, 4)),
+                )
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -3015,7 +3157,11 @@ impl EditorApp {
 
         if let Some(err) = self.io_error.clone() {
             egui::Panel::top("io_error_banner")
-                .frame(egui::Frame::NONE.fill(p.surface).inner_margin(Margin::symmetric(8, 3)))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(8, 3)),
+                )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("[IO] {err}")).color(p.fg));
@@ -3118,10 +3264,7 @@ impl EditorApp {
                         };
                         let show_str = if has_user_file { " [SHOW]" } else { "" };
                         let fixed = format!("HIPPARCHIA | {dirty_str}{show_str} | {build_text}");
-                        let flw = fonts
-                            .layout_no_wrap(fixed, font_id.clone(), p.bg)
-                            .size()
-                            .x;
+                        let flw = fonts.layout_no_wrap(fixed, font_id.clone(), p.bg).size().x;
                         (cw, rw, flw)
                     });
 
@@ -3383,7 +3526,6 @@ impl EditorApp {
                     self.cursor_line_col = lc;
                 }
             });
-
     }
 
     fn render_preview_pane(&mut self, ui: &mut egui::Ui) {
@@ -3412,7 +3554,10 @@ impl EditorApp {
                             }
 
                             if ui
-                                .add_enabled(has_sketch, egui::Button::new("[RESTART]").frame(false))
+                                .add_enabled(
+                                    has_sketch,
+                                    egui::Button::new("[RESTART]").frame(false),
+                                )
                                 .on_hover_text("Restart from frame 1 (Ctrl/Cmd+R)")
                                 .clicked()
                             {
@@ -3587,6 +3732,7 @@ impl eframe::App for EditorApp {
         self.poll_watch_events();
         self.poll_build_events(&ctx);
         self.poll_gif_events();
+        self.poll_gif_optimize_events(&ctx);
         self.poll_coach_events(&ctx);
         self.poll_update_events(&ctx);
         self.check_update_triggers(&ctx, window_focused, window_visible);
@@ -3631,8 +3777,14 @@ impl eframe::App for EditorApp {
                 self.palette,
             );
         }
-        if gif_preview_action == Some(GifPreviewAction::Save) {
-            self.save_gif_preview_dialog();
+        match gif_preview_action {
+            Some(GifPreviewAction::Save) => self.save_gif_preview_dialog(),
+            Some(
+                action @ (GifPreviewAction::Reencode(_) | GifPreviewAction::FitTargetSize { .. }),
+            ) => {
+                self.schedule_gif_optimize(action, &ctx);
+            }
+            None => {}
         }
 
         if show_help_overlay(
@@ -3915,7 +4067,10 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
                 .unwrap_or_else(|| Path::new("."))
         };
         if !folder.is_dir() {
-            return Err(format!("Folder does not exist on disk: {}", folder.display()));
+            return Err(format!(
+                "Folder does not exist on disk: {}",
+                folder.display()
+            ));
         }
         Command::new("xdg-open")
             .arg(folder)
@@ -4001,14 +4156,44 @@ mod tests {
         assert!(!window_regained_attention(None, None, false, true));
 
         // Staying focused/visible or losing focus/visibility does not trigger.
-        assert!(!window_regained_attention(Some(true), Some(true), true, true));
-        assert!(!window_regained_attention(Some(true), Some(true), false, true));
-        assert!(!window_regained_attention(Some(true), Some(true), false, false));
+        assert!(!window_regained_attention(
+            Some(true),
+            Some(true),
+            true,
+            true
+        ));
+        assert!(!window_regained_attention(
+            Some(true),
+            Some(true),
+            false,
+            true
+        ));
+        assert!(!window_regained_attention(
+            Some(true),
+            Some(true),
+            false,
+            false
+        ));
 
         // Regaining focus or visibility after losing it triggers.
-        assert!(window_regained_attention(Some(false), Some(true), true, true));
-        assert!(window_regained_attention(Some(false), Some(false), false, true));
-        assert!(window_regained_attention(Some(false), Some(false), true, true));
+        assert!(window_regained_attention(
+            Some(false),
+            Some(true),
+            true,
+            true
+        ));
+        assert!(window_regained_attention(
+            Some(false),
+            Some(false),
+            false,
+            true
+        ));
+        assert!(window_regained_attention(
+            Some(false),
+            Some(false),
+            true,
+            true
+        ));
     }
 
     #[test]
@@ -4177,7 +4362,12 @@ mod tests {
 
         // Default untitled.rs without My Sketches -> default sketches folder.
         assert_eq!(
-            default_save_as_directory(Some(&default_untitled), &default_untitled, None, &default_dir),
+            default_save_as_directory(
+                Some(&default_untitled),
+                &default_untitled,
+                None,
+                &default_dir
+            ),
             Some(default_dir.clone())
         );
         // Default untitled.rs with My Sketches configured -> My Sketches folder.
@@ -4257,6 +4447,7 @@ mod tests {
         let (build_tx, build_rx) = mpsc::channel();
         let (watch_tx, watch_rx) = mpsc::channel();
         let (gif_tx, gif_rx) = mpsc::channel();
+        let (gif_opt_tx, gif_opt_rx) = mpsc::channel();
         let (coach_tx, coach_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
         let default_untitled_path = cache_root.join("untitled.rs");
@@ -4327,6 +4518,10 @@ mod tests {
             gif_export_error: None,
             gif_tx,
             gif_rx,
+            gif_opt_tx,
+            gif_opt_rx,
+            gif_opt_in_flight: false,
+            gif_opt_pending: None,
             gif_preview: None,
             gif_preview_open: false,
             pending_auto_export_gif: None,
@@ -4486,7 +4681,10 @@ mod tests {
             .unwrap();
         app.poll_build_events(&ctx);
 
-        let sketch = app.active_sketch.as_ref().expect("sketch B should be active");
+        let sketch = app
+            .active_sketch
+            .as_ref()
+            .expect("sketch B should be active");
         assert!(sketch.texture.is_some());
         assert_eq!(sketch.runner.frame().rgba[0], 255);
         assert!(matches!(app.build_state, BuildUiState::Ready { .. }));
@@ -4499,7 +4697,8 @@ mod tests {
         let (dark_wasm, _) = compiled_test_wasms();
         let mut app = new_test_app(temp.path().join("cache"));
 
-        let same_text = "use hipparchia::prelude::*;\nfn draw() { background(0); }\nsketch!(fn draw);\n";
+        let same_text =
+            "use hipparchia::prelude::*;\nfn draw() { background(0); }\nsketch!(fn draw);\n";
         let path_a = temp.path().join("first.rs");
         let path_b = temp.path().join("second.rs");
 
@@ -4532,7 +4731,11 @@ mod tests {
             None,
         );
         let reqs = app.test_build_requests.as_ref().unwrap();
-        assert_eq!(reqs.len(), 2, "loading identical text must still trigger a compile");
+        assert_eq!(
+            reqs.len(),
+            2,
+            "loading identical text must still trigger a compile"
+        );
         assert_eq!(reqs[1].1, gen1 + 1);
         assert_eq!(reqs[1].2, path_b);
         assert!(app.active_sketch.is_none());
@@ -4710,23 +4913,42 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(256.0, 128.0));
 
         // Top-left corner -> (0, 0)
-        assert_eq!(map_canvas_mouse(egui::pos2(100.0, 50.0), rect, 64, 32), Some((0.0, 0.0)));
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(100.0, 50.0), rect, 64, 32),
+            Some((0.0, 0.0))
+        );
         // Middle of first pixel (0, 0): 2px into a 4px-wide displayed pixel -> (0.5, 0.5)
-        assert_eq!(map_canvas_mouse(egui::pos2(102.0, 52.0), rect, 64, 32), Some((0.5, 0.5)));
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(102.0, 52.0), rect, 64, 32),
+            Some((0.5, 0.5))
+        );
         // Bottom-right corner -> (width, height)
-        assert_eq!(map_canvas_mouse(egui::pos2(356.0, 178.0), rect, 64, 32), Some((64.0, 32.0)));
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(356.0, 178.0), rect, 64, 32),
+            Some((64.0, 32.0))
+        );
         // Outside rect clamps to canvas edges
-        assert_eq!(map_canvas_mouse(egui::pos2(80.0, 200.0), rect, 64, 32), Some((0.0, 32.0)));
-        assert_eq!(map_canvas_mouse(egui::pos2(400.0, 10.0), rect, 64, 32), Some((64.0, 0.0)));
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(80.0, 200.0), rect, 64, 32),
+            Some((0.0, 32.0))
+        );
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(400.0, 10.0), rect, 64, 32),
+            Some((64.0, 0.0))
+        );
         // Zero-sized rect returns None
         let empty = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(0.0, 128.0));
-        assert_eq!(map_canvas_mouse(egui::pos2(100.0, 50.0), empty, 64, 32), None);
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(100.0, 50.0), empty, 64, 32),
+            None
+        );
     }
 
     #[test]
     fn canvas_screen_rect_centers_in_large_panel_and_maps_2x_canvas() {
         // Large preview panel (800x600) offset at (320, 48), with a 128x64 canvas at 2x (256x128).
-        let panel_rect = egui::Rect::from_min_size(egui::pos2(320.0, 48.0), Vec2::new(800.0, 600.0));
+        let panel_rect =
+            egui::Rect::from_min_size(egui::pos2(320.0, 48.0), Vec2::new(800.0, 600.0));
         let display_size = fit_preserving_aspect(
             Vec2::new(128.0 * 2.0, 64.0 * 2.0),
             panel_rect.size() - Vec2::splat(20.0),
@@ -4787,7 +5009,8 @@ mod tests {
     fn canvas_screen_rect_with_fit_preserving_aspect_maps_scaled_down_canvas() {
         // Narrow tall panel (300x500): bounds 280x480 constrain a 128x64 canvas at 4x (512x256)
         // down to 280x140 centered vertically with generous top/bottom panel margins.
-        let panel_rect = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), Vec2::new(300.0, 500.0));
+        let panel_rect =
+            egui::Rect::from_min_size(egui::pos2(100.0, 20.0), Vec2::new(300.0, 500.0));
         let display_size = fit_preserving_aspect(
             Vec2::new(128.0 * 4.0, 64.0 * 4.0),
             panel_rect.size() - Vec2::splat(20.0),
@@ -4812,7 +5035,12 @@ mod tests {
         );
         // Above the canvas inside the panel clamps y to 0 while keeping x mapped inside canvas.
         assert_eq!(
-            map_canvas_mouse(egui::pos2(canvas_rect.center().x, panel_rect.top() + 5.0), canvas_rect, 128, 64),
+            map_canvas_mouse(
+                egui::pos2(canvas_rect.center().x, panel_rect.top() + 5.0),
+                canvas_rect,
+                128,
+                64
+            ),
             Some((64.0, 0.0))
         );
     }
@@ -4974,6 +5202,40 @@ mod tests {
         assert_eq!(
             app.gif_preview.as_ref().unwrap().saved_path.as_deref(),
             Some(out_path.as_path())
+        );
+
+        // Background re-encoding must use kept raw frames (even with active_sketch removed)
+        // and save the optimized result.
+        app.active_sketch = None;
+        let orig_bytes = app.gif_preview.as_ref().unwrap().bytes.clone();
+        let orig_w = app.gif_preview.as_ref().unwrap().width;
+        let orig_h = app.gif_preview.as_ref().unwrap().height;
+        let mut opt = app.gif_preview.as_ref().unwrap().options;
+        opt.frame_skip = 2;
+        opt.colors = 8;
+        opt.frame_diff = true;
+        opt.scale = 2;
+        app.schedule_gif_optimize(GifPreviewAction::Reencode(opt), &ctx);
+
+        let opt_deadline = Instant::now() + Duration::from_secs(10);
+        while app.gif_preview.as_ref().unwrap().reencoding && Instant::now() < opt_deadline {
+            app.poll_gif_optimize_events(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        app.poll_gif_optimize_events(&ctx);
+
+        let optimized = app.gif_preview.as_ref().unwrap();
+        assert!(!optimized.reencoding);
+        assert_eq!(optimized.frames.len(), 2);
+        assert_eq!(optimized.width, orig_w * 2);
+        assert_eq!(optimized.height, orig_h * 2);
+        assert_ne!(optimized.bytes, orig_bytes);
+
+        let opt_path = sketch_dir.join("preview_optimized.gif");
+        app.save_gif_preview_to_path(&opt_path);
+        assert_eq!(
+            fs::read(&opt_path).expect("read optimized gif"),
+            app.gif_preview.as_ref().unwrap().bytes
         );
     }
 }

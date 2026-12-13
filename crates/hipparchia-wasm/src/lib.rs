@@ -15,9 +15,11 @@ use hipparchia_core::renderer::{
     create_device_async, render_frame_to_rgba_cpu, Offscreen, Renderer,
 };
 use hipparchia_core::{
-    validate_compute_wgsl, validate_compute_wgsl_with_textures, validate_render_wgsl,
-    validate_render_wgsl_with_buffers, validate_wgsl, BufferElementKind, Context, DispatchDims,
-    MemoryGifEncoder, PrimitiveTopology, Texture, UniformValue, GRAY_LEVELS, MAX_SIZE,
+    default_delay_cs, encode_gif_optimized, fit_gif_to_target_size, validate_compute_wgsl,
+    validate_compute_wgsl_with_textures, validate_render_wgsl, validate_render_wgsl_with_buffers,
+    validate_wgsl, BufferElementKind, Context, DispatchDims, GifDither, GifLoop,
+    GifOptimizeOptions, MemoryGifEncoder, PrimitiveTopology, RecordedGifFrames, TargetSizeResult,
+    Texture, UniformValue, GRAY_LEVELS, MAX_SIZE,
 };
 use wasm_bindgen::prelude::*;
 
@@ -992,6 +994,219 @@ impl GifRecorder {
             .take()
             .ok_or_else(|| JsValue::from_str("GIF recorder already finished"))?;
         enc.finish().map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+/// Default GIF delay in centiseconds (10 ms units) for a given `fps`.
+#[wasm_bindgen]
+pub fn default_gif_delay_cs(fps: u16) -> u16 {
+    default_delay_cs(fps)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_optimize_options(
+    delay_cs: u16,
+    frame_skip: u8,
+    colors: u8,
+    dither: u8,
+    scale: u8,
+    lossy: u8,
+    frame_diff: bool,
+    loop_count: i32,
+) -> GifOptimizeOptions {
+    GifOptimizeOptions {
+        delay_cs,
+        frame_skip,
+        colors,
+        dither: GifDither::from_u8(dither).unwrap_or(GifDither::None),
+        scale,
+        lossy,
+        frame_diff,
+        loop_count: GifLoop::from_i32(loop_count),
+    }
+    .normalized()
+}
+
+/// Result returned by [`GifOptimizeSession::fit_target_size`].
+#[wasm_bindgen]
+pub struct GifTargetSizeResult {
+    inner: TargetSizeResult,
+    output_width: u32,
+    output_height: u32,
+    output_frames: u32,
+}
+
+#[wasm_bindgen]
+impl GifTargetSizeResult {
+    pub fn bytes(&self) -> Vec<u8> {
+        self.inner.bytes.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn file_size(&self) -> u32 {
+        self.inner.file_size as u32
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn target_bytes(&self) -> u32 {
+        self.inner.target_bytes as u32
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fits(&self) -> bool {
+        self.inner.fits
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn summary(&self) -> String {
+        self.inner.summary.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn delay_cs(&self) -> u16 {
+        self.inner.options.delay_cs
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn frame_skip(&self) -> u8 {
+        self.inner.options.frame_skip
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn colors(&self) -> u8 {
+        self.inner.options.colors
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn dither(&self) -> u8 {
+        self.inner.options.dither.as_u8()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn scale(&self) -> u8 {
+        self.inner.options.scale
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn lossy(&self) -> u8 {
+        self.inner.options.lossy
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn frame_diff(&self) -> bool {
+        self.inner.options.frame_diff
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn loop_count(&self) -> i32 {
+        self.inner.options.loop_count.to_i32()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn output_width(&self) -> u32 {
+        self.output_width
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn output_height(&self) -> u32 {
+        self.output_height
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn output_frames(&self) -> u32 {
+        self.output_frames
+    }
+}
+
+/// Holds raw recorded RGBA8 frames in Wasm memory so the browser Optimize tab
+/// (or its Web Worker) can re-encode repeatedly with different optimization
+/// settings without re-running the sketch or re-copying frame buffers.
+#[wasm_bindgen]
+pub struct GifOptimizeSession {
+    recorded: RecordedGifFrames,
+}
+
+#[wasm_bindgen]
+impl GifOptimizeSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: u32, height: u32, fps: u16) -> Result<GifOptimizeSession, JsValue> {
+        let recorded =
+            RecordedGifFrames::new(width, height, fps).map_err(|e| JsValue::from_str(&e))?;
+        Ok(GifOptimizeSession { recorded })
+    }
+
+    /// Append one tightly packed RGBA8 frame (`width * height * 4` bytes).
+    pub fn add_frame(&mut self, rgba: &[u8]) -> Result<(), JsValue> {
+        self.recorded
+            .push_frame(rgba.to_vec())
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn width(&self) -> u32 {
+        self.recorded.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.recorded.height
+    }
+
+    pub fn fps(&self) -> u16 {
+        self.recorded.fps
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.recorded.frame_count() as u32
+    }
+
+    /// Encode the stored raw frames using the supplied optimization parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &self,
+        delay_cs: u16,
+        frame_skip: u8,
+        colors: u8,
+        dither: u8,
+        scale: u8,
+        lossy: u8,
+        frame_diff: bool,
+        loop_count: i32,
+    ) -> Result<Vec<u8>, JsValue> {
+        let opts = build_optimize_options(
+            delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count,
+        );
+        encode_gif_optimized(&self.recorded, &opts).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Search optimization settings starting from the current options to fit
+    /// within `target_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_target_size(
+        &self,
+        target_bytes: u32,
+        delay_cs: u16,
+        frame_skip: u8,
+        colors: u8,
+        dither: u8,
+        scale: u8,
+        lossy: u8,
+        frame_diff: bool,
+        loop_count: i32,
+    ) -> Result<GifTargetSizeResult, JsValue> {
+        let base = build_optimize_options(
+            delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count,
+        );
+        let res = fit_gif_to_target_size(&self.recorded, &base, target_bytes as usize)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let (output_width, output_height) = res
+            .options
+            .output_dimensions(self.recorded.width, self.recorded.height);
+        let output_frames = res.options.output_frame_count(self.recorded.frame_count()) as u32;
+        Ok(GifTargetSizeResult {
+            inner: res,
+            output_width,
+            output_height,
+            output_frames,
+        })
     }
 }
 
