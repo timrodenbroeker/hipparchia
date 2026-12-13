@@ -11,7 +11,7 @@ use crate::diagnostics::{CompilerDiagnostic, DiagnosticSeverity};
 use crate::plugin::{CommandSpec, EditorPlugin, KeybindingSpec, PluginRegistry};
 use crate::theme::{thin_hrule, MonoPalette, FONT_SIZE, SMALL_FONT_SIZE};
 use eframe::egui::{self, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Vec2};
-use hipparchia_core::{validate_wgsl, UniformValue};
+use hipparchia_core::{validate_wgsl, Texture, UniformValue};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -112,7 +112,8 @@ pub struct WgslShaderBlock {
     /// WGSL source text passed to `naga`.
     pub wgsl_source: String,
     /// Custom uniforms declared on this shader: `(name, wgsl_type)` where
-    /// `wgsl_type` is `"f32"`, `"vec2f"`, or `"vec4f"`.
+    /// `wgsl_type` is `"f32"`, `"vec2f"`, `"vec3f"`, `"vec4f"`, `"mat2x2f"`,
+    /// `"mat3x3f"`, `"mat4x4f"`, or `"texture_2d<f32>"`.
     pub uniforms: Vec<(String, String)>,
 }
 
@@ -461,7 +462,12 @@ fn validate_single_block(block: &WgslShaderBlock, rust_lines: &[&str]) -> Option
         .map(|(name, ty)| {
             let val = match ty.as_str() {
                 "vec2f" => UniformValue::Vec2([0.0, 0.0]),
+                "vec3f" => UniformValue::Vec3([0.0, 0.0, 0.0]),
                 "vec4f" => UniformValue::Vec4([0.0, 0.0, 0.0, 0.0]),
+                "mat2x2f" => UniformValue::Mat2([[0.0; 2]; 2]),
+                "mat3x3f" => UniformValue::Mat3([[0.0; 3]; 3]),
+                "mat4x4f" => UniformValue::Mat4([[0.0; 4]; 4]),
+                "texture_2d<f32>" => UniformValue::Texture(Texture::default()),
                 _ => UniformValue::Float(0.0),
             };
             (name.clone(), val)
@@ -757,162 +763,8 @@ pub fn scan_buffer(source: &str) -> BufferScan {
 
     let tok_text = |idx: usize| -> &str { &source[toks[idx].start..toks[idx].end] };
 
-    // Pass 2: Extract PixelShader::new(<string>) + chained .uniform("name", expr)
-    let mut t = 0usize;
-    while t < toks.len() {
-        if toks[t].kind == TokKind::Ident
-            && tok_text(t) == "PixelShader"
-            && t + 4 < toks.len()
-            && toks[t + 1].kind == TokKind::ColonColon
-            && toks[t + 2].kind == TokKind::Ident
-            && tok_text(t + 2) == "new"
-            && toks[t + 3].kind == TokKind::LParen
-            && toks[t + 4].kind == TokKind::StringLit
-        {
-            let str_tok = &toks[t + 4];
-            if let Some((content_start, content_end, is_raw, wgsl_source)) =
-                extract_string_literal_contents(source, str_tok.start, str_tok.end)
-            {
-                let (call_line, call_col) = byte_to_line_col(toks[t].start);
-                let (start_line, start_col) = byte_to_line_col(content_start);
-
-                // Find matching `)` for PixelShader::new(...)
-                let mut after = t + 5;
-                while after < toks.len() && toks[after].kind != TokKind::RParen {
-                    after += 1;
-                }
-                if after < toks.len() {
-                    after += 1; // step past `)`
-                }
-
-                // Collect chained `.uniform("name", value_expr)` calls
-                let mut uniforms = Vec::new();
-                while after + 3 < toks.len()
-                    && toks[after].kind == TokKind::Dot
-                    && toks[after + 1].kind == TokKind::Ident
-                    && tok_text(after + 1) == "uniform"
-                    && toks[after + 2].kind == TokKind::LParen
-                {
-                    let mut p = after + 3;
-                    let mut depth = 1usize;
-                    let arg_start = p;
-                    let mut comma_pos = None;
-                    let mut call_end = toks.len();
-                    while p < toks.len() && depth > 0 {
-                        match toks[p].kind {
-                            TokKind::LParen => depth += 1,
-                            TokKind::RParen => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    call_end = p;
-                                    break;
-                                }
-                            }
-                            TokKind::Comma if depth == 1 && comma_pos.is_none() => {
-                                comma_pos = Some(p);
-                            }
-                            _ => {}
-                        }
-                        p += 1;
-                    }
-                    if arg_start < call_end && toks[arg_start].kind == TokKind::StringLit {
-                        if let Some((_, _, _, u_name)) = extract_string_literal_contents(
-                            source,
-                            toks[arg_start].start,
-                            toks[arg_start].end,
-                        ) {
-                            let wgsl_ty = if let Some(c) = comma_pos {
-                                if c + 1 < call_end {
-                                    let expr = &source[toks[c + 1].start..toks[call_end - 1].end];
-                                    infer_uniform_wgsl_type(expr)
-                                } else {
-                                    "f32"
-                                }
-                            } else {
-                                "f32"
-                            };
-                            if !u_name.is_empty() && !uniforms.iter().any(|(n, _)| n == &u_name) {
-                                uniforms.push((u_name, wgsl_ty.to_string()));
-                            }
-                        }
-                    }
-                    after = if call_end < toks.len() {
-                        call_end + 1
-                    } else {
-                        toks.len()
-                    };
-                }
-
-                scan.wgsl_blocks.push(WgslShaderBlock {
-                    content_start,
-                    content_end,
-                    start_line,
-                    start_col,
-                    call_line,
-                    call_col,
-                    is_raw,
-                    wgsl_source,
-                    uniforms,
-                });
-            }
-        }
-        t += 1;
-    }
-
-    // Also attach `.add_uniform("name", expr)` calls if there is a single shader block
-    if scan.wgsl_blocks.len() == 1 {
-        let mut k = 0usize;
-        while k + 4 < toks.len() {
-            if toks[k].kind == TokKind::Dot
-                && toks[k + 1].kind == TokKind::Ident
-                && tok_text(k + 1) == "add_uniform"
-                && toks[k + 2].kind == TokKind::LParen
-                && toks[k + 3].kind == TokKind::StringLit
-            {
-                let mut p = k + 3;
-                let mut depth = 1usize;
-                let mut comma_pos = None;
-                let mut call_end = toks.len();
-                while p < toks.len() && depth > 0 {
-                    match toks[p].kind {
-                        TokKind::LParen => depth += 1,
-                        TokKind::RParen => {
-                            depth -= 1;
-                            if depth == 0 {
-                                call_end = p;
-                                break;
-                            }
-                        }
-                        TokKind::Comma if depth == 1 && comma_pos.is_none() => {
-                            comma_pos = Some(p);
-                        }
-                        _ => {}
-                    }
-                    p += 1;
-                }
-                if let Some((_, _, _, u_name)) =
-                    extract_string_literal_contents(source, toks[k + 3].start, toks[k + 3].end)
-                {
-                    let wgsl_ty = if let Some(c) = comma_pos {
-                        if c + 1 < call_end {
-                            infer_uniform_wgsl_type(&source[toks[c + 1].start..toks[call_end - 1].end])
-                        } else {
-                            "f32"
-                        }
-                    } else {
-                        "f32"
-                    };
-                    let ulist = &mut scan.wgsl_blocks[0].uniforms;
-                    if !u_name.is_empty() && !ulist.iter().any(|(n, _)| n == &u_name) {
-                        ulist.push((u_name, wgsl_ty.to_string()));
-                    }
-                }
-            }
-            k += 1;
-        }
-    }
-
-    // Pass 3: Scan structs, enums, impl blocks, fns, and local bindings
+    // Pass 2: Scan structs, enums, impl blocks, fns, and local bindings first so
+    // WGSL `.uniform(...)` type inference can resolve struct fields and locals.
     let mut brace_depth = 0usize;
     let mut impl_stack: Vec<(usize, String)> = Vec::new();
     let mut seen_locals: HashSet<String> = HashSet::new();
@@ -1273,7 +1125,7 @@ pub fn scan_buffer(source: &str) -> BufferScan {
                     if let Some(rs) = rhs_start {
                         if r > k + 1 {
                             let rhs = &source[rs..toks[r - 1].end];
-                            ty_str = infer_rust_expr_type(rhs).unwrap_or_default();
+                            ty_str = infer_rust_expr_type(rhs, &scan.fns).unwrap_or_default();
                         }
                     }
                 }
@@ -1303,6 +1155,173 @@ pub fn scan_buffer(source: &str) -> BufferScan {
         }
 
         idx += 1;
+    }
+
+    // Pass 3: Extract PixelShader::new(<string>) + chained .uniform("name", expr)
+    let mut t = 0usize;
+    while t < toks.len() {
+        if toks[t].kind == TokKind::Ident
+            && tok_text(t) == "PixelShader"
+            && t + 4 < toks.len()
+            && toks[t + 1].kind == TokKind::ColonColon
+            && toks[t + 2].kind == TokKind::Ident
+            && tok_text(t + 2) == "new"
+            && toks[t + 3].kind == TokKind::LParen
+            && toks[t + 4].kind == TokKind::StringLit
+        {
+            let str_tok = &toks[t + 4];
+            if let Some((content_start, content_end, is_raw, wgsl_source)) =
+                extract_string_literal_contents(source, str_tok.start, str_tok.end)
+            {
+                let (call_line, call_col) = byte_to_line_col(toks[t].start);
+                let (start_line, start_col) = byte_to_line_col(content_start);
+
+                // Find matching `)` for PixelShader::new(...)
+                let mut after = t + 5;
+                while after < toks.len() && toks[after].kind != TokKind::RParen {
+                    after += 1;
+                }
+                if after < toks.len() {
+                    after += 1; // step past `)`
+                }
+
+                // Collect chained `.uniform("name", value_expr)` calls
+                let mut uniforms = Vec::new();
+                while after + 3 < toks.len()
+                    && toks[after].kind == TokKind::Dot
+                    && toks[after + 1].kind == TokKind::Ident
+                    && tok_text(after + 1) == "uniform"
+                    && toks[after + 2].kind == TokKind::LParen
+                {
+                    let call_byte = toks[after].start;
+                    let mut p = after + 3;
+                    let mut depth = 1usize;
+                    let arg_start = p;
+                    let mut comma_pos = None;
+                    let mut call_end = toks.len();
+                    while p < toks.len() && depth > 0 {
+                        match toks[p].kind {
+                            TokKind::LParen => depth += 1,
+                            TokKind::RParen => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    call_end = p;
+                                    break;
+                                }
+                            }
+                            TokKind::Comma if depth == 1 && comma_pos.is_none() => {
+                                comma_pos = Some(p);
+                            }
+                            _ => {}
+                        }
+                        p += 1;
+                    }
+                    if arg_start < call_end && toks[arg_start].kind == TokKind::StringLit {
+                        if let Some((_, _, _, u_name)) = extract_string_literal_contents(
+                            source,
+                            toks[arg_start].start,
+                            toks[arg_start].end,
+                        ) {
+                            let wgsl_ty = if let Some(c) = comma_pos {
+                                if c + 1 < call_end {
+                                    let expr = &source[toks[c + 1].start..toks[call_end - 1].end];
+                                    infer_uniform_wgsl_type(expr, call_byte, &scan)
+                                } else {
+                                    "f32"
+                                }
+                            } else {
+                                "f32"
+                            };
+                            if !u_name.is_empty() && !uniforms.iter().any(|(n, _)| n == &u_name) {
+                                uniforms.push((u_name, wgsl_ty.to_string()));
+                            }
+                        }
+                    }
+                    after = if call_end < toks.len() {
+                        call_end + 1
+                    } else {
+                        toks.len()
+                    };
+                }
+
+                scan.wgsl_blocks.push(WgslShaderBlock {
+                    content_start,
+                    content_end,
+                    start_line,
+                    start_col,
+                    call_line,
+                    call_col,
+                    is_raw,
+                    wgsl_source,
+                    uniforms,
+                });
+            }
+        }
+        t += 1;
+    }
+
+    // Also attach `.add_uniform("name", expr)` calls if there is a single shader block
+    if scan.wgsl_blocks.len() == 1 {
+        let mut extra_uniforms: Vec<(String, String)> = Vec::new();
+        let mut k = 0usize;
+        while k + 4 < toks.len() {
+            if toks[k].kind == TokKind::Dot
+                && toks[k + 1].kind == TokKind::Ident
+                && tok_text(k + 1) == "add_uniform"
+                && toks[k + 2].kind == TokKind::LParen
+                && toks[k + 3].kind == TokKind::StringLit
+            {
+                let call_byte = toks[k].start;
+                let mut p = k + 3;
+                let mut depth = 1usize;
+                let mut comma_pos = None;
+                let mut call_end = toks.len();
+                while p < toks.len() && depth > 0 {
+                    match toks[p].kind {
+                        TokKind::LParen => depth += 1,
+                        TokKind::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                call_end = p;
+                                break;
+                            }
+                        }
+                        TokKind::Comma if depth == 1 && comma_pos.is_none() => {
+                            comma_pos = Some(p);
+                        }
+                        _ => {}
+                    }
+                    p += 1;
+                }
+                if let Some((_, _, _, u_name)) =
+                    extract_string_literal_contents(source, toks[k + 3].start, toks[k + 3].end)
+                {
+                    let wgsl_ty = if let Some(c) = comma_pos {
+                        if c + 1 < call_end {
+                            infer_uniform_wgsl_type(
+                                &source[toks[c + 1].start..toks[call_end - 1].end],
+                                call_byte,
+                                &scan,
+                            )
+                        } else {
+                            "f32"
+                        }
+                    } else {
+                        "f32"
+                    };
+                    if !u_name.is_empty() {
+                        extra_uniforms.push((u_name, wgsl_ty.to_string()));
+                    }
+                }
+            }
+            k += 1;
+        }
+        let ulist = &mut scan.wgsl_blocks[0].uniforms;
+        for (u_name, wgsl_ty) in extra_uniforms {
+            if !ulist.iter().any(|(n, _)| n == &u_name) {
+                ulist.push((u_name, wgsl_ty));
+            }
+        }
     }
 
     scan
@@ -1411,33 +1430,286 @@ fn unescape_rust_string(raw: &str) -> String {
     out
 }
 
-fn infer_uniform_wgsl_type(expr: &str) -> &'static str {
-    let trimmed = expr.trim();
-    if trimmed.contains("UniformValue::Vec4") {
-        return "vec4f";
+fn is_simple_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn strip_balanced_parens(s: &str) -> Option<&str> {
+    if !s.starts_with('(') || !s.ends_with(')') {
+        return None;
     }
-    if trimmed.contains("UniformValue::Vec2") {
-        return "vec2f";
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && idx + 1 < s.len() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
     }
-    if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut depth = 0usize;
-        let mut commas = 0usize;
-        for ch in inner.chars() {
-            match ch {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => commas += 1,
-                _ => {}
+    (depth == 0).then(|| &s[1..s.len() - 1])
+}
+
+fn rust_type_to_wgsl_uniform_type(ty: &str) -> Option<&'static str> {
+    let clean = ty
+        .trim()
+        .trim_start_matches('&')
+        .trim()
+        .trim_start_matches("mut ")
+        .trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.starts_with('[') && clean.ends_with(']') {
+        let compact: String = clean.chars().filter(|c| !c.is_whitespace()).collect();
+        return match compact.as_str() {
+            "[f32;2]" => Some("vec2f"),
+            "[f32;3]" => Some("vec3f"),
+            "[f32;4]" => Some("vec4f"),
+            _ => None,
+        };
+    }
+    let base = clean.rsplit("::").next().unwrap_or(clean).trim();
+    match base {
+        "Texture" => Some("texture_2d<f32>"),
+        "Float2" | "Vec2" => Some("vec2f"),
+        "Float3" | "Vec3" => Some("vec3f"),
+        "Float4" | "Vec4" => Some("vec4f"),
+        "Matrix2" | "Float2x2" => Some("mat2x2f"),
+        "Matrix3" | "Float3x3" => Some("mat3x3f"),
+        "Matrix4" | "Float4x4" => Some("mat4x4f"),
+        "f32" | "Float" => Some("f32"),
+        _ => None,
+    }
+}
+
+fn infer_array_literal_wgsl_type(trimmed: &str) -> Option<&'static str> {
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let mut depth = 0usize;
+    let mut commas = 0usize;
+    let mut semi_pos = None;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => commas += 1,
+            ';' if depth == 0 && semi_pos.is_none() => semi_pos = Some(idx),
+            _ => {}
+        }
+    }
+    if let Some(semi) = semi_pos {
+        return match inner[semi + 1..].trim() {
+            "2" => Some("vec2f"),
+            "3" => Some("vec3f"),
+            "4" => Some("vec4f"),
+            _ => None,
+        };
+    }
+    match commas {
+        1 => Some("vec2f"),
+        2 => Some("vec3f"),
+        3 => Some("vec4f"),
+        _ => None,
+    }
+}
+
+fn infer_constructor_wgsl_type(trimmed: &str) -> Option<&'static str> {
+    let open = trimmed.find('(')?;
+    let head = trimmed[..open].trim();
+    if head.is_empty()
+        || !head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+    {
+        return None;
+    }
+    let segments: Vec<&str> = head.split("::").collect();
+    let last = *segments.last()?;
+    let prev = if segments.len() >= 2 {
+        Some(segments[segments.len() - 2])
+    } else {
+        None
+    };
+
+    if prev == Some("UniformValue") {
+        return match last {
+            "Texture" => Some("texture_2d<f32>"),
+            "Mat4" => Some("mat4x4f"),
+            "Mat3" => Some("mat3x3f"),
+            "Mat2" => Some("mat2x2f"),
+            "Vec4" => Some("vec4f"),
+            "Vec3" => Some("vec3f"),
+            "Vec2" => Some("vec2f"),
+            "Float" => Some("f32"),
+            _ => None,
+        };
+    }
+
+    if let Some(ty_name) = prev {
+        match ty_name {
+            "Texture" => return Some("texture_2d<f32>"),
+            "Matrix4" | "Float4x4" => return Some("mat4x4f"),
+            "Matrix3" | "Float3x3" => return Some("mat3x3f"),
+            "Matrix2" | "Float2x2" => return Some("mat2x2f"),
+            "Float4" | "Vec4" => return Some("vec4f"),
+            "Float3" | "Vec3" => return Some("vec3f"),
+            "Float2" | "Vec2" => return Some("vec2f"),
+            "Float" => return Some("f32"),
+            _ => {}
+        }
+    }
+
+    match last {
+        "canvas_to_texture" | "canvas_to_texture_new" => Some("texture_2d<f32>"),
+        _ => None,
+    }
+}
+
+fn infer_uniform_wgsl_type(expr: &str, call_byte: usize, scan: &BufferScan) -> &'static str {
+    let mut trimmed = expr.trim().trim_end_matches(',').trim();
+
+    for _ in 0..8 {
+        let prev = trimmed;
+        if let Some(rest) = trimmed.strip_prefix('&') {
+            trimmed = rest.trim_start();
+            if let Some(after_mut) = trimmed.strip_prefix("mut") {
+                if after_mut.starts_with(|c: char| c.is_whitespace() || c == '(') {
+                    trimmed = after_mut.trim_start();
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix('*') {
+            trimmed = rest.trim_start();
+        } else if let Some(inner) = strip_balanced_parens(trimmed) {
+            trimmed = inner.trim();
+        } else if let Some(rest) = trimmed.strip_prefix("UniformValue::from") {
+            if let Some(inner) = strip_balanced_parens(rest.trim()) {
+                trimmed = inner.trim();
             }
         }
-        if commas == 1 {
-            return "vec2f";
-        }
-        if commas == 3 {
-            return "vec4f";
+        if trimmed == prev {
+            break;
         }
     }
+
+    if let Some(wgsl_ty) = infer_constructor_wgsl_type(trimmed) {
+        return wgsl_ty;
+    }
+
+    if let Some(wgsl_ty) = infer_array_literal_wgsl_type(trimmed) {
+        return wgsl_ty;
+    }
+
+    // Strip trailing `.clone()` and Texture sampling modifier chains (`.linear()`, etc.)
+    let mut base = trimmed;
+    let mut saw_texture_method = false;
+    loop {
+        let stripped = base.trim_end();
+        if let Some(prefix) = stripped.strip_suffix(".clone()") {
+            base = prefix.trim_end();
+            continue;
+        }
+        let mut matched_tex = false;
+        for suffix in [".linear()", ".nearest()", ".repeat()", ".clamp()"] {
+            if let Some(prefix) = stripped.strip_suffix(suffix) {
+                base = prefix.trim_end();
+                saw_texture_method = true;
+                matched_tex = true;
+                break;
+            }
+        }
+        if !matched_tex {
+            break;
+        }
+    }
+    if saw_texture_method {
+        return "texture_2d<f32>";
+    }
+
+    // Struct field access: `self.<field>` or `<var>.<field>`
+    if let Some((owner_raw, field_raw)) = base.rsplit_once('.') {
+        let owner = owner_raw.trim();
+        let field = field_raw.trim();
+        if is_simple_ident(field) {
+            if owner == "self" {
+                if let Some(struct_name) = scan
+                    .impl_spans
+                    .iter()
+                    .rev()
+                    .find(|sp| call_byte >= sp.start && call_byte <= sp.end)
+                    .map(|sp| sp.target_struct.as_str())
+                {
+                    if let Some(st) = scan.structs.iter().find(|s| s.name == struct_name) {
+                        if let Some(f) = st.fields.iter().find(|f| f.name == field) {
+                            if let Some(wgsl_ty) = rust_type_to_wgsl_uniform_type(&f.ty) {
+                                return wgsl_ty;
+                            }
+                        }
+                    }
+                }
+                for st in &scan.structs {
+                    if let Some(f) = st.fields.iter().find(|f| f.name == field) {
+                        if let Some(wgsl_ty) = rust_type_to_wgsl_uniform_type(&f.ty) {
+                            return wgsl_ty;
+                        }
+                    }
+                }
+            } else if is_simple_ident(owner) {
+                if let Some(local) = scan.locals.iter().find(|l| l.name == owner) {
+                    if let Some(struct_name) = &local.receiver_kind {
+                        if let Some(st) = scan.structs.iter().find(|s| &s.name == struct_name) {
+                            if let Some(f) = st.fields.iter().find(|f| f.name == field) {
+                                if let Some(wgsl_ty) = rust_type_to_wgsl_uniform_type(&f.ty) {
+                                    return wgsl_ty;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Local variable or parameter: `<ident>`
+    if is_simple_ident(base) {
+        if let Some(local) = scan.locals.iter().find(|l| l.name == base) {
+            if let Some(wgsl_ty) = rust_type_to_wgsl_uniform_type(&local.ty) {
+                return wgsl_ty;
+            }
+        }
+    }
+
+    // Free function call whose return type is known from `scan.fns`: `<fn_name>(...)`
+    if let Some(open) = base.find('(') {
+        if base.ends_with(')') {
+            let callee = base[..open].trim();
+            if is_simple_ident(callee) {
+                if let Some(fn_info) = scan
+                    .fns
+                    .iter()
+                    .find(|f| f.name == callee && f.owner.is_none())
+                {
+                    if let Some((_, ret)) = fn_info.signature.split_once("->") {
+                        if let Some(wgsl_ty) = rust_type_to_wgsl_uniform_type(ret) {
+                            return wgsl_ty;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     "f32"
 }
 
@@ -1478,13 +1750,56 @@ fn classify_receiver_type(ty: &str) -> Option<String> {
     None
 }
 
-fn infer_rust_expr_type(rhs: &str) -> Option<String> {
+fn infer_rust_expr_type(rhs: &str, fns: &[UserFnInfo]) -> Option<String> {
     let t = rhs.trim();
     if t.starts_with("PixelShader::") {
         return Some("PixelShader".to_string());
     }
     if t.starts_with("list!") || t.starts_with("Vec::") || t.starts_with("vec!") {
         return Some("List<_>".to_string());
+    }
+    if let Some(wgsl_ty) = infer_constructor_wgsl_type(t) {
+        let rust_ty = match wgsl_ty {
+            "texture_2d<f32>" => "Texture",
+            "vec2f" => "Float2",
+            "vec3f" => "Float3",
+            "vec4f" => "Float4",
+            "mat2x2f" => "Matrix2",
+            "mat3x3f" => "Matrix3",
+            "mat4x4f" => "Matrix4",
+            _ => "f32",
+        };
+        return Some(rust_ty.to_string());
+    }
+    if let Some(wgsl_ty) = infer_array_literal_wgsl_type(t) {
+        let rust_ty = match wgsl_ty {
+            "vec2f" => "[f32; 2]",
+            "vec3f" => "[f32; 3]",
+            "vec4f" => "[f32; 4]",
+            _ => return None,
+        };
+        return Some(rust_ty.to_string());
+    }
+    if [".linear()", ".nearest()", ".repeat()", ".clamp()"]
+        .iter()
+        .any(|s| t.ends_with(s))
+    {
+        return Some("Texture".to_string());
+    }
+    if let Some(open) = t.find('(') {
+        if t.ends_with(')') {
+            let callee = t[..open].trim();
+            if is_simple_ident(callee) {
+                if let Some(fn_info) = fns.iter().find(|f| f.name == callee && f.owner.is_none()) {
+                    if let Some((_, ret)) = fn_info.signature.split_once("->") {
+                        let ret_ty = ret.trim();
+                        if !ret_ty.is_empty() {
+                            return Some(ret_ty.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
     None
 }
@@ -1555,6 +1870,9 @@ fn query_wgsl_completions(
             let mut candidates: Vec<CompletionItem> =
                 WGSL_UNIFORMS.iter().map(CompletionItem::from_static).collect();
             for (uname, uty) in &block.uniforms {
+                if uty == "texture_2d<f32>" {
+                    continue;
+                }
                 if !candidates.iter().any(|c| c.label == *uname) {
                     candidates.push(CompletionItem {
                         label: uname.clone(),
@@ -1585,6 +1903,35 @@ fn query_wgsl_completions(
 
     let mut candidates: Vec<CompletionItem> =
         WGSL_ITEMS.iter().map(CompletionItem::from_static).collect();
+    // Add bound texture & sampler bindings declared via `.uniform(name, &texture)`
+    for (uname, uty) in &block.uniforms {
+        if uty != "texture_2d<f32>" {
+            continue;
+        }
+        if !candidates.iter().any(|c| c.label == *uname) {
+            candidates.push(CompletionItem {
+                label: uname.clone(),
+                insert: uname.clone(),
+                kind: CompletionKind::Uniform,
+                signature: format!("var {uname}: texture_2d<f32>"),
+                doc: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
+                details: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
+                category: "Bound texture".to_string(),
+            });
+        }
+        let sampler = format!("{uname}_sampler");
+        if !candidates.iter().any(|c| c.label == sampler) {
+            candidates.push(CompletionItem {
+                label: sampler.clone(),
+                insert: sampler.clone(),
+                kind: CompletionKind::Uniform,
+                signature: format!("var {sampler}: sampler"),
+                doc: format!("Sampler automatically created for texture \"{uname}\"."),
+                details: format!("Sampler automatically created for texture \"{uname}\"."),
+                category: "Bound texture".to_string(),
+            });
+        }
+    }
     // Add local WGSL `let` / `var` / `fn` names declared in this shader block
     for item in scan_wgsl_locals(&block.wgsl_source) {
         if !candidates.iter().any(|c| c.label == item.label) {
@@ -1948,7 +2295,11 @@ pub fn lookup_doc_at_cursor(code: &str, cursor_char: usize) -> Option<Completion
                 if let Some(u) = WGSL_UNIFORMS.iter().find(|u| u.label == word) {
                     return Some(CompletionItem::from_static(u));
                 }
-                if let Some((uname, uty)) = block.uniforms.iter().find(|(n, _)| n == word) {
+                if let Some((uname, uty)) = block
+                    .uniforms
+                    .iter()
+                    .find(|(n, ty)| n == word && ty != "texture_2d<f32>")
+                {
                     return Some(CompletionItem {
                         label: uname.clone(),
                         insert: uname.clone(),
@@ -1961,6 +2312,34 @@ pub fn lookup_doc_at_cursor(code: &str, cursor_char: usize) -> Option<Completion
                         category: "Custom uniform".to_string(),
                     });
                 }
+            }
+        }
+        for (uname, uty) in &block.uniforms {
+            if uty != "texture_2d<f32>" {
+                continue;
+            }
+            if uname == word {
+                return Some(CompletionItem {
+                    label: uname.clone(),
+                    insert: uname.clone(),
+                    kind: CompletionKind::Uniform,
+                    signature: format!("var {uname}: texture_2d<f32>"),
+                    doc: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
+                    details: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
+                    category: "Bound texture".to_string(),
+                });
+            }
+            let sampler = format!("{uname}_sampler");
+            if sampler == word {
+                return Some(CompletionItem {
+                    label: sampler.clone(),
+                    insert: sampler.clone(),
+                    kind: CompletionKind::Uniform,
+                    signature: format!("var {sampler}: sampler"),
+                    doc: format!("Sampler automatically created for texture \"{uname}\"."),
+                    details: format!("Sampler automatically created for texture \"{uname}\"."),
+                    category: "Bound texture".to_string(),
+                });
             }
         }
         if let Some(item) = WGSL_ITEMS.iter().find(|w| w.label == word) {
@@ -2650,5 +3029,148 @@ fn setup() {
         assert_eq!(s_diags[0].line_start, 1);
         let expected_col = single_line.find("nope").unwrap() + 1;
         assert_eq!(s_diags[0].column_start, expected_col);
+    }
+
+    #[test]
+    fn live_wgsl_validation_accepts_feedback_trails_texture_uniforms_and_catches_typos() {
+        // Real examples including feedback_trails (PixelShader + texture uniform + ComputeShader)
+        for (name, src) in [
+            (
+                "feedback_trails.rs",
+                include_str!("../../../examples/feedback_trails.rs"),
+            ),
+            (
+                "pixel_shader.rs",
+                include_str!("../../../examples/pixel_shader.rs"),
+            ),
+            (
+                "render_shader.rs",
+                include_str!("../../../examples/render_shader.rs"),
+            ),
+            (
+                "compute_particles.rs",
+                include_str!("../../../examples/compute_particles.rs"),
+            ),
+            (
+                "spinning_cube.rs",
+                include_str!("../../../examples/spinning_cube.rs"),
+            ),
+        ] {
+            let diags = validate_wgsl_blocks(src);
+            assert!(
+                diags.is_empty(),
+                "{name} must produce zero WGSL diagnostics, got: {diags:#?}"
+            );
+        }
+
+        // Local Texture bindings, modifier chains, .add_uniform, vec3f, and Matrix4 uniforms
+        let various_uniforms = r##"
+use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct MultiBind {
+    tex_field: Texture,
+    proj: Matrix4,
+    shader: PixelShader,
+}
+
+impl Sketch for MultiBind {
+    fn setup(&mut self) {
+        self.tex_field = Texture::new(64, 64);
+        let snap = canvas_to_texture();
+        let tint = Float3::new(1.0, 0.8, 0.6);
+        self.shader = PixelShader::new(r#"
+            fn shade(uv: vec2f, color: vec4f) -> vec4f {
+                let a = tex_sample(field_tex, field_tex_sampler, uv);
+                let b = tex_sample(snap_tex, snap_tex_sampler, uv);
+                let c = tex_sample(direct_tex, direct_tex_sampler, uv);
+                let d = tex_sample(late_tex, late_tex_sampler, uv);
+                let v = (u.proj * vec4f(u.tint + u.arr3, 1.0)).xyz;
+                let g = clamp(tex_gray(a) + tex_gray(b) + tex_gray(c) + tex_gray(d) + v.x, 0.0, 1.0);
+                return vec4f(vec3f(g), 1.0);
+            }
+        "#)
+        .uniform("field_tex", &self.tex_field.linear().repeat())
+        .uniform("snap_tex", &snap)
+        .uniform("direct_tex", &Texture::from_image("img.png"))
+        .uniform("proj", self.proj)
+        .uniform("tint", tint)
+        .uniform("arr3", [0.1, 0.2, 0.3]);
+        self.shader.add_uniform("late_tex", &self.tex_field);
+    }
+}
+"##;
+        let multi_diags = validate_wgsl_blocks(various_uniforms);
+        assert!(
+            multi_diags.is_empty(),
+            "valid texture/vec3/mat4 uniforms must produce zero diagnostics, got: {multi_diags:#?}"
+        );
+
+        // Real typo in a texture-bound PixelShader must still report exact line & column
+        let with_typo = concat!(
+            "use hipparchia::prelude::*;\n",                            // line 1
+            "#[derive(Default)]\n",                                     // line 2
+            "struct S { prev_canvas: Texture, shader: PixelShader }\n", // line 3
+            "impl Sketch for S {\n",                                    // line 4
+            "    fn setup(&mut self) {\n",                              // line 5
+            "        self.prev_canvas = canvas_to_texture();\n",        // line 6
+            "        self.shader = PixelShader::new(r#\"\n",            // line 7
+            "            fn shade(uv: vec2f, color: vec4f) -> vec4f {\n", // line 8
+            "                let p = tex_sample(prev_typo, prev_sampler, uv);\n", // line 9
+            "                return p;\n",                              // line 10
+            "            }\n",                                          // line 11
+            "        \"#).uniform(\"prev\", &self.prev_canvas);\n",     // line 12
+            "    }\n",                                                  // line 13
+            "}\n",                                                      // line 14
+        );
+        let typo_diags = validate_wgsl_blocks(with_typo);
+        assert_eq!(
+            typo_diags.len(),
+            1,
+            "expected 1 typo error, got: {typo_diags:#?}"
+        );
+        assert_eq!(typo_diags[0].code.as_deref(), Some("WGSL"));
+        assert_eq!(typo_diags[0].line_start, 9);
+        let expected_col = with_typo.lines().nth(8).unwrap().find("prev_typo").unwrap() + 1;
+        assert_eq!(typo_diags[0].column_start, expected_col);
+        assert!(
+            typo_diags[0].message.contains("prev_typo"),
+            "expected error mentioning prev_typo, got: {}",
+            typo_diags[0].message
+        );
+
+        // Texture uniforms are bound at top-level WGSL scope, not as `u.<name>`
+        let comp_code = r##"
+use hipparchia::prelude::*;
+#[derive(Default)]
+struct S { prev_canvas: Texture, shader: PixelShader }
+impl Sketch for S {
+    fn setup(&mut self) {
+        self.shader = PixelShader::new(r#"
+            fn shade(uv: vec2f, color: vec4f) -> vec4f {
+                let a = u.
+                let b = prev
+                return color;
+            }
+        "#)
+        .uniform("gain", 0.5)
+        .uniform("prev", &self.prev_canvas);
+    }
+}
+"##;
+        let u_pos = comp_code.find("u.").unwrap() + 2;
+        let u_char = comp_code[..u_pos].chars().count();
+        let q_u = query_completions(comp_code, u_char, true).expect("u. completions");
+        assert!(q_u.items.iter().any(|i| i.label == "gain"));
+        assert!(
+            !q_u.items.iter().any(|i| i.label == "prev"),
+            "texture uniform must not be suggested as u.prev"
+        );
+
+        let prev_pos = comp_code.find("let b = prev").unwrap() + "let b = prev".len();
+        let prev_char = comp_code[..prev_pos].chars().count();
+        let q_tex = query_completions(comp_code, prev_char, false).expect("texture completions");
+        assert!(q_tex.items.iter().any(|i| i.label == "prev"));
+        assert!(q_tex.items.iter().any(|i| i.label == "prev_sampler"));
     }
 }
