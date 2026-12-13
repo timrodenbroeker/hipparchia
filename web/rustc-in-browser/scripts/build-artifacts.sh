@@ -88,8 +88,12 @@ mkdir -p "$SYSROOT_FULL" "$SYSROOT_LIBDIR"
 tar -xJf "$CACHE_DIR/rust-std-nightly-2026-04-02-wasm32-unknown-unknown.tar.xz" \
   -C "$SYSROOT_FULL" --strip-components=2
 
-# Crates whose .rmeta metadata is required by rustc.wasm for std + panic=abort.
-RMETA_PREFIXES=(
+# Crates required for std + panic=abort on wasm32-unknown-unknown.
+# Every crate exposed to rustc.wasm via .rmeta MUST also have its .rlib bundled
+# for riwl_wasm at link time: with default upstream generic sharing, rustc.wasm
+# emits references to generic monomorphizations exported in any loaded .rmeta
+# (e.g. core::slice::copy_from_slice_impl::<u8> instantiated in libminiz_oxide).
+SYSROOT_CRATE_PREFIXES=(
   libstd-
   libpanic_abort-
   libdlmalloc-
@@ -111,22 +115,6 @@ RMETA_PREFIXES=(
   libgimli-
   libaddr2line-
   libmemchr-
-)
-
-# Crates whose .rlib object archives are required by riwl_wasm at link time.
-RLIB_PREFIXES=(
-  libstd-
-  libpanic_abort-
-  libdlmalloc-
-  liballoc-
-  libcore-
-  libcompiler_builtins-
-  libhashbrown-
-  librustc_demangle-
-  libcfg_if-
-  libunwind-
-  libstd_detect-
-  liblibc-
 )
 
 FULL_LIBDIR="$SYSROOT_FULL/lib/rustlib/wasm32-unknown-unknown/lib"
@@ -182,10 +170,8 @@ for path in sorted(glob.glob(os.path.join(libdir, "*.rmeta")) + glob.glob(os.pat
 print(f"  aligned version header in {ver_count} locations, __rustc hash in {hash_count} archives")
 PY
 
-for p in "${RMETA_PREFIXES[@]}"; do
+for p in "${SYSROOT_CRATE_PREFIXES[@]}"; do
   cp "$FULL_LIBDIR/${p}"*.rmeta "$SYSROOT_LIBDIR/"
-done
-for p in "${RLIB_PREFIXES[@]}"; do
   cp "$FULL_LIBDIR/${p}"*.rlib "$SYSROOT_LIBDIR/"
 done
 
@@ -198,7 +184,7 @@ NODE_WASI_FLAGS=(--no-warnings)
 if node --no-turbo-fast-api-calls -e "" >/dev/null 2>&1; then
   NODE_WASI_FLAGS+=(--no-turbo-fast-api-calls)
 fi
-node "${NODE_WASI_FLAGS[@]}" --input-type=module - "$DIST_DIR/rustc.wasm" "$SYSROOT_FULL" "$WORK_DIR" "$REPO_ROOT" <<'JS'
+node "${NODE_WASI_FLAGS[@]}" --input-type=module - "$DIST_DIR/rustc.wasm" "$SYSROOT_TRIM" "$WORK_DIR" "$REPO_ROOT" <<'JS'
 import { WASI } from "node:wasi";
 import { readFileSync, readdirSync, copyFileSync } from "node:fs";
 import { join } from "node:path";

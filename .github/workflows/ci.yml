@@ -118,3 +118,33 @@ jobs:
           npx --yes --package=typescript tsc -p web/tsconfig.json --noEmit
           npx --yes --package=typescript tsc -p web/editor/tsconfig.json
           node --test web/editor/test.mjs
+
+      - name: Setup Rust toolchain (wasm32 linker)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Ensure zstd is installed
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - name: Cache in-browser linker Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: web-rustc-linker
+          workspaces: |
+            web/rustc-in-browser/linker -> web/rustc-in-browser/linker/target
+
+      - name: Cache pinned in-browser rustc downloads
+        uses: actions/cache@v4
+        with:
+          path: web/rustc-in-browser/cache
+          key: rustc-in-browser-downloads-${{ hashFiles('web/rustc-in-browser/scripts/build-artifacts.sh') }}
+
+      - name: Build in-browser rustc bundle and verify all web examples compile & link
+        run: |
+          ./web/rustc-in-browser/scripts/build-artifacts.sh
+          node --no-warnings web/rustc-in-browser/scripts/verify-examples.mjs
