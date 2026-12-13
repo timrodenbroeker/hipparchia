@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "GPU"
 title: "draw_quads_instanced"
 description: "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels."
 arguments:

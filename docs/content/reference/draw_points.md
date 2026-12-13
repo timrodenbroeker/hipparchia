@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "GPU"
 title: "draw_points"
 description: "Draw 1x1 pixel points using a compiled RenderShader (`PointList`)."
 arguments:

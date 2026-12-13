@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "GPU"
 title: "Shaders overview"
 description: "How PixelShader, RenderShader, ComputeShader, Buffer, and Texture fit together in Hipparchia."
 ---
@@ -25,8 +25,8 @@ spot [`HighlightColor`](../highlight_color/) aesthetic.
 ## GPU resources & data flow
 
 - **[`Buffer`](../buffer/)**: Typed GPU storage array storing high-level value types
-  ([`Float`](../float/), [`Float2`](../float2/)/`Vec2`, [`Float3`](../float3/)/`Vec3`,
-  [`Float4`](../float4/)/`Vec4`, [`Matrix2`](../matrix2/)/`Float2x2`,
+  ([`Float`](../float/), [`Vec2`](../vec2/)/`Float2`, [`Vec3`](../vec3/)/`Float3`,
+  [`Vec4`](../vec4/)/`Float4`, [`Matrix2`](../matrix2/)/`Float2x2`,
   [`Matrix3`](../matrix3/)/`Float3x3`, [`Matrix4`](../matrix4/)/`Float4x4`). Update buffers
   on the GPU in a `ComputeShader` (`.buffer` / `.buffer_read`), then read them directly in a
   `RenderShader` (`.buffer`) — no GPU-to-CPU readback. Swap bindings without recompiling via

@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "GPU"
 title: "ComputeShader"
 description: "Compile a custom WGSL compute shader (`fn main(id: vec3u)`) for GPU-side simulations and buffer updates."
 ---

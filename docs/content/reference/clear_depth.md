@@ -1,5 +1,5 @@
 ---
-category: "Post-processing"
+category: "GPU"
 title: "clear_depth"
 description: "Clear the 3D depth buffer mid-frame for clip-space RenderShader draws."
 ---
