@@ -85,8 +85,10 @@ macro_rules! check_prelude_api {
                 let _: fn(f32, f32) = scale;
                 let _: fn(f32) = scale_uniform;
 
-                // Post-processing, shaders, compute, buffers, value types & GIF
+                // Post-processing
                 let _: fn(DitherAlgorithm, u8) = dither;
+
+                // Shaders, compute & GPU textures
                 let _: fn(&PixelShader) = draw_shader;
                 let _: fn(&RenderShader, u32) = draw_points;
                 let _: fn(&RenderShader, u32) = draw_lines;
