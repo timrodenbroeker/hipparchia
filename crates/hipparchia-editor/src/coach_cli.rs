@@ -4158,7 +4158,7 @@ wait
     fn mistral_vibe_agent_turn_is_refused_without_spawning() {
         use crate::coach_agent::{run_agent_edit_turn, AgentToolbox, McpLimits};
         // `sample_prompt` is unix-only; this test runs on every platform.
-        let prompt = assemble_prompt(&CoachPromptContext {
+        let prompt = crate::coach::assemble_prompt(&crate::coach::CoachPromptContext {
             mode: CoachMode::Code,
             question: "make it bigger".to_string(),
             sketch_source: "fn draw() {}".to_string(),
