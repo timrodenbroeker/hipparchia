@@ -341,6 +341,19 @@ struct GlobalPalette {
     entries: Vec<[u8; 3]>,
     /// True when the palette index represents a non-gray (highlight/chromatic) color.
     is_chromatic: Vec<bool>,
+    /// Rank of each palette index among the sorted used gray levels (`None` for
+    /// chromatic or transparent indices).
+    gray_rank: Vec<Option<u8>>,
+    /// Number of distinct opaque gray levels present in the palette.
+    gray_count: usize,
+    /// Representative adjacent gray step (`<= 64`) for tonal LZW matching,
+    /// or `0.0` when all adjacent gray gaps exceed 64 (e.g. 2–4 level art).
+    tonal_step: f32,
+    /// Largest pairwise gray difference `<= MAX_TONAL_PX_ERR` present in the
+    /// palette (`0` when no pair of used grays is within `MAX_TONAL_PX_ERR`).
+    max_tonal_span: u8,
+    /// Minimum adjacent gap between sorted used gray levels (`0` if `< 2` grays).
+    min_gray_gap: u8,
     /// Direct lookup from gray byte `0..=255` -> nearest gray palette index.
     gray_lut: [u8; 256],
     /// Exact map from RGB triplet -> palette index for all palette entries.
@@ -416,6 +429,7 @@ impl GlobalPalette {
         };
 
         let mut is_chromatic = vec![false; entries.len()];
+        let mut gray_rank = vec![None; entries.len()];
         let mut exact_map = BTreeMap::new();
         let mut gray_entries: Vec<(u8, u8)> = Vec::new();
         for (idx, &rgb) in entries.iter().take(opaque_count).enumerate() {
@@ -425,6 +439,35 @@ impl GlobalPalette {
                 gray_entries.push((rgb[0], i));
             } else {
                 is_chromatic[idx] = true;
+            }
+        }
+        gray_entries.sort_unstable_by_key(|&(val, _)| val);
+        for (rank, &(_, idx)) in gray_entries.iter().enumerate() {
+            gray_rank[usize::from(idx)] = Some(rank as u8);
+        }
+
+        let gray_count = gray_entries.len();
+        let mut all_gaps: Vec<u8> = gray_entries
+            .windows(2)
+            .map(|w| w[1].0.saturating_sub(w[0].0))
+            .filter(|&g| g > 0)
+            .collect();
+        all_gaps.sort_unstable();
+        let min_gray_gap = all_gaps.first().copied().unwrap_or(0);
+        let small_gaps: Vec<u8> = all_gaps.iter().copied().filter(|&g| g <= 64).collect();
+        let tonal_step = if small_gaps.is_empty() {
+            0.0
+        } else {
+            f32::from(small_gaps[small_gaps.len() / 2])
+        };
+        let max_tonal_cap = MAX_TONAL_PX_ERR as u8;
+        let mut max_tonal_span = 0u8;
+        for (i, &(ga, _)) in gray_entries.iter().enumerate() {
+            for &(gb, _) in &gray_entries[i + 1..] {
+                let d = gb.saturating_sub(ga);
+                if d <= max_tonal_cap && d > max_tonal_span {
+                    max_tonal_span = d;
+                }
             }
         }
 
@@ -449,6 +492,11 @@ impl GlobalPalette {
             palette_rgb,
             entries,
             is_chromatic,
+            gray_rank,
+            gray_count,
+            tonal_step,
+            max_tonal_span,
+            min_gray_gap,
             gray_lut,
             exact_map,
             transparent_idx,
@@ -485,6 +533,156 @@ impl GlobalPalette {
     fn gray_value(&self, idx: u8) -> u8 {
         self.entries[usize::from(idx)][0]
     }
+
+    /// True if `a` and `b` are adjacent gray levels in the sorted palette (1 palette step apart).
+    fn is_adjacent_gray(&self, a: u8, b: u8) -> bool {
+        match (
+            self.gray_rank.get(usize::from(a)).copied().flatten(),
+            self.gray_rank.get(usize::from(b)).copied().flatten(),
+        ) {
+            (Some(ra), Some(rb)) => ra.abs_diff(rb) == 1,
+            _ => false,
+        }
+    }
+}
+
+/// Hard per-pixel gray error ceiling for tonal LZW substitutions (out of 255).
+/// Keeps visual distortion bounded even at `lossy = 200`.
+const MAX_TONAL_PX_ERR: f32 = 74.0;
+
+/// Palette-step-aware parameters derived from `(GlobalPalette, lossy)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LossyParams {
+    /// Hard maximum per-pixel gray error (against `desired_g`) for tonal LZW matching.
+    max_tonal_err: f32,
+    /// Per-pixel tonal error budget refill rate (in gray units per pixel).
+    tonal_rate: f32,
+    /// Cap on accumulated tonal error budget.
+    tonal_max_budget: f32,
+    /// Horizontal-run fallback tolerance (in gray units).
+    run_tol: f32,
+    /// Temporal hysteresis tolerance for changed source pixels (in gray units).
+    temporal_tol: f32,
+    /// Maximum 1-step gray gap eligible for LZW-guided isolated-pixel despeckling.
+    despeckle_max_gap: u8,
+    /// Whether 3-of-4 neighbor speckles are allowed (otherwise strict 4-of-4).
+    despeckle_allow_3of4: bool,
+    /// Despeckle token refill rate (flips allowed per pixel).
+    despeckle_rate: f32,
+}
+
+impl LossyParams {
+    fn new(palette: &GlobalPalette, lossy: u8) -> Self {
+        if lossy == 0 || palette.gray_count < 2 {
+            return Self {
+                max_tonal_err: 0.0,
+                tonal_rate: 0.0,
+                tonal_max_budget: 0.0,
+                run_tol: 0.0,
+                temporal_tol: 0.0,
+                despeckle_max_gap: 0,
+                despeckle_allow_3of4: false,
+                despeckle_rate: 0.0,
+            };
+        }
+
+        let l = f32::from(lossy);
+        let t = l / 200.0;
+
+        let (max_tonal_err, tonal_rate, tonal_max_budget, run_tol, temporal_tol) =
+            if palette.tonal_step > 0.0 && palette.max_tonal_span > 0 {
+                let step = palette.tonal_step;
+                let span_cap = f32::from(palette.max_tonal_span).min(MAX_TONAL_PX_ERR);
+                let abs_tol = l * 0.34;
+                // From lossy = 1, allow 1 full palette step (throttled by `tonal_rate`),
+                // climbing past 2 steps as the slider rises, bounded by `span_cap` (<= 74).
+                let step_tol = step * (1.0 + 1.5 * t);
+                let max_err = abs_tol.max(step_tol).min(span_cap);
+                // Smoothly ramp the per-pixel error budget from ~10% of 1 palette step at
+                // lossy=1 up to 1 full step/px around lossy=40, then scale with max_err.
+                let step_frac = 0.08 + 0.84 * (l / 40.0).min(1.0) + 0.6 * t;
+                let rate = (step * step_frac).max(abs_tol * 0.65).min(span_cap);
+                let max_budget = max_err * 2.0;
+                let run_tol = max_err;
+                let temporal_tol = abs_tol
+                    .max(step * (l / 25.0).min(1.0 + 1.5 * t))
+                    .min(max_err);
+                (max_err, rate, max_budget, run_tol, temporal_tol)
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0.0)
+            };
+
+        // Bounded LZW-guided isolated-pixel despeckling for wide-gap (2–4 level) palettes
+        // where adjacent grays are > 64 apart. Error limit and flip budget grow with `lossy`.
+        let (despeckle_max_gap, despeckle_allow_3of4, despeckle_rate) = if palette.min_gray_gap > 64
+        {
+            if palette.min_gray_gap <= 96 {
+                // 4-level palettes (e.g. {0, 85, 170, 255}, gap 85): active from low lossy.
+                let rate = 0.015 + 0.38 * t;
+                (96, lossy >= 50, rate)
+            } else if palette.min_gray_gap <= 140 {
+                // 3-level palettes (e.g. {0, 128, 255}, gap 127..128): active from lossy >= 15.
+                if lossy >= 15 {
+                    let u = f32::from(lossy - 15) / 185.0;
+                    (140, lossy >= 75, 0.015 + 0.35 * u)
+                } else {
+                    (0, false, 0.0)
+                }
+            } else {
+                // 2-level palettes (e.g. {0, 255}, gap 241..255): higher slider positions only,
+                // conservative flip budget so structure stays recognizable.
+                if lossy >= 50 {
+                    let u = f32::from(lossy - 50) / 150.0;
+                    (255, lossy >= 120, 0.01 + 0.22 * u)
+                } else {
+                    (0, false, 0.0)
+                }
+            }
+        } else {
+            (0, false, 0.0)
+        };
+
+        Self {
+            max_tonal_err,
+            tonal_rate,
+            tonal_max_budget,
+            run_tol,
+            temporal_tol,
+            despeckle_max_gap,
+            despeckle_allow_3of4,
+            despeckle_rate,
+        }
+    }
+
+    fn is_noop(&self) -> bool {
+        self.max_tonal_err <= 0.0 && self.despeckle_max_gap == 0
+    }
+}
+
+/// Nested slider checkpoints evaluated alongside the requested `lossy` value
+/// so a higher slider setting never emits a larger LZW stream than a gentler
+/// setting within the same error budget.
+const LOSSY_CHECKPOINTS: &[u8] = &[1, 5, 10, 25, 50, 100, 150];
+
+/// Build the deduplicated list of active `LossyParams` up to `lossy`.
+fn build_lossy_ladder(palette: &GlobalPalette, lossy: u8) -> Vec<LossyParams> {
+    if lossy == 0 || palette.gray_count < 2 {
+        return Vec::new();
+    }
+    let mut ladder: Vec<LossyParams> = Vec::with_capacity(LOSSY_CHECKPOINTS.len() + 1);
+    for &cp in LOSSY_CHECKPOINTS {
+        if cp < lossy {
+            let p = LossyParams::new(palette, cp);
+            if !p.is_noop() && ladder.last() != Some(&p) {
+                ladder.push(p);
+            }
+        }
+    }
+    let p_target = LossyParams::new(palette, lossy);
+    if !p_target.is_noop() && ladder.last() != Some(&p_target) {
+        ladder.push(p_target);
+    }
+    ladder
 }
 
 /// Minimum LZW code size used by the GIF encoder for a palette of `len` entries.
@@ -555,13 +753,49 @@ impl ShadowLzw {
     }
 }
 
+/// Estimate the GIF LZW bit length for an indexed pixel buffer.
+fn estimate_lzw_bits(buf: &[u8], min_code_size: u8) -> usize {
+    if buf.is_empty() {
+        return 0;
+    }
+    let mcs = min_code_size.clamp(2, 8);
+    let mut lzw = ShadowLzw::new(mcs);
+    let mut code_bits = usize::from(mcs) + 1;
+    let mut bits = code_bits; // initial clear code
+    let mut prefix = u16::from(buf[0]);
+    for &sym in &buf[1..] {
+        if let Some(child) = lzw.find_exact(prefix, sym) {
+            prefix = child;
+        } else {
+            bits += code_bits;
+            if lzw.next_code < 4096 {
+                let inserted = lzw.next_code;
+                lzw.insert(prefix, sym);
+                if usize::from(inserted) >= (1usize << code_bits) && code_bits < 12 {
+                    code_bits += 1;
+                }
+            } else {
+                bits += code_bits; // clear code
+                lzw.reset();
+                code_bits = usize::from(mcs) + 1;
+            }
+            prefix = u16::from(sym);
+        }
+    }
+    bits += code_bits * 2; // final prefix + EOI code
+                           // Account for GIF 255-byte sub-block headers (~1 byte per 255 bytes).
+    let raw_bytes = bits.div_ceil(8);
+    (raw_bytes + raw_bytes / 255) * 8
+}
+
 /// Apply LZW-dictionary-guided lossy compression to a single indexed frame
 /// buffer (optionally with an underlying `canvas_row_pixels` slice when
 /// encoding a `frame_diff` sub-frame containing `transparent_idx`).
 ///
 /// Updates `buf` in place (and writes the emitted opaque indices back into
-/// `emitted_canvas` when provided so subsequent diff frames track the true
-/// decoded canvas). Chromatic / highlight pixels are never altered.
+/// `underlying_canvas` when provided so subsequent diff frames track the true
+/// decoded canvas), returning the estimated GIF LZW bit cost of the resulting
+/// buffer. Chromatic / highlight pixels are never altered.
 #[allow(clippy::too_many_arguments)]
 fn apply_lzw_lossy_buffer(
     buf: &mut [u8],
@@ -570,145 +804,190 @@ fn apply_lzw_lossy_buffer(
     width: usize,
     palette: &GlobalPalette,
     min_code_size: u8,
-    lossy: u8,
+    params: &LossyParams,
     transparent_idx: Option<u8>,
-) {
-    if lossy == 0 || buf.is_empty() {
-        return;
+) -> usize {
+    if buf.is_empty() || params.is_noop() {
+        return estimate_lzw_bits(buf, min_code_size);
     }
-    // Map lossy 1..=200 to gray error tolerance in 0..=255 units.
-    // Smooth curve: gentle at low values (20 -> ~8), strong at high values (200 -> ~85).
-    let tol = (f32::from(lossy) * 0.42).max(1.0);
-    let mut lzw = ShadowLzw::new(min_code_size);
+    let mcs = min_code_size.clamp(2, 8);
+    let height = buf.len().checked_div(width).unwrap_or(1);
+    let mut lzw = ShadowLzw::new(mcs);
+    let mut code_bits = usize::from(mcs) + 1;
+    let mut bits = code_bits; // initial clear code
     let mut prefix: Option<u16> = None;
     let mut err = 0.0_f32;
+    let mut tonal_budget = params.tonal_rate;
+    let mut despeckle_budget = params.despeckle_rate;
     let mut canvas = underlying_canvas;
 
     for i in 0..buf.len() {
-        if width > 0 && i % width == 0 {
+        let x = i.checked_rem(width).unwrap_or(i);
+        let y = i.checked_div(width).unwrap_or(0);
+        if width > 0 && x == 0 {
             err = 0.0;
+            // Reset tonal budget per scanline so identical rows substitute at the
+            // same x-coordinates and preserve vertical LZW repetition.
+            tonal_budget = params.tonal_rate;
         }
 
         let desired_idx = desired_opaque[i];
         let is_hl = palette.is_chromatic[usize::from(desired_idx)];
         let default_sym = buf[i];
 
-        let (chosen_sym, next_prefix) = if is_hl {
+        let (chosen_sym, next_prefix, tonal_cost, used_despeckle) = if is_hl {
             // Never alter spot highlight / chromatic pixels.
             err = 0.0;
             let next = prefix.and_then(|p| lzw.find_exact(p, default_sym));
-            (default_sym, next)
+            (default_sym, next, 0.0_f32, false)
+        } else if Some(default_sym) == transparent_idx {
+            // Preserve unchanged transparent pixels in diff sub-frames so we never
+            // break transparent runs or re-dirty static canvas pixels.
+            err = 0.0;
+            let next = prefix.and_then(|p| lzw.find_exact(p, default_sym));
+            (default_sym, next, 0.0_f32, false)
         } else {
+            tonal_budget = (tonal_budget + params.tonal_rate).min(params.tonal_max_budget);
+            despeckle_budget = (despeckle_budget + params.despeckle_rate).min(2.0);
+
             let desired_g = f32::from(palette.gray_value(desired_idx));
             let target = (desired_g + err).clamp(0.0, 255.0);
 
             if let Some(p) = prefix {
-                // Fast check: if the exact default symbol continues an LZW match
-                // with zero accumulated drift (or zero error), keep it immediately.
+                // Always keep an exact LZW dictionary continuation at zero distortion.
                 if let Some(child) = lzw.find_exact(p, default_sym) {
-                    let sym_g = if Some(default_sym) == transparent_idx {
-                        canvas
-                            .as_ref()
-                            .map(|c| f32::from(palette.gray_value(c[i])))
-                            .unwrap_or(desired_g)
-                    } else {
-                        f32::from(palette.gray_value(default_sym))
-                    };
-                    if (sym_g - target).abs() <= 1.0 {
-                        (default_sym, Some(child))
-                    } else {
-                        // Also check if another dictionary continuation matches target even better.
-                        let mut best: Option<(u8, u16, f32)> =
-                            Some((default_sym, child, (sym_g - target).abs()));
+                    (default_sym, Some(child), 0.0, false)
+                } else {
+                    // 1. Tonal LZW dictionary search within palette-step-aware `max_tonal_err`
+                    //    and per-pixel error budget.
+                    let mut best: Option<(u8, u16, f32, f32)> = None; // (sym, child, target_dist, raw_err)
+                    if params.max_tonal_err > 0.0 {
                         let mut c_node = lzw.first_child[usize::from(p)];
                         while c_node != ShadowLzw::NONE {
                             let sym = lzw.edge_sym[usize::from(c_node)];
-                            if sym != default_sym {
-                                if Some(sym) == transparent_idx {
-                                    if let Some(cv) = canvas.as_ref() {
-                                        if !palette.is_chromatic[usize::from(cv[i])] {
-                                            let d = (f32::from(palette.gray_value(cv[i])) - target)
-                                                .abs();
-                                            if d <= tol && best.is_none_or(|b| d < b.2) {
-                                                best = Some((sym, c_node, d));
-                                            }
-                                        }
+                            let cand_g = if Some(sym) == transparent_idx {
+                                canvas.as_ref().and_then(|cv| {
+                                    if palette.is_chromatic[usize::from(cv[i])] {
+                                        None
+                                    } else {
+                                        Some(f32::from(palette.gray_value(cv[i])))
                                     }
-                                } else if !palette.is_chromatic[usize::from(sym)] {
-                                    let d = (f32::from(palette.gray_value(sym)) - target).abs();
-                                    if d <= tol && best.is_none_or(|b| d < b.2) {
-                                        best = Some((sym, c_node, d));
+                                })
+                            } else if palette.is_chromatic[usize::from(sym)] {
+                                None
+                            } else {
+                                Some(f32::from(palette.gray_value(sym)))
+                            };
+                            if let Some(cg) = cand_g {
+                                let d_raw = (cg - desired_g).abs();
+                                if d_raw <= params.max_tonal_err && d_raw <= tonal_budget {
+                                    let d_target = (cg - target).abs();
+                                    if best.is_none_or(|b| d_target < b.2) {
+                                        best = Some((sym, c_node, d_target, d_raw));
                                     }
                                 }
                             }
                             c_node = lzw.next_sibling[usize::from(c_node)];
                         }
-                        let (sym, child, _) = best.unwrap();
-                        (sym, Some(child))
-                    }
-                } else {
-                    // Exact symbol is NOT in the dictionary under `p`: look for any
-                    // existing dictionary continuation within `tol` so we extend the
-                    // current LZW phrase instead of emitting a new code!
-                    let mut best: Option<(u8, u16, f32)> = None;
-                    let mut c_node = lzw.first_child[usize::from(p)];
-                    while c_node != ShadowLzw::NONE {
-                        let sym = lzw.edge_sym[usize::from(c_node)];
-                        if Some(sym) == transparent_idx {
-                            if let Some(cv) = canvas.as_ref() {
-                                if !palette.is_chromatic[usize::from(cv[i])] {
-                                    let d = (f32::from(palette.gray_value(cv[i])) - target).abs();
-                                    if d <= tol && best.is_none_or(|b| d < b.2) {
-                                        best = Some((sym, c_node, d));
-                                    }
-                                }
-                            }
-                        } else if !palette.is_chromatic[usize::from(sym)] {
-                            let d = (f32::from(palette.gray_value(sym)) - target).abs();
-                            if d <= tol && best.is_none_or(|b| d < b.2) {
-                                best = Some((sym, c_node, d));
-                            }
-                        }
-                        c_node = lzw.next_sibling[usize::from(c_node)];
                     }
 
-                    if let Some((sym, child, _)) = best {
-                        (sym, Some(child))
+                    if let Some((sym, child, _, d_raw)) = best {
+                        (sym, Some(child), d_raw, false)
                     } else {
-                        // Also allow continuing an immediate horizontal run (which builds
-                        // long repeated-symbol LZW chains) when within tolerance.
-                        let mut fallback = default_sym;
-                        if i > 0 && (width == 0 || i % width != 0) {
-                            let prev_sym = buf[i - 1];
-                            if Some(prev_sym) == transparent_idx {
-                                if let Some(cv) = canvas.as_ref() {
-                                    if !palette.is_chromatic[usize::from(cv[i])] {
-                                        let d =
-                                            (f32::from(palette.gray_value(cv[i])) - target).abs();
-                                        if d <= tol * 0.65 {
-                                            fallback = prev_sym;
+                        // 2. Bounded LZW-guided isolated-pixel despeckling for wide-gap (2–4 level)
+                        //    dithered content: flip a 1px speckle to its surrounding 1-step gray
+                        //    only when doing so extends an existing LZW dictionary match.
+                        let mut despeckled: Option<(u8, u16)> = None;
+                        if params.despeckle_max_gap > 0
+                            && despeckle_budget >= 1.0
+                            && width >= 3
+                            && x > 0
+                            && x + 1 < width
+                        {
+                            let left = desired_opaque[i - 1];
+                            let right = desired_opaque[i + 1];
+                            if left == right
+                                && left != desired_idx
+                                && !palette.is_chromatic[usize::from(left)]
+                                && palette.is_adjacent_gray(desired_idx, left)
+                            {
+                                let gap = palette
+                                    .gray_value(desired_idx)
+                                    .abs_diff(palette.gray_value(left));
+                                if gap <= params.despeckle_max_gap {
+                                    let top_same = y == 0 || desired_opaque[i - width] == left;
+                                    let bot_same =
+                                        y + 1 >= height || desired_opaque[i + width] == left;
+                                    let vertical_line = y > 0
+                                        && y + 1 < height
+                                        && desired_opaque[i - width] == desired_idx
+                                        && desired_opaque[i + width] == desired_idx;
+                                    let isolated = (top_same && bot_same)
+                                        || (params.despeckle_allow_3of4
+                                            && !vertical_line
+                                            && (top_same || bot_same));
+                                    if isolated {
+                                        if let Some(child) = lzw.find_exact(p, left) {
+                                            despeckled = Some((left, child));
                                         }
                                     }
                                 }
-                            } else if !palette.is_chromatic[usize::from(prev_sym)] {
-                                let d = (f32::from(palette.gray_value(prev_sym)) - target).abs();
-                                if d <= tol * 0.65 {
-                                    fallback = prev_sym;
-                                }
                             }
                         }
-                        let next = lzw.find_exact(p, fallback);
-                        (fallback, next)
+
+                        if let Some((sym, child)) = despeckled {
+                            (sym, Some(child), 0.0, true)
+                        } else {
+                            // 3. Horizontal-run fallback for tonal palettes when within `run_tol`
+                            //    and error budget.
+                            let mut fallback = default_sym;
+                            let mut fb_cost = 0.0_f32;
+                            if params.run_tol > 0.0 && x > 0 {
+                                let prev_sym = buf[i - 1];
+                                let prev_g = if Some(prev_sym) == transparent_idx {
+                                    canvas.as_ref().and_then(|cv| {
+                                        if palette.is_chromatic[usize::from(cv[i])] {
+                                            None
+                                        } else {
+                                            Some(f32::from(palette.gray_value(cv[i])))
+                                        }
+                                    })
+                                } else if palette.is_chromatic[usize::from(prev_sym)] {
+                                    None
+                                } else {
+                                    Some(f32::from(palette.gray_value(prev_sym)))
+                                };
+                                if let Some(pg) = prev_g {
+                                    let d_raw = (pg - desired_g).abs();
+                                    let d_target = (pg - target).abs();
+                                    if d_raw <= params.run_tol
+                                        && d_target <= params.max_tonal_err
+                                        && d_raw <= tonal_budget
+                                    {
+                                        fallback = prev_sym;
+                                        fb_cost = d_raw;
+                                    }
+                                }
+                            }
+                            let next = lzw.find_exact(p, fallback);
+                            (fallback, next, fb_cost, false)
+                        }
                     }
                 }
             } else {
-                (default_sym, None)
+                (default_sym, None, 0.0, false)
             }
         };
 
         buf[i] = chosen_sym;
+        if tonal_cost > 0.0 {
+            tonal_budget = (tonal_budget - tonal_cost).max(0.0);
+        }
+        if used_despeckle {
+            despeckle_budget = (despeckle_budget - 1.0).max(0.0);
+        }
 
-        // Track emitted color & propagate damped error for gray pixels.
+        // Track emitted color & propagate gently damped error for tonal gray pixels.
         if !is_hl {
             let emitted_g = if Some(chosen_sym) == transparent_idx {
                 canvas
@@ -721,16 +1000,23 @@ fn apply_lzw_lossy_buffer(
                 }
                 f32::from(palette.gray_value(chosen_sym))
             };
-            let desired_g = f32::from(palette.gray_value(desired_idx));
-            let target = (desired_g + err).clamp(0.0, 255.0);
-            err = ((target - emitted_g) * 0.5).clamp(-tol, tol);
+            if used_despeckle {
+                err = 0.0;
+            } else if params.max_tonal_err > 0.0 {
+                let desired_g = f32::from(palette.gray_value(desired_idx));
+                let target = (desired_g + err).clamp(0.0, 255.0);
+                // Keep error diffusion strictly below half a palette step so tonal bias
+                // stays balanced without flipping row-to-row neighbor choices as tol rises.
+                let err_cap = (palette.tonal_step * 0.4).min(params.max_tonal_err * 0.25);
+                err = ((target - emitted_g) * 0.5).clamp(-err_cap, err_cap);
+            }
         } else if Some(chosen_sym) != transparent_idx {
             if let Some(cv) = canvas.as_deref_mut() {
                 cv[i] = chosen_sym;
             }
         }
 
-        // Advance shadow LZW state.
+        // Advance shadow LZW state and accumulate exact bit cost.
         match (prefix, next_prefix) {
             (None, _) => {
                 prefix = Some(u16::from(chosen_sym));
@@ -739,38 +1025,367 @@ fn apply_lzw_lossy_buffer(
                 prefix = Some(child);
             }
             (Some(p), None) => {
-                lzw.insert(p, chosen_sym);
+                bits += code_bits;
+                if lzw.next_code < 4096 {
+                    let inserted = lzw.next_code;
+                    lzw.insert(p, chosen_sym);
+                    if usize::from(inserted) >= (1usize << code_bits) && code_bits < 12 {
+                        code_bits += 1;
+                    }
+                } else {
+                    bits += code_bits; // clear code
+                    lzw.reset();
+                    code_bits = usize::from(mcs) + 1;
+                }
                 prefix = Some(u16::from(chosen_sym));
             }
         }
     }
+    bits += code_bits * 2; // final prefix + EOI code
+    let raw_bytes = bits.div_ceil(8);
+    (raw_bytes + raw_bytes / 255) * 8
 }
 
 /// Apply temporal hysteresis on indexed frames before diff bounding-box
-/// computation so nearly-unchanged gray pixels stay identical to `prev_canvas`
-/// (shrinking dirty bounding boxes and creating long transparent runs).
+/// computation so static and (when `absorb_changed` is true) nearly-unchanged
+/// gray pixels stay identical to `prev_canvas` (preventing canvas-drift
+/// dirty-bbox blowups and creating long transparent runs).
 fn apply_lossy_temporal_hysteresis(
     cur: &mut [u8],
+    prev_desired: &[u8],
     prev_canvas: &[u8],
     palette: &GlobalPalette,
-    lossy: u8,
+    params: &LossyParams,
+    absorb_changed: bool,
 ) {
-    if lossy == 0 {
+    if params.max_tonal_err <= 0.0 && params.despeckle_max_gap == 0 {
         return;
     }
-    let tol = f32::from(lossy) * 0.35;
-    for (c_px, &p_px) in cur.iter_mut().zip(prev_canvas.iter()) {
-        if *c_px == p_px
+    let static_cap = params
+        .max_tonal_err
+        .max(f32::from(params.despeckle_max_gap));
+    for ((c_px, &p_des), &p_can) in cur
+        .iter_mut()
+        .zip(prev_desired.iter())
+        .zip(prev_canvas.iter())
+    {
+        if *c_px == p_can
             || palette.is_chromatic[usize::from(*c_px)]
-            || palette.is_chromatic[usize::from(p_px)]
+            || palette.is_chromatic[usize::from(p_can)]
         {
             continue;
         }
-        let d = (f32::from(palette.gray_value(*c_px)) - f32::from(palette.gray_value(p_px))).abs();
-        if d <= tol {
-            *c_px = p_px;
+        let d = (f32::from(palette.gray_value(*c_px)) - f32::from(palette.gray_value(p_can))).abs();
+        if *c_px == p_des && d <= static_cap {
+            // Source pixel is completely static vs the previous frame: keep the
+            // already-committed canvas pixel so lossy drift never re-dirties it.
+            *c_px = p_can;
+        } else if absorb_changed && d <= params.temporal_tol {
+            *c_px = p_can;
         }
     }
+}
+
+struct SubframeCandidate {
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    sub_buf: Vec<u8>,
+    canvas_sub: Option<Vec<u8>>,
+    est_bits: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_lossy_diff_subframe(
+    cur_frame: &[u8],
+    canvas: &[u8],
+    ow: usize,
+    oh: usize,
+    transparent_idx: u8,
+    palette: &GlobalPalette,
+    min_code_size: u8,
+    params: &LossyParams,
+) -> SubframeCandidate {
+    let mut min_x = ow;
+    let mut min_y = oh;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut any_changed = false;
+
+    for y in 0..oh {
+        let row = y * ow;
+        for x in 0..ow {
+            let i = row + x;
+            if cur_frame[i] != canvas[i] {
+                any_changed = true;
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
+    }
+
+    if !any_changed {
+        return SubframeCandidate {
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+            sub_buf: vec![transparent_idx],
+            canvas_sub: None,
+            est_bits: estimate_lzw_bits(&[transparent_idx], min_code_size),
+        };
+    }
+
+    let sub_w = max_x - min_x + 1;
+    let sub_h = max_y - min_y + 1;
+    let mut lossless_sub = vec![transparent_idx; sub_w * sub_h];
+    let mut desired_sub = vec![0u8; sub_w * sub_h];
+    let mut lossless_canvas_sub = vec![0u8; sub_w * sub_h];
+    let mut lossy_canvas_sub = vec![0u8; sub_w * sub_h];
+
+    for sy in 0..sub_h {
+        let src_row = (min_y + sy) * ow + min_x;
+        let dst_row = sy * sub_w;
+        for sx in 0..sub_w {
+            let si = src_row + sx;
+            let di = dst_row + sx;
+            let v = cur_frame[si];
+            desired_sub[di] = v;
+            lossy_canvas_sub[di] = canvas[si];
+            if v != canvas[si] {
+                lossless_sub[di] = v;
+                lossless_canvas_sub[di] = v;
+            } else {
+                lossless_canvas_sub[di] = canvas[si];
+            }
+        }
+    }
+
+    let lossless_bits = estimate_lzw_bits(&lossless_sub, min_code_size);
+    let mut lossy_sub = lossless_sub.clone();
+    let lossy_bits = apply_lzw_lossy_buffer(
+        &mut lossy_sub,
+        &desired_sub,
+        Some(&mut lossy_canvas_sub),
+        sub_w,
+        palette,
+        min_code_size,
+        params,
+        Some(transparent_idx),
+    );
+
+    if lossy_bits < lossless_bits {
+        SubframeCandidate {
+            left: min_x as u16,
+            top: min_y as u16,
+            width: sub_w as u16,
+            height: sub_h as u16,
+            sub_buf: lossy_sub,
+            canvas_sub: Some(lossy_canvas_sub),
+            est_bits: lossy_bits,
+        }
+    } else {
+        SubframeCandidate {
+            left: min_x as u16,
+            top: min_y as u16,
+            width: sub_w as u16,
+            height: sub_h as u16,
+            sub_buf: lossless_sub,
+            canvas_sub: Some(lossless_canvas_sub),
+            est_bits: lossless_bits,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DiffFrameData {
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    transparent: Option<u8>,
+    buf: Vec<u8>,
+}
+
+/// Build a full sequence of `frame_diff` frames (Frame 0 + cropped diff sub-frames)
+/// and return `(frames, total_estimated_bits)`.
+///
+/// When `params` is `None`, encodes the exact lossless diff sequence.
+/// When `params` is `Some(p)`, runs spatial lossy compression and optionally
+/// temporal hysteresis (`absorb_changed`) while tracking `prev_desired` so
+/// static pixels never fail hysteresis due to canvas drift.
+#[allow(clippy::too_many_arguments)]
+fn build_diff_sequence(
+    frames: &[Vec<u8>],
+    ow: usize,
+    oh: usize,
+    transparent_idx: u8,
+    palette: &GlobalPalette,
+    min_code_size: u8,
+    params: Option<&LossyParams>,
+    absorb_changed: bool,
+) -> (Vec<DiffFrameData>, usize) {
+    let mut out = Vec::with_capacity(frames.len());
+    let mut total_bits = 0usize;
+
+    // Frame 0: full canvas.
+    let mut frame0_buf = frames[0].clone();
+    let frame0_orig_bits = estimate_lzw_bits(&frame0_buf, min_code_size);
+    let mut frame0_bits = frame0_orig_bits;
+    if let Some(p) = params {
+        let mut cand0 = frame0_buf.clone();
+        let cand_bits = apply_lzw_lossy_buffer(
+            &mut cand0,
+            &frame0_buf,
+            None,
+            ow,
+            palette,
+            min_code_size,
+            p,
+            None,
+        );
+        if cand_bits < frame0_orig_bits {
+            frame0_buf = cand0;
+            frame0_bits = cand_bits;
+        }
+    }
+    let mut canvas = frame0_buf.clone();
+    let mut prev_desired = frames[0].clone();
+    total_bits += frame0_bits;
+    out.push(DiffFrameData {
+        left: 0,
+        top: 0,
+        width: ow as u16,
+        height: oh as u16,
+        transparent: None,
+        buf: frame0_buf,
+    });
+
+    for raw_cur in frames.iter().skip(1) {
+        if let Some(p) = params {
+            let mut cur = raw_cur.clone();
+            apply_lossy_temporal_hysteresis(
+                &mut cur,
+                &prev_desired,
+                &canvas,
+                palette,
+                p,
+                absorb_changed,
+            );
+            let sub = build_lossy_diff_subframe(
+                &cur,
+                &canvas,
+                ow,
+                oh,
+                transparent_idx,
+                palette,
+                min_code_size,
+                p,
+            );
+            if let Some(canvas_sub) = &sub.canvas_sub {
+                let min_x = usize::from(sub.left);
+                let min_y = usize::from(sub.top);
+                let sub_w = usize::from(sub.width);
+                let sub_h = usize::from(sub.height);
+                for sy in 0..sub_h {
+                    let src_row = (min_y + sy) * ow + min_x;
+                    let dst_row = sy * sub_w;
+                    canvas[src_row..src_row + sub_w]
+                        .copy_from_slice(&canvas_sub[dst_row..dst_row + sub_w]);
+                }
+            }
+            prev_desired.clone_from(raw_cur);
+            total_bits += sub.est_bits;
+            out.push(DiffFrameData {
+                left: sub.left,
+                top: sub.top,
+                width: sub.width,
+                height: sub.height,
+                transparent: Some(transparent_idx),
+                buf: sub.sub_buf,
+            });
+        } else {
+            let mut min_x = ow;
+            let mut min_y = oh;
+            let mut max_x = 0usize;
+            let mut max_y = 0usize;
+            let mut any_changed = false;
+
+            for y in 0..oh {
+                let row = y * ow;
+                for x in 0..ow {
+                    let i = row + x;
+                    if raw_cur[i] != canvas[i] {
+                        any_changed = true;
+                        if x < min_x {
+                            min_x = x;
+                        }
+                        if x > max_x {
+                            max_x = x;
+                        }
+                        if y < min_y {
+                            min_y = y;
+                        }
+                        if y > max_y {
+                            max_y = y;
+                        }
+                    }
+                }
+            }
+
+            if !any_changed {
+                let patch = vec![transparent_idx];
+                total_bits += estimate_lzw_bits(&patch, min_code_size);
+                out.push(DiffFrameData {
+                    left: 0,
+                    top: 0,
+                    width: 1,
+                    height: 1,
+                    transparent: Some(transparent_idx),
+                    buf: patch,
+                });
+                continue;
+            }
+
+            let sub_w = max_x - min_x + 1;
+            let sub_h = max_y - min_y + 1;
+            let mut sub_buf = vec![transparent_idx; sub_w * sub_h];
+            for sy in 0..sub_h {
+                let src_row = (min_y + sy) * ow + min_x;
+                let dst_row = sy * sub_w;
+                for sx in 0..sub_w {
+                    let si = src_row + sx;
+                    let v = raw_cur[si];
+                    if v != canvas[si] {
+                        sub_buf[dst_row + sx] = v;
+                        canvas[si] = v;
+                    }
+                }
+            }
+            total_bits += estimate_lzw_bits(&sub_buf, min_code_size);
+            out.push(DiffFrameData {
+                left: min_x as u16,
+                top: min_y as u16,
+                width: sub_w as u16,
+                height: sub_h as u16,
+                transparent: Some(transparent_idx),
+                buf: sub_buf,
+            });
+        }
+    }
+
+    (out, total_bits)
 }
 
 /// Encode [`RecordedGifFrames`] into a complete GIF89a byte vector using `options`.
@@ -903,50 +1518,58 @@ pub fn encode_gif_optimized(
         .collect();
 
     let min_code_size = gif_min_code_size(palette.entries.len());
+    let lossy_ladder = build_lossy_ladder(&palette, opts.lossy);
 
-    // When `frame_diff` is off (or when scaling > 1), run shadow-LZW lossy
-    // compression at native resolution so scaled pixels remain crisp NxN blocks.
-    if opts.lossy > 0 && (!opts.frame_diff || opts.scale > 1) {
-        let mut prev_canvas: Option<Vec<u8>> = None;
-        for frame in &mut indexed_frames {
-            if opts.frame_diff {
-                if let Some(prev) = &prev_canvas {
-                    apply_lossy_temporal_hysteresis(frame, prev, &palette, opts.lossy);
+    // When `frame_diff` is off, run shadow-LZW lossy compression at native
+    // resolution so scaled pixels remain crisp NxN blocks. Evaluates the nested
+    // checkpoint ladder <= `opts.lossy` per frame and keeps the smallest LZW
+    // result so raising `lossy` is non-increasing and never inflates a frame
+    // above its lossless baseline.
+    if !opts.frame_diff {
+        if !lossy_ladder.is_empty() {
+            for frame in &mut indexed_frames {
+                let desired = frame.clone();
+                let mut best_bits = estimate_lzw_bits(&desired, min_code_size);
+                let mut best_buf: Option<Vec<u8>> = None;
+                let mut scratch = vec![0u8; desired.len()];
+                for params in &lossy_ladder {
+                    scratch.copy_from_slice(&desired);
+                    let cand_bits = apply_lzw_lossy_buffer(
+                        &mut scratch,
+                        &desired,
+                        None,
+                        w as usize,
+                        &palette,
+                        min_code_size,
+                        params,
+                        None,
+                    );
+                    if cand_bits < best_bits {
+                        best_bits = cand_bits;
+                        best_buf = Some(scratch.clone());
+                    }
+                }
+                if let Some(best) = best_buf {
+                    *frame = best;
                 }
             }
-            let desired = frame.clone();
-            apply_lzw_lossy_buffer(
-                frame,
-                &desired,
-                None,
-                w as usize,
-                &palette,
-                min_code_size,
-                opts.lossy,
-                None,
-            );
-            prev_canvas = Some(frame.clone());
         }
-    }
 
-    // Scale indexed pixels after native-res quantization/lossy so pixels stay sharp blocks.
-    let mut scaled_frames: Vec<Vec<u8>> = if opts.scale > 1 {
-        indexed_frames
-            .iter()
-            .map(|f| scale_indexed_nearest(f, w, h, opts.scale))
-            .collect()
-    } else {
-        indexed_frames
-    };
+        let scaled_frames: Vec<Vec<u8>> = if opts.scale > 1 {
+            indexed_frames
+                .iter()
+                .map(|f| scale_indexed_nearest(f, w, h, opts.scale))
+                .collect()
+        } else {
+            indexed_frames
+        };
 
-    let mut encoder =
-        gif::Encoder::new(Vec::new(), out_w as u16, out_h as u16, &palette.palette_rgb)
-            .map_err(|e| format!("cannot create GIF encoder: {e}"))?;
-    encoder
-        .set_repeat(opts.loop_count.to_gif_repeat())
-        .map_err(|e| format!("cannot set GIF repeat: {e}"))?;
-
-    if !opts.frame_diff {
+        let mut encoder =
+            gif::Encoder::new(Vec::new(), out_w as u16, out_h as u16, &palette.palette_rgb)
+                .map_err(|e| format!("cannot create GIF encoder: {e}"))?;
+        encoder
+            .set_repeat(opts.loop_count.to_gif_repeat())
+            .map_err(|e| format!("cannot set GIF repeat: {e}"))?;
         for buf in &scaled_frames {
             let mut frame = gif::Frame {
                 width: out_w as u16,
@@ -962,173 +1585,149 @@ pub fn encode_gif_optimized(
                 .write_frame(&frame)
                 .map_err(|e| format!("write_frame failed: {e}"))?;
         }
-    } else {
-        let transparent_idx = palette
-            .transparent_idx
-            .expect("transparent index reserved when frame_diff is enabled");
-        let ow = out_w as usize;
-        let oh = out_h as usize;
-        let lossy_on_subframe = opts.lossy > 0 && opts.scale == 1;
-
-        // Frame 0: full canvas, DisposalMethod::Keep so subsequent diff frames compose onto it.
-        if lossy_on_subframe {
-            let desired0 = scaled_frames[0].clone();
-            apply_lzw_lossy_buffer(
-                &mut scaled_frames[0],
-                &desired0,
-                None,
-                ow,
-                &palette,
-                min_code_size,
-                opts.lossy,
-                None,
-            );
-        }
-        let mut canvas = scaled_frames[0].clone();
-        {
-            let frame0 = gif::Frame {
-                width: out_w as u16,
-                height: out_h as u16,
-                delay: opts.delay_cs,
-                dispose: gif::DisposalMethod::Keep,
-                buffer: Cow::Borrowed(&canvas),
-                palette: None,
-                transparent: None,
-                ..Default::default()
-            };
-            encoder
-                .write_frame(&frame0)
-                .map_err(|e| format!("write_frame failed: {e}"))?;
-        }
-
-        // Subsequent frames: crop to tight changed bounding box and mark unchanged pixels transparent.
-        for cur in scaled_frames.iter_mut().skip(1) {
-            if lossy_on_subframe {
-                apply_lossy_temporal_hysteresis(cur, &canvas, &palette, opts.lossy);
-            }
-
-            let mut min_x = ow;
-            let mut min_y = oh;
-            let mut max_x = 0usize;
-            let mut max_y = 0usize;
-            let mut any_changed = false;
-
-            for y in 0..oh {
-                let row = y * ow;
-                for x in 0..ow {
-                    let i = row + x;
-                    if cur[i] != canvas[i] {
-                        any_changed = true;
-                        if x < min_x {
-                            min_x = x;
-                        }
-                        if x > max_x {
-                            max_x = x;
-                        }
-                        if y < min_y {
-                            min_y = y;
-                        }
-                        if y > max_y {
-                            max_y = y;
-                        }
-                    }
-                }
-            }
-
-            if !any_changed {
-                let patch = [transparent_idx];
-                let frame = gif::Frame {
-                    left: 0,
-                    top: 0,
-                    width: 1,
-                    height: 1,
-                    delay: opts.delay_cs,
-                    dispose: gif::DisposalMethod::Keep,
-                    transparent: Some(transparent_idx),
-                    palette: None,
-                    buffer: Cow::Borrowed(&patch),
-                    ..Default::default()
-                };
-                encoder
-                    .write_frame(&frame)
-                    .map_err(|e| format!("write_frame failed: {e}"))?;
-                continue;
-            }
-
-            let sub_w = max_x - min_x + 1;
-            let sub_h = max_y - min_y + 1;
-            let mut sub_buf = vec![transparent_idx; sub_w * sub_h];
-
-            if lossy_on_subframe {
-                let mut desired_sub = vec![0u8; sub_w * sub_h];
-                let mut canvas_sub = vec![0u8; sub_w * sub_h];
-                for sy in 0..sub_h {
-                    let src_row = (min_y + sy) * ow + min_x;
-                    let dst_row = sy * sub_w;
-                    for sx in 0..sub_w {
-                        let si = src_row + sx;
-                        let di = dst_row + sx;
-                        let v = cur[si];
-                        desired_sub[di] = v;
-                        canvas_sub[di] = canvas[si];
-                        if v != canvas[si] {
-                            sub_buf[di] = v;
-                        }
-                    }
-                }
-                apply_lzw_lossy_buffer(
-                    &mut sub_buf,
-                    &desired_sub,
-                    Some(&mut canvas_sub),
-                    sub_w,
-                    &palette,
-                    min_code_size,
-                    opts.lossy,
-                    Some(transparent_idx),
-                );
-                // Commit true decoded canvas pixels back to `canvas`.
-                for sy in 0..sub_h {
-                    let src_row = (min_y + sy) * ow + min_x;
-                    let dst_row = sy * sub_w;
-                    canvas[src_row..src_row + sub_w]
-                        .copy_from_slice(&canvas_sub[dst_row..dst_row + sub_w]);
-                }
-            } else {
-                for sy in 0..sub_h {
-                    let src_row = (min_y + sy) * ow + min_x;
-                    let dst_row = sy * sub_w;
-                    for sx in 0..sub_w {
-                        let si = src_row + sx;
-                        let v = cur[si];
-                        if v != canvas[si] {
-                            sub_buf[dst_row + sx] = v;
-                            canvas[si] = v;
-                        }
-                    }
-                }
-            }
-
-            let frame = gif::Frame {
-                left: min_x as u16,
-                top: min_y as u16,
-                width: sub_w as u16,
-                height: sub_h as u16,
-                delay: opts.delay_cs,
-                dispose: gif::DisposalMethod::Keep,
-                transparent: Some(transparent_idx),
-                palette: None,
-                buffer: Cow::Owned(sub_buf),
-                ..Default::default()
-            };
-            encoder
-                .write_frame(&frame)
-                .map_err(|e| format!("write_frame failed: {e}"))?;
-        }
+        return encoder
+            .into_inner()
+            .map_err(|e| format!("cannot finalize GIF: {e}"));
     }
 
-    encoder
-        .into_inner()
-        .map_err(|e| format!("cannot finalize GIF: {e}"))
+    let transparent_idx = palette
+        .transparent_idx
+        .expect("transparent index reserved when frame_diff is enabled");
+    let nw = w as usize;
+    let nh = h as usize;
+    let scale_u16 = u16::from(opts.scale);
+
+    let encode_diff_frames = |diff_frames: &[DiffFrameData]| -> Result<Vec<u8>, String> {
+        let mut enc =
+            gif::Encoder::new(Vec::new(), out_w as u16, out_h as u16, &palette.palette_rgb)
+                .map_err(|e| format!("cannot create GIF encoder: {e}"))?;
+        enc.set_repeat(opts.loop_count.to_gif_repeat())
+            .map_err(|e| format!("cannot set GIF repeat: {e}"))?;
+        for df in diff_frames {
+            let (left, top, width, height, buf) = if opts.scale > 1
+                && !(df.width == 1
+                    && df.height == 1
+                    && df.transparent == Some(transparent_idx)
+                    && df.buf.first() == Some(&transparent_idx))
+            {
+                let scaled = scale_indexed_nearest(
+                    &df.buf,
+                    u32::from(df.width),
+                    u32::from(df.height),
+                    opts.scale,
+                );
+                (
+                    df.left * scale_u16,
+                    df.top * scale_u16,
+                    df.width * scale_u16,
+                    df.height * scale_u16,
+                    Cow::Owned(scaled),
+                )
+            } else {
+                (
+                    df.left,
+                    df.top,
+                    df.width,
+                    df.height,
+                    Cow::Borrowed(df.buf.as_slice()),
+                )
+            };
+            let frame = gif::Frame {
+                left,
+                top,
+                width,
+                height,
+                delay: opts.delay_cs,
+                dispose: gif::DisposalMethod::Keep,
+                transparent: df.transparent,
+                palette: None,
+                buffer: buf,
+                ..Default::default()
+            };
+            enc.write_frame(&frame)
+                .map_err(|e| format!("write_frame failed: {e}"))?;
+        }
+        enc.into_inner()
+            .map_err(|e| format!("cannot finalize GIF: {e}"))
+    };
+
+    if !lossy_ladder.is_empty() {
+        // Evaluate the lossless diff baseline plus the nested checkpoint ladder
+        // (both spatial-only and temporal-hysteresis modes) at native resolution
+        // so scaled pixels stay sharp NxN blocks and `frame_diff + lossy` is
+        // non-increasing and never inflates above `lossy = 0`.
+        let (lossless_seq, lossless_bits) = build_diff_sequence(
+            &indexed_frames,
+            nw,
+            nh,
+            transparent_idx,
+            &palette,
+            min_code_size,
+            None,
+            false,
+        );
+        let mut best_seq = lossless_seq.clone();
+        let mut best_bits = lossless_bits;
+        let mut used_lossy = false;
+
+        for params in &lossy_ladder {
+            let (spatial_seq, spatial_bits) = build_diff_sequence(
+                &indexed_frames,
+                nw,
+                nh,
+                transparent_idx,
+                &palette,
+                min_code_size,
+                Some(params),
+                false,
+            );
+            if spatial_bits < best_bits {
+                best_seq = spatial_seq;
+                best_bits = spatial_bits;
+                used_lossy = true;
+            }
+            if params.temporal_tol > 0.0 {
+                let (hyst_seq, hyst_bits) = build_diff_sequence(
+                    &indexed_frames,
+                    nw,
+                    nh,
+                    transparent_idx,
+                    &palette,
+                    min_code_size,
+                    Some(params),
+                    true,
+                );
+                if hyst_bits < best_bits {
+                    best_seq = hyst_seq;
+                    best_bits = hyst_bits;
+                    used_lossy = true;
+                }
+            }
+        }
+
+        let best_bytes = encode_diff_frames(&best_seq)?;
+        // When estimated savings are modest (< 8%), verify against exact lossless
+        // GIF bytes so minor LZW clear-code boundary differences never inflate size.
+        if used_lossy && best_bits.saturating_mul(100) >= lossless_bits.saturating_mul(92) {
+            let lossless_bytes = encode_diff_frames(&lossless_seq)?;
+            if lossless_bytes.len() <= best_bytes.len() {
+                return Ok(lossless_bytes);
+            }
+        }
+        return Ok(best_bytes);
+    }
+
+    let (diff_frames, _) = build_diff_sequence(
+        &indexed_frames,
+        nw,
+        nh,
+        transparent_idx,
+        &palette,
+        min_code_size,
+        None,
+        false,
+    );
+    encode_diff_frames(&diff_frames)
 }
 
 fn format_kb_short(bytes: usize) -> String {
@@ -1215,8 +1814,10 @@ pub fn fit_gif_to_target_size(
         }
     }
 
-    // Stage 3: moderate lossy + fewer gray levels (still keeping all frames).
-    for &(c, lossy) in &[(16u8, 25u8), (16, 50), (8, 80), (4, 100)] {
+    // Stage 3: palette-aware lossy + fewer gray levels (still keeping all frames).
+    // Each (colors, lossy) pair sits in an active tolerance regime under the
+    // palette-step-aware lossy curve (and isolated-pixel despeckler for <= 4 colors).
+    for &(c, lossy) in &[(32u8, 35u8), (16, 35), (16, 75), (8, 80), (4, 100)] {
         let mut opt = lossless;
         opt.colors = base.colors.min(c);
         opt.lossy = base.lossy.max(lossy);
@@ -1236,9 +1837,9 @@ pub fn fit_gif_to_target_size(
 
             for &(c, lossy) in &[
                 (base.colors.min(32), base.lossy),
-                (base.colors.min(16), base.lossy.max(30)),
-                (base.colors.min(8), base.lossy.max(60)),
-                (base.colors.min(4), base.lossy.max(100)),
+                (base.colors.min(16), base.lossy.max(35)),
+                (base.colors.min(8), base.lossy.max(75)),
+                (base.colors.min(4), base.lossy.max(110)),
             ] {
                 let mut opt = skipped_base;
                 opt.colors = c;
@@ -1248,7 +1849,7 @@ pub fn fit_gif_to_target_size(
         }
     }
 
-    // Stage 5: aggressive fallback (2 colors + high lossy at max skip).
+    // Stage 5: aggressive fallback (2 colors + active high-lossy despeckling at max skip).
     let max_skip = if recorded.frames.len() > 1 {
         4u8.max(base.frame_skip)
     } else {
@@ -1759,5 +2360,438 @@ mod tests {
         assert!(!impossible.fits);
         assert!(impossible.file_size < orig.len());
         assert!(impossible.summary.contains("Could not fit"));
+    }
+
+    /// Deterministic synthetic noisy photo-like animation (rich continuous grays +
+    /// stationary Red spot highlight rectangle).
+    fn make_noisy_photo_recording(
+        width: u32,
+        height: u32,
+        frames: usize,
+        fps: u16,
+    ) -> RecordedGifFrames {
+        let mut rec = RecordedGifFrames::new(width, height, fps).unwrap();
+        let w = width as usize;
+        let h = height as usize;
+        for f in 0..frames {
+            let mut rgba = vec![0u8; w * h * 4];
+            let mut state: u32 = 0x9e37_79b9u32.wrapping_add((f as u32).wrapping_mul(0x85eb_ca6b));
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y * w + x) * 4;
+                    if (2..8).contains(&x) && (2..8).contains(&y) {
+                        rgba[i] = 255;
+                        rgba[i + 1] = 0;
+                        rgba[i + 2] = 0;
+                        rgba[i + 3] = 255;
+                        continue;
+                    }
+                    // Smooth shaded sphere + animated wave + deterministic film grain
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let grain = ((state & 0x1f) as i32) - 16;
+                    let dx = (x as f32 / w as f32) * 2.0 - 1.0;
+                    let dy = (y as f32 / h as f32) * 2.0 - 1.0;
+                    let r2 = dx * dx + dy * dy;
+                    let base = if r2 < 0.7 {
+                        let z = (0.7 - r2).sqrt();
+                        let angle = (f as f32) * 0.35;
+                        let dot = (dx * angle.cos() + dy * angle.sin() + z * 0.8).max(0.0);
+                        (35.0 + dot * 185.0) as i32
+                    } else {
+                        ((x + y + f * 2) % 96) as i32 + 24
+                    };
+                    let g = (base + grain).clamp(0, 255) as u8;
+                    rgba[i] = g;
+                    rgba[i + 1] = g;
+                    rgba[i + 2] = g;
+                    rgba[i + 3] = 255;
+                }
+            }
+            rec.push_frame(rgba).unwrap();
+        }
+        rec
+    }
+
+    /// Quantize a continuous recording in-place with Floyd dithering to `levels`
+    /// gray levels (simulating a sketch that calls `dither(Floyd, levels)`).
+    fn pre_dither_recording(src: &RecordedGifFrames, levels: u8) -> RecordedGifFrames {
+        let mut out = RecordedGifFrames::new(src.width, src.height, src.fps).unwrap();
+        for frame in &src.frames {
+            let mut rgba = frame.clone();
+            let mask: Vec<u8> = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| {
+                    if px[0] == px[1] && px[1] == px[2] {
+                        0
+                    } else {
+                        255
+                    }
+                })
+                .collect();
+            apply_with_mask_levels(
+                &mut rgba,
+                Some(&mask),
+                src.width,
+                src.height,
+                DitherAlgorithm::Floyd,
+                levels,
+                (0, 0),
+            );
+            out.push_frame(rgba).unwrap();
+        }
+        out
+    }
+
+    /// Synthetic sparse-motion fixture (static background + tiny orbiting dot + Cyan highlight),
+    /// matching the `feedback_trails` canvas-drift failure mode.
+    fn make_sparse_motion_recording(
+        width: u32,
+        height: u32,
+        frames: usize,
+        fps: u16,
+    ) -> RecordedGifFrames {
+        let mut rec = RecordedGifFrames::new(width, height, fps).unwrap();
+        let w = width as usize;
+        let h = height as usize;
+        for f in 0..frames {
+            let mut rgba = vec![0u8; w * h * 4];
+            let cx = (w / 2) as i32 + (((f as f32) * 0.5).cos() * 14.0) as i32;
+            let cy = (h / 2) as i32 + (((f as f32) * 0.5).sin() * 10.0) as i32;
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y * w + x) * 4;
+                    let dx = x as i32 - cx;
+                    let dy = y as i32 - cy;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= 4 {
+                        rgba[i] = 0;
+                        rgba[i + 1] = 255;
+                        rgba[i + 2] = 255;
+                        rgba[i + 3] = 255;
+                    } else if d2 <= 25 {
+                        let g = (240 - d2 * 6).clamp(16, 240) as u8;
+                        rgba[i] = g;
+                        rgba[i + 1] = g;
+                        rgba[i + 2] = g;
+                        rgba[i + 3] = 255;
+                    } else {
+                        // Subtle static multi-level background
+                        let g = 12 + (((x / 8 + y / 8) % 3) as u8) * 2;
+                        rgba[i] = g;
+                        rgba[i + 1] = g;
+                        rgba[i + 2] = g;
+                        rgba[i + 3] = 255;
+                    }
+                }
+            }
+            rec.push_frame(rgba).unwrap();
+        }
+        rec
+    }
+
+    fn gray_and_highlight_error(
+        base: &[(u16, Vec<u8>)],
+        cand: &[(u16, Vec<u8>)],
+    ) -> (f64, u8, usize) {
+        assert_eq!(base.len(), cand.len());
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        let mut max_e = 0u8;
+        let mut hl_e = 0usize;
+        for ((_, bf), (_, cf)) in base.iter().zip(cand.iter()) {
+            for (bp, cp) in bf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(cf.as_chunks::<4>().0.iter())
+            {
+                if bp[0] == bp[1] && bp[1] == bp[2] {
+                    let e = bp[0].abs_diff(cp[0]);
+                    sum += u64::from(e);
+                    max_e = max_e.max(e);
+                    count += 1;
+                } else if bp[0..3] != cp[0..3] {
+                    hl_e += 1;
+                }
+            }
+        }
+        let mean = if count > 0 {
+            sum as f64 / count as f64
+        } else {
+            0.0
+        };
+        (mean, max_e, hl_e)
+    }
+
+    #[test]
+    fn lossy_monotonic_and_never_inflates_across_fixtures_and_frame_diff() {
+        let continuous_grad = make_test_recording(64, 64, 12, 15);
+        let photo = make_noisy_photo_recording(64, 64, 10, 15);
+        let dither4 = pre_dither_recording(&photo, 4);
+        let dither2 = pre_dither_recording(&photo, 2);
+        let sparse = make_sparse_motion_recording(64, 64, 10, 15);
+
+        let cases: &[(&str, &RecordedGifFrames, u8, GifDither, u8)] = &[
+            ("gradient_128", &continuous_grad, 128, GifDither::None, 1),
+            (
+                "gradient_30_floyd",
+                &continuous_grad,
+                30,
+                GifDither::Floyd,
+                2,
+            ),
+            ("photo_30_floyd", &photo, 30, GifDither::Floyd, 2),
+            ("dither4_128", &dither4, 128, GifDither::None, 1),
+            ("dither2_128", &dither2, 128, GifDither::None, 1),
+            ("sparse_128", &sparse, 128, GifDither::None, 1),
+        ];
+        let sweep = [0u8, 1, 5, 10, 25, 50, 100, 150, 200];
+
+        for &(label, rec, colors, dither, frame_skip) in cases {
+            for frame_diff in [false, true] {
+                let mut opts0 = GifOptimizeOptions::default_for_fps(rec.fps);
+                opts0.colors = colors;
+                opts0.dither = dither;
+                opts0.frame_skip = frame_skip;
+                opts0.frame_diff = frame_diff;
+                opts0.lossy = 0;
+
+                let bytes0 = encode_gif_optimized(rec, &opts0).unwrap();
+                let (_, _, dec0) = decode_gif_all_frames(&bytes0);
+                let mut prev_len = bytes0.len();
+
+                for &lossy in &sweep[1..] {
+                    let mut opts = opts0;
+                    opts.lossy = lossy;
+                    let bytes = encode_gif_optimized(rec, &opts).unwrap();
+                    assert!(
+                        bytes.len() <= prev_len && bytes.len() <= bytes0.len(),
+                        "{label} (diff={frame_diff}) lossy={lossy}: size {} exceeded prev {prev_len} or lossy=0 {}",
+                        bytes.len(),
+                        bytes0.len()
+                    );
+                    let (_, _, dec) = decode_gif_all_frames(&bytes);
+                    let (_, _, hl_err) = gray_and_highlight_error(&dec0, &dec);
+                    assert_eq!(
+                        hl_err, 0,
+                        "{label} (diff={frame_diff}) lossy={lossy}: altered {hl_err} highlight pixels"
+                    );
+                    prev_len = bytes.len();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lossy_eliminates_palette_dead_zones_and_saves_on_user_settings() {
+        let photo = make_noisy_photo_recording(64, 64, 12, 15);
+
+        // Palette-aware tolerance: no dead zone at lossy=10 for 30, 16, or 8 colors.
+        for colors in [30u8, 16, 8] {
+            let mut opts0 = GifOptimizeOptions::default_for_fps(15);
+            opts0.colors = colors;
+            opts0.dither = GifDither::Floyd;
+            opts0.frame_skip = 2;
+            opts0.frame_diff = false;
+            opts0.lossy = 0;
+            let bytes0 = encode_gif_optimized(&photo, &opts0).unwrap();
+
+            let mut opts10 = opts0;
+            opts10.lossy = 10;
+            let bytes10 = encode_gif_optimized(&photo, &opts10).unwrap();
+            assert!(
+                bytes10.len() < bytes0.len(),
+                "colors={colors}: lossy=10 ({}) should shrink below lossy=0 ({})",
+                bytes10.len(),
+                bytes0.len()
+            );
+        }
+
+        // User's exact settings: 30 colors, Floyd, frame skip 2, scale 1, diff off.
+        let mut user0 = GifOptimizeOptions::default_for_fps(15);
+        user0.colors = 30;
+        user0.dither = GifDither::Floyd;
+        user0.frame_skip = 2;
+        user0.scale = 1;
+        user0.frame_diff = false;
+        user0.lossy = 0;
+        let bytes0 = encode_gif_optimized(&photo, &user0).unwrap();
+        let (_, _, dec0) = decode_gif_all_frames(&bytes0);
+
+        let mut user100 = user0;
+        user100.lossy = 100;
+        let bytes100 = encode_gif_optimized(&photo, &user100).unwrap();
+        let saving_pct = (1.0 - bytes100.len() as f64 / bytes0.len() as f64) * 100.0;
+        assert!(
+            saving_pct >= 20.0,
+            "expected >= 20% saving at lossy=100 on dithered photo, got {saving_pct:.1}% ({} -> {})",
+            bytes0.len(),
+            bytes100.len()
+        );
+
+        let mut user200 = user0;
+        user200.lossy = 200;
+        let bytes200 = encode_gif_optimized(&photo, &user200).unwrap();
+        assert!(bytes200.len() <= bytes100.len());
+        let (_, _, dec200) = decode_gif_all_frames(&bytes200);
+        let (_, max_err_200, hl_err_200) = gray_and_highlight_error(&dec0, &dec200);
+        assert_eq!(hl_err_200, 0);
+        assert!(
+            max_err_200 <= MAX_TONAL_PX_ERR as u8,
+            "max tonal error at lossy=200 ({max_err_200}) exceeded bound {}",
+            MAX_TONAL_PX_ERR as u8
+        );
+    }
+
+    #[test]
+    fn lossy_despeckle_compresses_2_and_4_level_dither_while_sparing_solid_shapes() {
+        let photo = make_noisy_photo_recording(64, 64, 8, 15);
+        let dither4 = pre_dither_recording(&photo, 4);
+        let dither2 = pre_dither_recording(&photo, 2);
+
+        // 4-level dithered source: lossy=100 shrinks and stays within 1 palette step (<= 85).
+        let mut opts4 = GifOptimizeOptions::default_for_fps(15);
+        opts4.colors = 4;
+        opts4.lossy = 0;
+        let b4_0 = encode_gif_optimized(&dither4, &opts4).unwrap();
+        let (_, _, dec4_0) = decode_gif_all_frames(&b4_0);
+        opts4.lossy = 100;
+        let b4_100 = encode_gif_optimized(&dither4, &opts4).unwrap();
+        let (_, _, dec4_100) = decode_gif_all_frames(&b4_100);
+        assert!(
+            b4_100.len() < b4_0.len(),
+            "4-level dither lossy=100 ({}) should shrink below lossy=0 ({})",
+            b4_100.len(),
+            b4_0.len()
+        );
+        let (_, max_e4, hl_e4) = gray_and_highlight_error(&dec4_0, &dec4_100);
+        assert_eq!(hl_e4, 0);
+        assert!(max_e4 <= 85, "4-level despeckle max_err {max_e4} > 85");
+
+        // 2-level dithered source: lossy=200 shrinks via isolated-pixel despeckling.
+        let mut opts2 = GifOptimizeOptions::default_for_fps(15);
+        opts2.colors = 2;
+        opts2.lossy = 0;
+        let b2_0 = encode_gif_optimized(&dither2, &opts2).unwrap();
+        let (_, _, dec2_0) = decode_gif_all_frames(&b2_0);
+        opts2.lossy = 200;
+        let b2_200 = encode_gif_optimized(&dither2, &opts2).unwrap();
+        let (_, _, dec2_200) = decode_gif_all_frames(&b2_200);
+        assert!(
+            b2_200.len() < b2_0.len(),
+            "2-level dither lossy=200 ({}) should shrink below lossy=0 ({})",
+            b2_200.len(),
+            b2_0.len()
+        );
+        let (_, _, hl_e2) = gray_and_highlight_error(&dec2_0, &dec2_200);
+        assert_eq!(hl_e2, 0);
+
+        // Solid 2-level geometric rectangles (no isolated 1px dither speckles): pixels untouched.
+        let mut solid = RecordedGifFrames::new(32, 32, 15).unwrap();
+        for f in 0..4 {
+            let mut rgba = vec![241u8; 32 * 32 * 4];
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+            for y in (6 + f)..(18 + f) {
+                for x in (6 + f)..(18 + f) {
+                    let i = (y * 32 + x) * 4;
+                    rgba[i] = 0;
+                    rgba[i + 1] = 0;
+                    rgba[i + 2] = 0;
+                }
+            }
+            solid.push_frame(rgba).unwrap();
+        }
+        let mut s_opts = GifOptimizeOptions::default_for_fps(15);
+        s_opts.colors = 2;
+        let bs0 = encode_gif_optimized(&solid, &s_opts).unwrap();
+        let (_, _, ds0) = decode_gif_all_frames(&bs0);
+        s_opts.lossy = 200;
+        let bs200 = encode_gif_optimized(&solid, &s_opts).unwrap();
+        let (_, _, ds200) = decode_gif_all_frames(&bs200);
+        let (mean_s, max_s, _) = gray_and_highlight_error(&ds0, &ds200);
+        assert_eq!(
+            max_s, 0,
+            "solid 2-level shapes should not be eroded (mean={mean_s})"
+        );
+    }
+
+    #[test]
+    fn lossy_scale_with_frame_diff_is_monotonic_and_preserves_highlight_blocks() {
+        let rec = make_test_recording(32, 32, 8, 15);
+        let mut base = GifOptimizeOptions::default_for_fps(15);
+        base.colors = 30;
+        base.dither = GifDither::Floyd;
+        base.scale = 2;
+        base.frame_diff = true;
+        base.lossy = 0;
+        let bytes0 = encode_gif_optimized(&rec, &base).unwrap();
+        let mut prev = bytes0.len();
+
+        for lossy in [10u8, 50, 100, 200] {
+            let mut opts = base;
+            opts.lossy = lossy;
+            let bytes = encode_gif_optimized(&rec, &opts).unwrap();
+            assert!(
+                bytes.len() <= prev && bytes.len() <= bytes0.len(),
+                "scale=2 diff=true lossy={lossy}: {} exceeded prev {prev} or lossy=0 {}",
+                bytes.len(),
+                bytes0.len()
+            );
+            let (w, h, decoded) = decode_gif_all_frames(&bytes);
+            assert_eq!((w, h), (64, 64));
+            for (_, rgba) in &decoded {
+                // Highlight at source (6, 6) -> exact 2x2 green block at (12..14, 12..14)
+                for sy in 0..2 {
+                    for sx in 0..2 {
+                        let i = ((12 + sy) * 64 + (12 + sx)) * 4;
+                        assert_eq!(&rgba[i..i + 4], &[0, 255, 0, 255]);
+                    }
+                }
+            }
+            prev = bytes.len();
+        }
+    }
+
+    #[test]
+    fn fit_gif_to_target_size_is_deterministic_and_uses_active_lossy_candidates() {
+        let photo = make_noisy_photo_recording(64, 64, 12, 15);
+        let mut base = GifOptimizeOptions::default_for_fps(15);
+        base.colors = 30;
+        base.dither = GifDither::Floyd;
+        let orig = encode_gif_optimized(&photo, &base).unwrap();
+
+        // Tight target where lossless alone cannot fit so active lossy stages engage.
+        let target = (orig.len() * 30) / 100;
+        let fit1 = fit_gif_to_target_size(&photo, &base, target).unwrap();
+        let fit2 = fit_gif_to_target_size(&photo, &base, target).unwrap();
+        assert_eq!(fit1, fit2, "fit_gif_to_target_size must be deterministic");
+        assert!(
+            fit1.fits,
+            "expected tight target {target} to fit: {}",
+            fit1.summary
+        );
+        assert!(fit1.file_size <= target);
+        assert!(
+            fit1.options.lossy > 0,
+            "expected an active lossy candidate, got {:?}",
+            fit1.options
+        );
+
+        // Verify the chosen lossy setting actually shrinks vs lossy=0 with the same other options.
+        let mut same_lossless = fit1.options;
+        same_lossless.lossy = 0;
+        let without_lossy = encode_gif_optimized(&photo, &same_lossless).unwrap();
+        assert!(
+            fit1.file_size < without_lossy.len(),
+            "chosen lossy candidate ({}) should strictly shrink vs lossy=0 ({})",
+            fit1.file_size,
+            without_lossy.len()
+        );
     }
 }

@@ -158,10 +158,10 @@ export const validate_wgsl_shader: (a: number, b: number, c: number, d: number) 
 export const wgslvalidationerror_column: (a: number) => number;
 export const wgslvalidationerror_line: (a: number) => number;
 export const wgslvalidationerror_message: (a: number, b: number) => void;
-export const __wasm_bindgen_func_elem_4869: (a: number, b: number, c: any, d: any) => void;
-export const __wasm_bindgen_func_elem_4891: (a: number, b: number, c: number, d: any) => void;
-export const __wasm_bindgen_func_elem_3576: (a: number, b: number, c: any) => void;
-export const __wasm_bindgen_func_elem_3576_155: (a: number, b: number, c: any) => void;
+export const __wasm_bindgen_func_elem_4886: (a: number, b: number, c: any, d: any) => void;
+export const __wasm_bindgen_func_elem_4908: (a: number, b: number, c: number, d: any) => void;
+export const __wasm_bindgen_func_elem_3593: (a: number, b: number, c: any) => void;
+export const __wasm_bindgen_func_elem_3593_155: (a: number, b: number, c: any) => void;
 export const __wbindgen_export: (a: number, b: number) => number;
 export const __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_export3: (a: number, b: number, c: number) => void;
