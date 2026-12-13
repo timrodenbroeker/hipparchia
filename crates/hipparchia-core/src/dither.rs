@@ -30,6 +30,86 @@ impl DitherAlgorithm {
     }
 }
 
+/// Per-draw dither tag stored in the renderer's per-pixel tag buffer and
+/// encoded as a single `u8`:
+/// - `0`: untagged (inherit global [`Context::dither`])
+/// - `1`: explicitly off (keep full 128 gray levels)
+/// - `0x20..=0x2e`: 4x4 Bayer with `2..=16` gray levels (`low 4 bits = colors - 2`)
+/// - `0x30..=0x3e`: 128x128 BlueNoise with `2..=16` gray levels (`low 4 bits = colors - 2`)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DitherTag {
+    /// Inherit the global [`Context::dither`] setting (if any).
+    #[default]
+    Untagged,
+    /// Explicitly disable dithering for drawn pixels (keep full 128 gray levels).
+    Off,
+    /// Ordered 4x4 Bayer dithering with `2..=16` gray levels.
+    Bayer(u8),
+    /// Ordered 128x128 blue-noise dithering with `2..=16` gray levels.
+    BlueNoise(u8),
+}
+
+impl DitherTag {
+    /// Byte encoding for [`DitherTag::Untagged`].
+    pub const UNTAGGED_BYTE: u8 = 0;
+    /// Byte encoding for [`DitherTag::Off`].
+    pub const OFF_BYTE: u8 = 1;
+    const KIND_BAYER: u8 = 2;
+    const KIND_BLUE_NOISE: u8 = 3;
+
+    /// Encode into the 8-bit tag stored in the GPU and CPU per-pixel tag buffers.
+    pub const fn encode(self) -> u8 {
+        match self {
+            DitherTag::Untagged => Self::UNTAGGED_BYTE,
+            DitherTag::Off => Self::OFF_BYTE,
+            DitherTag::Bayer(colors) => {
+                let c = if colors < 2 {
+                    2
+                } else if colors > 16 {
+                    16
+                } else {
+                    colors
+                };
+                (Self::KIND_BAYER << 4) | (c - 2)
+            }
+            DitherTag::BlueNoise(colors) => {
+                let c = if colors < 2 {
+                    2
+                } else if colors > 16 {
+                    16
+                } else {
+                    colors
+                };
+                (Self::KIND_BLUE_NOISE << 4) | (c - 2)
+            }
+        }
+    }
+
+    /// Decode an 8-bit tag read from the GPU or CPU per-pixel tag buffer.
+    pub const fn decode(byte: u8) -> Self {
+        match byte >> 4 {
+            0 => {
+                if byte == Self::OFF_BYTE {
+                    DitherTag::Off
+                } else {
+                    DitherTag::Untagged
+                }
+            }
+            Self::KIND_BAYER => {
+                let low = byte & 0x0f;
+                let colors = if low > 14 { 16 } else { low + 2 };
+                DitherTag::Bayer(colors)
+            }
+            Self::KIND_BLUE_NOISE => {
+                let low = byte & 0x0f;
+                let colors = if low > 14 { 16 } else { low + 2 };
+                DitherTag::BlueNoise(colors)
+            }
+            _ => DitherTag::Untagged,
+        }
+    }
+}
+
 impl Context {
     /// Enable dithering: quantize every frame to `colors` gray levels (clamped
     /// to 2..=16) using `algorithm`. Call once in `setup`; affects both the
@@ -44,6 +124,46 @@ impl Context {
     /// `DitherAlgorithm::Floyd`.
     pub fn dither_offset(&mut self, x: i32, y: i32) {
         self.dither_offset = (x, y);
+    }
+
+    /// Set the per-draw ordered dither (`Bayer` or `BlueNoise`) and gray level
+    /// count (`2..=16`, clamped) for shapes and draws emitted after this call.
+    ///
+    /// Persists across frames and is unaffected by [`Context::push`] /
+    /// [`Context::pop`], mirroring [`Context::fill`] and [`Context::highlight`].
+    /// `DitherAlgorithm::Floyd` is global-only: passing `Floyd` logs a one-time
+    /// diagnostic and leaves the current per-draw dither unchanged.
+    pub fn dither_for(&mut self, algorithm: DitherAlgorithm, colors: u8) {
+        let clamped = colors.clamp(2, 16);
+        match algorithm {
+            DitherAlgorithm::Bayer => {
+                self.dither_for = DitherTag::Bayer(clamped);
+            }
+            DitherAlgorithm::BlueNoise => {
+                self.dither_for = DitherTag::BlueNoise(clamped);
+            }
+            DitherAlgorithm::Floyd => {
+                if !self.dither_for_floyd_warned {
+                    self.dither_for_floyd_warned = true;
+                    self.report_diagnostic(
+                        "dither_for: DitherAlgorithm::Floyd is global-only (use dither() instead); ignoring"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Explicitly disable dithering for subsequent draws so their pixels stay
+    /// at full 128 gray levels even when global [`Context::dither`] is active.
+    pub fn no_dither_for(&mut self) {
+        self.dither_for = DitherTag::Off;
+    }
+
+    /// Clear the per-draw dither choice back to untagged so subsequent draws
+    /// inherit the global [`Context::dither`] setting (if any).
+    pub fn dither_for_reset(&mut self) {
+        self.dither_for = DitherTag::Untagged;
     }
 }
 
@@ -69,6 +189,29 @@ pub(crate) fn quantization_palette(colors: u8) -> [u8; 16] {
     let mut palette = [0u8; 16];
     palette[..levels.len()].copy_from_slice(&levels);
     palette
+}
+
+/// Precompute all 15 quantization palettes for `colors in 2..=16` (indexed by
+/// `colors - 2`). Used by both the CPU and GPU per-pixel `dither_for` paths.
+pub(crate) fn quantization_palettes_2_to_16() -> [[u8; 16]; 15] {
+    let mut tables = [[0u8; 16]; 15];
+    for c in 2u8..=16 {
+        tables[(c - 2) as usize] = quantization_palette(c);
+    }
+    tables
+}
+
+/// Pack [`quantization_palettes_2_to_16`] into 15 `vec4<u32>` rows (4 `u8`
+/// entries per `u32`, little-endian) for the GPU ordered dither uniform table.
+pub(crate) fn packed_quantization_palettes_u32() -> [[u32; 4]; 15] {
+    let tables = quantization_palettes_2_to_16();
+    let mut packed = [[0u32; 4]; 15];
+    for (row, pal) in tables.iter().enumerate() {
+        for (dst, chunk) in packed[row].iter_mut().zip(pal.as_chunks::<4>().0) {
+            *dst = u32::from_le_bytes(*chunk);
+        }
+    }
+    packed
 }
 
 /// Precompute `colors` evenly spaced output gray levels in `0..=255`
@@ -233,89 +376,218 @@ pub(crate) fn apply_with_mask_levels(
             }
         }
         DitherAlgorithm::Floyd => {
-            // Error diffusion on a gray copy (neighbors read updated values).
-            // Highlight pixels are skipped and never receive or emit error.
-            let mut gray = vec![0u8; w * h];
-            let mut is_hl = vec![false; w * h];
-            for idx in 0..w * h {
-                gray[idx] = pixels[idx * 4];
-                is_hl[idx] = is_highlighted(idx);
+            apply_floyd_with_blocked(pixels, w, h, colors, &palette, is_highlighted);
+        }
+    }
+}
+
+fn apply_floyd_with_blocked(
+    pixels: &mut [u8],
+    w: usize,
+    h: usize,
+    colors: u8,
+    palette: &[u8],
+    is_blocked: impl Fn(usize) -> bool,
+) {
+    let n = (colors - 1) as i32;
+    // Error diffusion on a gray copy (neighbors read updated values).
+    // Blocked pixels (highlights or tagged dither_for regions) are skipped and
+    // never receive or emit error.
+    let mut gray = vec![0u8; w * h];
+    let mut blocked = vec![false; w * h];
+    for idx in 0..w * h {
+        gray[idx] = pixels[idx * 4];
+        blocked[idx] = is_blocked(idx);
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if blocked[i] {
+                continue;
             }
-            for y in 0..h {
-                for x in 0..w {
-                    let i = y * w + x;
-                    if is_hl[i] {
-                        continue;
-                    }
-                    let old = gray[i] as i32;
-                    let k = ((old * n + 127) / 255).clamp(0, n) as usize;
-                    let new = palette[k] as i32;
-                    let err = old - new;
-                    gray[i] = new as u8;
+            let old = gray[i] as i32;
+            let k = ((old * n + 127) / 255).clamp(0, n) as usize;
+            let new = palette[k] as i32;
+            let err = old - new;
+            gray[i] = new as u8;
 
-                    // Floyd-Steinberg weights: right 7/16, left-down 3/16,
-                    // down 5/16, right-down 1/16.
-                    let right_in = x + 1 < w;
-                    let bl_in = y + 1 < h && x > 0;
-                    let down_in = y + 1 < h;
-                    let br_in = y + 1 < h && x + 1 < w;
+            // Floyd-Steinberg weights: right 7/16, left-down 3/16,
+            // down 5/16, right-down 1/16.
+            let right_in = x + 1 < w;
+            let bl_in = y + 1 < h && x > 0;
+            let down_in = y + 1 < h;
+            let br_in = y + 1 < h && x + 1 < w;
 
-                    let right_g = right_in && !is_hl[i + 1];
-                    let bl_g = bl_in && !is_hl[i + w - 1];
-                    let down_g = down_in && !is_hl[i + w];
-                    let br_g = br_in && !is_hl[i + w + 1];
+            let right_g = right_in && !blocked[i + 1];
+            let bl_g = bl_in && !blocked[i + w - 1];
+            let down_g = down_in && !blocked[i + w];
+            let br_g = br_in && !blocked[i + w + 1];
 
-                    let in_bounds_w = if right_in { 7 } else { 0 }
-                        + if bl_in { 3 } else { 0 }
-                        + if down_in { 5 } else { 0 }
-                        + if br_in { 1 } else { 0 };
-                    let gray_w = if right_g { 7 } else { 0 }
-                        + if bl_g { 3 } else { 0 }
-                        + if down_g { 5 } else { 0 }
-                        + if br_g { 1 } else { 0 };
+            let in_bounds_w = if right_in { 7 } else { 0 }
+                + if bl_in { 3 } else { 0 }
+                + if down_in { 5 } else { 0 }
+                + if br_in { 1 } else { 0 };
+            let gray_w = if right_g { 7 } else { 0 }
+                + if bl_g { 3 } else { 0 }
+                + if down_g { 5 } else { 0 }
+                + if br_g { 1 } else { 0 };
 
-                    if gray_w == 0 {
-                        continue;
-                    }
+            if gray_w == 0 {
+                continue;
+            }
 
-                    // When no in-bounds neighbor is highlight (or redistribution is
-                    // disabled), use standard denominator 16 (identical to classic
-                    // Floyd-Steinberg). Otherwise renormalize the blocked highlight
-                    // neighbor weight(s) across the remaining in-bounds gray neighbors.
-                    let (num_scale, den) =
-                        if !FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR || gray_w == in_bounds_w {
-                            (1, 16)
-                        } else {
-                            (in_bounds_w, 16 * gray_w)
-                        };
+            // When no in-bounds neighbor is blocked (or redistribution is
+            // disabled), use standard denominator 16 (identical to classic
+            // Floyd-Steinberg). Otherwise renormalize the blocked neighbor
+            // weight(s) across the remaining in-bounds unblocked gray neighbors.
+            let (num_scale, den) = if !FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR || gray_w == in_bounds_w {
+                (1, 16)
+            } else {
+                (in_bounds_w, 16 * gray_w)
+            };
 
-                    let diffuse = |val: u8, weight: i32| -> u8 {
-                        let g = val as i32;
-                        let total = (g * den + err * weight * num_scale).clamp(0, 255 * den);
-                        (total / den) as u8
+            let diffuse = |val: u8, weight: i32| -> u8 {
+                let g = val as i32;
+                let total = (g * den + err * weight * num_scale).clamp(0, 255 * den);
+                (total / den) as u8
+            };
+
+            if right_g {
+                gray[i + 1] = diffuse(gray[i + 1], 7);
+            }
+            if bl_g {
+                gray[i + w - 1] = diffuse(gray[i + w - 1], 3);
+            }
+            if down_g {
+                gray[i + w] = diffuse(gray[i + w], 5);
+            }
+            if br_g {
+                gray[i + w + 1] = diffuse(gray[i + w + 1], 1);
+            }
+        }
+    }
+    for idx in 0..w * h {
+        if !blocked[idx] {
+            pixels[idx * 4] = gray[idx];
+            pixels[idx * 4 + 1] = gray[idx];
+            pixels[idx * 4 + 2] = gray[idx];
+        }
+    }
+}
+
+/// Apply global and/or per-pixel (`dither_for`) dithering in place to an RGBA
+/// frame. Matches the GPU dither pass in [`crate::renderer`] byte for byte.
+///
+/// - Pixels marked in `highlight_mask` (`>= 128`) are left untouched when
+///   [`PRESERVE_HIGHLIGHTS_IN_DITHER`] is enabled.
+/// - Tagged pixels (`dither_tags[idx] != 0`) apply their own ordered algorithm
+///   (`Bayer` or `BlueNoise`) and gray count (`2..=16`), or remain at full 128
+///   grays when tagged [`DitherTag::Off`].
+/// - Untagged pixels (`dither_tags[idx] == 0`) use `global` (if `Some`).
+/// - When `global` is `Floyd` and tagged regions are present, Floyd-Steinberg
+///   treats tagged pixels like the highlight mask (no error crosses into or out
+///   of them), and tagged ordered regions are dithered by their own choice.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_with_mask_tags_offset(
+    pixels: &mut [u8],
+    highlight_mask: Option<&[u8]>,
+    dither_tags: Option<&[u8]>,
+    width: u32,
+    height: u32,
+    global: Option<(DitherAlgorithm, u8)>,
+    offset: (i32, i32),
+) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let has_tags = dither_tags.is_some_and(|t| t.iter().any(|&b| b != DitherTag::UNTAGGED_BYTE));
+    if !has_tags {
+        if let Some((algo, colors)) = global {
+            apply_with_mask_offset(pixels, highlight_mask, width, height, algo, colors, offset);
+        }
+        return;
+    }
+
+    let is_highlighted = |idx: usize| -> bool {
+        PRESERVE_HIGHLIGHTS_IN_DITHER
+            && highlight_mask
+                .and_then(|m| m.get(idx))
+                .is_some_and(|&v| v >= 128)
+    };
+    let tag_byte = |idx: usize| -> u8 {
+        dither_tags
+            .and_then(|t| t.get(idx))
+            .copied()
+            .unwrap_or(DitherTag::UNTAGGED_BYTE)
+    };
+
+    // Pass 1 (if global is Floyd): diffuse error only across untagged non-highlight pixels.
+    let global_ordered = match global {
+        Some((DitherAlgorithm::Floyd, colors)) => {
+            let clamped = colors.clamp(2, 16);
+            let palette = quantization_palette(clamped);
+            apply_floyd_with_blocked(pixels, w, h, clamped, &palette, |idx| {
+                is_highlighted(idx) || tag_byte(idx) != DitherTag::UNTAGGED_BYTE
+            });
+            None
+        }
+        Some((DitherAlgorithm::Bayer, colors)) => Some(DitherTag::Bayer(colors.clamp(2, 16))),
+        Some((DitherAlgorithm::BlueNoise, colors)) => {
+            Some(DitherTag::BlueNoise(colors.clamp(2, 16)))
+        }
+        None => None,
+    };
+
+    // Pass 2 (or sole pass when global is not Floyd): per-pixel ordered dithering.
+    let palettes = quantization_palettes_2_to_16();
+    let ox = offset.0 as u32;
+    let oy = offset.1 as u32;
+    for y in 0..h {
+        let by = ((y as u32).wrapping_sub(oy) as usize) & 3;
+        let bny = ((y as u32).wrapping_sub(oy) as usize) & BLUE_NOISE_MASK;
+        let bn_row = bny * BLUE_NOISE_SIZE;
+        for x in 0..w {
+            let idx = y * w + x;
+            if is_highlighted(idx) {
+                continue;
+            }
+            let effective = match DitherTag::decode(tag_byte(idx)) {
+                DitherTag::Untagged => match global_ordered {
+                    Some(t) => t,
+                    None => continue,
+                },
+                DitherTag::Off => continue,
+                other => other,
+            };
+            let i = idx * 4;
+            let px = pixels[i] as i32;
+            let q = match effective {
+                DitherTag::Bayer(colors) => {
+                    let n = (colors - 1) as i32;
+                    let bx = ((x as u32).wrapping_sub(ox) as usize) & 3;
+                    let b = BAYER4[by][bx];
+                    let num = 32 * px * n + 255 * (2 * b - 15) + 4080;
+                    let k = if num <= 0 {
+                        0
+                    } else {
+                        (num / 8160).min(n) as usize
                     };
-
-                    if right_g {
-                        gray[i + 1] = diffuse(gray[i + 1], 7);
-                    }
-                    if bl_g {
-                        gray[i + w - 1] = diffuse(gray[i + w - 1], 3);
-                    }
-                    if down_g {
-                        gray[i + w] = diffuse(gray[i + w], 5);
-                    }
-                    if br_g {
-                        gray[i + w + 1] = diffuse(gray[i + w + 1], 1);
-                    }
+                    palettes[(colors - 2) as usize][k]
                 }
-            }
-            for idx in 0..w * h {
-                if !is_hl[idx] {
-                    pixels[idx * 4] = gray[idx];
-                    pixels[idx * 4 + 1] = gray[idx];
-                    pixels[idx * 4 + 2] = gray[idx];
+                DitherTag::BlueNoise(colors) => {
+                    let n = (colors - 1) as i32;
+                    let bnx = ((x as u32).wrapping_sub(ox) as usize) & BLUE_NOISE_MASK;
+                    let b = BLUE_NOISE_128[bn_row + bnx] as i32;
+                    let num = 512 * px * n + 255 * (2 * b + 1);
+                    let k = (num / 130_560).min(n) as usize;
+                    palettes[(colors - 2) as usize][k]
                 }
-            }
+                DitherTag::Untagged | DitherTag::Off => continue,
+            };
+            pixels[i] = q;
+            pixels[i + 1] = q;
+            pixels[i + 2] = q;
         }
     }
 }
@@ -1337,6 +1609,542 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    #[test]
+    fn dither_tag_round_trips_and_clamps_colors() {
+        assert_eq!(DitherTag::Untagged.encode(), 0);
+        assert_eq!(DitherTag::decode(0), DitherTag::Untagged);
+        assert_eq!(DitherTag::Off.encode(), 1);
+        assert_eq!(DitherTag::decode(1), DitherTag::Off);
+
+        for c in 2u8..=16 {
+            let b = DitherTag::Bayer(c);
+            assert_eq!(DitherTag::decode(b.encode()), b);
+            let bn = DitherTag::BlueNoise(c);
+            assert_eq!(DitherTag::decode(bn.encode()), bn);
+            assert_ne!(b.encode(), bn.encode());
+            assert_ne!(b.encode(), 0);
+            assert_ne!(b.encode(), 1);
+        }
+        assert_eq!(
+            DitherTag::decode(DitherTag::Bayer(0).encode()),
+            DitherTag::Bayer(2)
+        );
+        assert_eq!(
+            DitherTag::decode(DitherTag::BlueNoise(99).encode()),
+            DitherTag::BlueNoise(16)
+        );
+    }
+
+    #[test]
+    fn dither_for_rejects_floyd_once_clamps_colors_and_mirrors_fill_scoping() {
+        let mut h = Context::new(32, 32);
+        h.enable_log_capture();
+        assert_eq!(h.dither_for_config(), DitherTag::Untagged);
+
+        // Valid ordered calls clamp colors to 2..=16.
+        h.dither_for(DitherAlgorithm::Bayer, 1);
+        assert_eq!(h.dither_for_config(), DitherTag::Bayer(2));
+        h.dither_for(DitherAlgorithm::BlueNoise, 200);
+        assert_eq!(h.dither_for_config(), DitherTag::BlueNoise(16));
+
+        // Floyd is rejected without panicking, logs once, and keeps previous state.
+        h.dither_for(DitherAlgorithm::Floyd, 4);
+        h.dither_for(DitherAlgorithm::Floyd, 8);
+        assert_eq!(h.dither_for_config(), DitherTag::BlueNoise(16));
+        let logs = h.take_logs();
+        assert_eq!(
+            logs.len(),
+            1,
+            "expected exactly one Floyd warning: {logs:?}"
+        );
+        assert!(
+            logs[0].contains("Floyd") && logs[0].contains("global-only"),
+            "unexpected diagnostic: {}",
+            logs[0]
+        );
+
+        // Unaffected by push/pop (mirrors fill/highlight/stroke).
+        h.push();
+        h.dither_for(DitherAlgorithm::Bayer, 5);
+        h.pop();
+        assert_eq!(h.dither_for_config(), DitherTag::Bayer(5));
+
+        // Persists across frames (mirrors fill/highlight/stroke).
+        h.rect(0.0, 0.0, 4.0, 4.0);
+        let f1 = h.take_frame_commands();
+        assert!(f1.has_dither_tags);
+        assert_eq!(h.dither_for_config(), DitherTag::Bayer(5));
+        h.rect(0.0, 0.0, 4.0, 4.0);
+        let f2 = h.take_frame_commands();
+        assert!(f2.has_dither_tags);
+
+        // no_dither_for() sets explicit Off; dither_for_reset() returns to Untagged.
+        h.no_dither_for();
+        assert_eq!(h.dither_for_config(), DitherTag::Off);
+        h.dither_for_reset();
+        assert_eq!(h.dither_for_config(), DitherTag::Untagged);
+        h.rect(0.0, 0.0, 4.0, 4.0);
+        let f3 = h.take_frame_commands();
+        assert!(!f3.has_dither_tags);
+    }
+
+    #[test]
+    fn untagged_pixels_are_byte_identical_to_existing_global_dither() {
+        let (w, h) = (48u32, 32u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        let mut mask = vec![0u8; (w * h) as usize];
+        let empty_tags = vec![DitherTag::UNTAGGED_BYTE; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let idx = y * w as usize + x;
+                let i = idx * 4;
+                if (16..24).contains(&x) && (8..16).contains(&y) {
+                    base[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+                    mask[idx] = 255;
+                } else {
+                    let g = ((x * 5 + y * 7) & 255) as u8;
+                    base[i..i + 4].copy_from_slice(&[g, g, g, 255]);
+                }
+            }
+        }
+
+        for algo in [
+            DitherAlgorithm::Floyd,
+            DitherAlgorithm::Bayer,
+            DitherAlgorithm::BlueNoise,
+        ] {
+            for colors in [2u8, 3, 4, 7, 15, 16] {
+                for offset in [(0, 0), (5, -9)] {
+                    let mut legacy = base.clone();
+                    let mut tagged = base.clone();
+                    apply_with_mask_offset(&mut legacy, Some(&mask), w, h, algo, colors, offset);
+                    apply_with_mask_tags_offset(
+                        &mut tagged,
+                        Some(&mask),
+                        Some(&empty_tags),
+                        w,
+                        h,
+                        Some((algo, colors)),
+                        offset,
+                    );
+                    assert_eq!(
+                        tagged, legacy,
+                        "untagged pixels diverged for {algo:?} colors={colors} offset={offset:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordered_regions_have_no_seam_independent_color_counts_and_off_keeps_full_grays() {
+        let (w, h) = (64usize, 32usize);
+        let mut src = vec![0u8; w * h * 4];
+        let mut tags = vec![DitherTag::UNTAGGED_BYTE; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let g = ((x * 3 + y * 5) % 240 + 8) as u8;
+                src[idx * 4..idx * 4 + 4].copy_from_slice(&[g, g, g, 255]);
+                tags[idx] = match x {
+                    0..16 => DitherTag::Bayer(2).encode(),
+                    16..32 => DitherTag::BlueNoise(5).encode(),
+                    32..48 => DitherTag::Off.encode(),
+                    _ => DitherTag::Untagged.encode(),
+                };
+            }
+        }
+
+        let offset = (7, -3);
+        let mut mixed = src.clone();
+        apply_with_mask_tags_offset(
+            &mut mixed,
+            None,
+            Some(&tags),
+            w as u32,
+            h as u32,
+            Some((DitherAlgorithm::Bayer, 4)),
+            offset,
+        );
+
+        let mut ref_bayer2 = src.clone();
+        apply_with_offset(
+            &mut ref_bayer2,
+            w as u32,
+            h as u32,
+            DitherAlgorithm::Bayer,
+            2,
+            offset,
+        );
+        let mut ref_bn5 = src.clone();
+        apply_with_offset(
+            &mut ref_bn5,
+            w as u32,
+            h as u32,
+            DitherAlgorithm::BlueNoise,
+            5,
+            offset,
+        );
+        let mut ref_global = src.clone();
+        apply_with_offset(
+            &mut ref_global,
+            w as u32,
+            h as u32,
+            DitherAlgorithm::Bayer,
+            4,
+            offset,
+        );
+
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let expected = match x {
+                    0..16 => &ref_bayer2[i..i + 4],
+                    16..32 => &ref_bn5[i..i + 4],
+                    32..48 => &src[i..i + 4], // Off keeps untouched full 128 grays
+                    _ => &ref_global[i..i + 4], // Untagged inherits global Bayer(4)
+                };
+                assert_eq!(
+                    &mixed[i..i + 4],
+                    expected,
+                    "seam/mismatch at ({x},{y}) in mixed ordered + off + untagged frame"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn global_floyd_blocks_error_at_tagged_regions_and_dithers_ordered_regions() {
+        // 3x2 grid mirroring floyd_redistributes_error_at_highlight_border_and_never_bleeds_from_highlight,
+        // replacing the highlight cell at (1,0) with a tagged BlueNoise(2) cell (gray 100) and an Off cell.
+        let (w, h) = (3u32, 2u32);
+        let base = vec![
+            80, 80, 80, 255, 100, 100, 100, 255, 0, 0, 0, 255, 80, 80, 80, 255, 0, 0, 0, 255, 0, 0,
+            0, 255,
+        ];
+        // Tag (1,0) as Off first: Floyd must redistribute (0,0)'s error into (0,1) -> 255,
+        // never leak into (1,0) (stays 100), and never bleed out of (1,0) into (2,0) (stays 0).
+        let mut off_px = base.clone();
+        let off_tags = vec![0, DitherTag::Off.encode(), 0, 0, 0, 0];
+        apply_with_mask_tags_offset(
+            &mut off_px,
+            None,
+            Some(&off_tags),
+            w,
+            h,
+            Some((DitherAlgorithm::Floyd, 2)),
+            (0, 0),
+        );
+        assert_eq!(&off_px[0..4], &[0, 0, 0, 255]);
+        assert_eq!(
+            &off_px[4..8],
+            &[100, 100, 100, 255],
+            "Off pixel keeps full gray"
+        );
+        assert_eq!(
+            &off_px[8..12],
+            &[0, 0, 0, 255],
+            "no error leaked out of tagged cell"
+        );
+        assert_eq!(
+            &off_px[12..16],
+            &[255, 255, 255, 255],
+            "Floyd error redistributed around tagged cell like highlight mask"
+        );
+
+        // Now tag (1,0) as Bayer(2): untagged Floyd pixels must be byte-identical to the Off case,
+        // and (1,0) must equal standalone Bayer(2) applied to original gray 100 at (1,0).
+        let mut bayer_px = base.clone();
+        let bayer_tags = vec![0, DitherTag::Bayer(2).encode(), 0, 0, 0, 0];
+        apply_with_mask_tags_offset(
+            &mut bayer_px,
+            None,
+            Some(&bayer_tags),
+            w,
+            h,
+            Some((DitherAlgorithm::Floyd, 2)),
+            (0, 0),
+        );
+        let mut ref_bayer = base;
+        apply(&mut ref_bayer, w, h, DitherAlgorithm::Bayer, 2);
+        assert_eq!(&bayer_px[0..4], &off_px[0..4]);
+        assert_eq!(&bayer_px[4..8], &ref_bayer[4..8]);
+        assert_eq!(&bayer_px[8..12], &off_px[8..12]);
+        assert_eq!(&bayer_px[12..16], &off_px[12..16]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_and_cpu_dither_for_match_byte_for_byte_and_keep_static_blue_noise_still() {
+        use crate::color::HighlightColor;
+        use crate::renderer::{
+            render_frame_to_rgba, render_frame_to_rgba_cpu, with_test_device, Renderer,
+        };
+        use crate::shader::{PixelShader, RenderShader};
+
+        with_test_device(|device, queue| {
+            let mut renderer = Renderer::new(device, wgpu::TextureFormat::Rgba8Unorm);
+
+            // 1. Mixed Bayer(2), BlueNoise(4), Off, Untagged + highlight + stroke + image
+            // tested under global None, Bayer(3), BlueNoise(5), Floyd(3) and nonzero offset.
+            let mut png_bytes = Vec::new();
+            {
+                let mut img = ::image::RgbaImage::new(8, 8);
+                for (x, y, p) in img.enumerate_pixels_mut() {
+                    let alpha = if x < 4 { 0 } else { 255 };
+                    let v = (40 + (x + y) * 14) as u8;
+                    *p = ::image::Rgba([v, v, v, alpha]);
+                }
+                let mut cursor = std::io::Cursor::new(&mut png_bytes);
+                img.write_to(&mut cursor, ::image::ImageFormat::Png)
+                    .unwrap();
+            }
+
+            let globals: &[Option<(DitherAlgorithm, u8)>] = &[
+                None,
+                Some((DitherAlgorithm::Bayer, 3)),
+                Some((DitherAlgorithm::BlueNoise, 5)),
+                Some((DitherAlgorithm::Floyd, 3)),
+            ];
+            for &global in globals {
+                for &offset in &[(0, 0), (9, -5)] {
+                    let mut h = Context::new(64, 64);
+                    h.set_gpu(device.clone(), queue.clone());
+                    h.register_image_bytes("mem/half.png", &png_bytes).unwrap();
+                    if let Some((algo, colors)) = global {
+                        h.dither(algo, colors);
+                    }
+                    h.dither_offset(offset.0, offset.1);
+                    h.background(50); // untagged background
+                    h.no_stroke();
+
+                    // Left strip (x 0..20): Bayer(2) vertical gradient
+                    h.dither_for(DitherAlgorithm::Bayer, 2);
+                    for y in 0..64 {
+                        h.fill((y * 2).min(127) as u8);
+                        h.rect(0.0, y as f32, 20.0, 1.0);
+                    }
+                    // Middle strip (x 20..40): BlueNoise(4) vertical gradient
+                    h.dither_for(DitherAlgorithm::BlueNoise, 4);
+                    for y in 0..64 {
+                        h.fill((y * 2).min(127) as u8);
+                        h.rect(20.0, y as f32, 20.0, 1.0);
+                    }
+                    // Right-top (x 40..64, y 0..32): Off (full 128 grays)
+                    h.no_dither_for();
+                    for y in 0..32 {
+                        h.fill((y * 4).min(127) as u8);
+                        h.rect(40.0, y as f32, 24.0, 1.0);
+                    }
+                    // Right-bottom (x 40..64, y 32..64): reset to Untagged (uses global)
+                    h.dither_for_reset();
+                    for y in 32..64 {
+                        h.fill(((y - 32) * 4).min(127) as u8);
+                        h.rect(40.0, y as f32, 24.0, 1.0);
+                    }
+                    // Highlight rect drawn while BlueNoise(2) is active -> spot color untouched!
+                    h.dither_for(DitherAlgorithm::BlueNoise, 2);
+                    h.highlight(HighlightColor::Magenta);
+                    h.stroke(70);
+                    h.stroke_weight(2.0);
+                    h.rect(8.0, 8.0, 16.0, 16.0);
+                    // Half-transparent image drawn with Bayer(3) over the BlueNoise strip:
+                    // transparent left keeps BlueNoise(4), opaque right gets Bayer(3)!
+                    h.dither_for(DitherAlgorithm::Bayer, 3);
+                    h.image_size("mem/half.png", 22.0, 40.0, 16.0, 16.0);
+
+                    let frame = h.take_frame_commands();
+                    let gpu = render_frame_to_rgba(
+                        device,
+                        queue,
+                        &mut renderer,
+                        (64, 64),
+                        &frame,
+                        h.images(),
+                        h.buffers(),
+                        h.textures(),
+                    )
+                    .expect("GPU render failed");
+                    let (cpu, _) = render_frame_to_rgba_cpu((64, 64), &frame, h.images());
+                    assert_eq!(
+                        gpu, cpu,
+                        "GPU vs CPU mismatch for global={global:?} offset={offset:?}"
+                    );
+
+                    // Verify highlight interior stays exact Magenta
+                    let hl_idx = (16 * 64 + 16) * 4;
+                    assert_eq!(&gpu[hl_idx..hl_idx + 4], &[255, 0, 255, 255]);
+
+                    // Verify Off region (x=52, y=15 -> fill(60) -> byte 120) keeps full gray
+                    let off_idx = (15 * 64 + 52) * 4;
+                    let expected_60 = ((60.0_f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+                    assert_eq!(
+                        gpu[off_idx], expected_60,
+                        "Off region altered under global={global:?}"
+                    );
+
+                    // Verify Bayer(2) region (x=4, y=32) only outputs 0 or 255
+                    let b2_idx = (32 * 64 + 4) * 4;
+                    assert!(
+                        gpu[b2_idx] == 0 || gpu[b2_idx] == 255,
+                        "Bayer(2) pixel should be binary, got {}",
+                        gpu[b2_idx]
+                    );
+                }
+            }
+
+            // 2. Static BlueNoise region next to a moving Bayer shape stays byte-identical on GPU!
+            let render_moving = |renderer: &mut Renderer, circle_y: f32| -> Vec<u8> {
+                let mut h = Context::new(64, 64);
+                h.set_gpu(device.clone(), queue.clone());
+                h.no_stroke();
+                // Left half: static BlueNoise(3) gradient
+                h.dither_for(DitherAlgorithm::BlueNoise, 3);
+                for y in 0..64 {
+                    h.fill((y * 2).min(127) as u8);
+                    h.rect(0.0, y as f32, 32.0, 1.0);
+                }
+                // Right half: moving Bayer(2) circle over static Bayer(4) background
+                h.dither_for(DitherAlgorithm::Bayer, 4);
+                h.fill(64);
+                h.rect(32.0, 0.0, 32.0, 64.0);
+                h.dither_for(DitherAlgorithm::Bayer, 2);
+                h.fill(90);
+                h.circle(48.0, circle_y, 20.0);
+
+                let frame = h.take_frame_commands();
+                let gpu = render_frame_to_rgba(
+                    device,
+                    queue,
+                    renderer,
+                    (64, 64),
+                    &frame,
+                    h.images(),
+                    h.buffers(),
+                    h.textures(),
+                )
+                .expect("GPU render failed");
+                let (cpu, _) = render_frame_to_rgba_cpu((64, 64), &frame, h.images());
+                assert_eq!(gpu, cpu);
+                gpu
+            };
+            let f_a = render_moving(&mut renderer, 18.0);
+            let f_b = render_moving(&mut renderer, 46.0);
+            // Every pixel in the static BlueNoise left half (x in 0..32) must be byte-identical!
+            for y in 0..64usize {
+                let row_start = y * 64 * 4;
+                let half_end = row_start + 32 * 4;
+                assert_eq!(
+                    &f_a[row_start..half_end],
+                    &f_b[row_start..half_end],
+                    "static BlueNoise left half changed at row {y} when Bayer circle moved"
+                );
+            }
+            assert_ne!(f_a, f_b, "moving Bayer circle should change right half");
+
+            // 3. RenderShader & PixelShader tagging + post-effect tag preservation on GPU.
+            let rs = RenderShader::new(
+                r#"
+struct Varyings { u: f32 }
+fn vertex(i: u32, inst: u32) -> Vertex {
+    var pos = array<vec2f, 6>(
+        vec2f(0.0, 0.0), vec2f(32.0, 0.0), vec2f(32.0, 32.0),
+        vec2f(0.0, 0.0), vec2f(32.0, 32.0), vec2f(0.0, 32.0),
+    );
+    return Vertex(pos[i], Varyings(pos[i].x / 32.0));
+}
+fn fragment(v: Varyings) -> vec4f {
+    // Left half opaque mid-gray, right half transparent (must preserve underlying tag!)
+    if (v.u >= 0.5) {
+        return vec4f(0.5, 0.5, 0.5, 0.0);
+    }
+    return vec4f(0.5, 0.5, 0.5, 1.0);
+}
+"#,
+            );
+            let ps_identity = PixelShader::new(
+                r#"
+fn shade(uv: vec2f, color: vec4f) -> vec4f {
+    return color;
+}
+"#,
+            );
+            let mut h = Context::new(32, 32);
+            h.set_gpu(device.clone(), queue.clone());
+            h.dither(DitherAlgorithm::Bayer, 2); // global Bayer(2)
+            h.no_stroke();
+            // Fill whole canvas with Off (mid-gray 64 -> byte 128)
+            h.no_dither_for();
+            h.fill(64);
+            h.rect(0.0, 0.0, 32.0, 32.0);
+            // Draw RenderShader with Bayer(2): opaque left half (x 0..16) gets Bayer(2),
+            // transparent right half (x 16..32) keeps Off tag (full gray 128)!
+            h.dither_for(DitherAlgorithm::Bayer, 2);
+            h.draw_triangles(&rs, 6);
+            // Reset to untagged and run identity PixelShader post-effect: must preserve tags!
+            h.dither_for_reset();
+            h.draw_shader(&ps_identity);
+
+            let frame = h.take_frame_commands();
+            let gpu = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("GPU shader render failed");
+            let expected_mid = ((64.0_f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+            // Left half (RenderShader opaque, tagged Bayer(2)) must be binary 0 or 255
+            for y in 0..32usize {
+                for x in 0..16usize {
+                    let v = gpu[(y * 32 + x) * 4];
+                    assert!(
+                        v == 0 || v == 255,
+                        "RenderShader Bayer(2) pixel ({x},{y}) should be binary, got {v}"
+                    );
+                }
+                // Right half (RenderShader transparent -> kept Off tag through untagged PixelShader)
+                for x in 16..32usize {
+                    let v = gpu[(y * 32 + x) * 4];
+                    assert_eq!(
+                        v, expected_mid,
+                        "transparent RenderShader + untagged PixelShader altered Off pixel ({x},{y})"
+                    );
+                }
+            }
+
+            // 4. PixelShader with explicit dither_for tags the whole canvas.
+            let mut h2 = Context::new(32, 32);
+            h2.set_gpu(device.clone(), queue.clone());
+            h2.background(64);
+            h2.dither_for(DitherAlgorithm::Bayer, 2);
+            h2.draw_shader(&ps_identity);
+            let frame2 = h2.take_frame_commands();
+            let gpu2 = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame2,
+                h2.images(),
+                h2.buffers(),
+                h2.textures(),
+            )
+            .expect("GPU tagged pixel shader failed");
+            assert!(
+                gpu2.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| px[0] == 0 || px[0] == 255),
+                "tagged PixelShader with Bayer(2) should quantize all canvas pixels to 0/255"
+            );
         });
     }
 }

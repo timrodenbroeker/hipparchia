@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::buffer::HostBuffer;
 use crate::color::HighlightColor;
-use crate::dither::DitherAlgorithm;
+use crate::dither::{DitherAlgorithm, DitherTag};
 use crate::gif::{GifConfig, GifRecording};
 use crate::modes::{EllipseMode, RectMode};
 use crate::renderer::{self, FrameCommands, RenderStep};
@@ -50,6 +50,7 @@ pub(crate) enum PendingRenderStep {
         texture_idx: usize,
         linear: bool,
         repeat: bool,
+        dither_tag: u8,
     },
 }
 
@@ -128,6 +129,14 @@ pub struct Context {
     pub(crate) dither: Option<(DitherAlgorithm, u8)>,
     /// Ordered dither pattern offset in pixels, set by `dither_offset()`.
     pub(crate) dither_offset: (i32, i32),
+    /// Per-draw dither tag applied to subsequent shapes/draws (`dither_for()`,
+    /// `no_dither_for()`, `dither_for_reset()`). Persists across frames and is
+    /// unaffected by `push()`/`pop()`, mirroring `fill()`/`highlight()`.
+    pub(crate) dither_for: DitherTag,
+    /// Whether the "Floyd is global-only" diagnostic was already emitted.
+    pub(crate) dither_for_floyd_warned: bool,
+    /// True if any draw recorded in the current frame carried a non-zero dither tag.
+    pub(crate) frame_has_dither_tags: bool,
     /// Set by the window runner when "s" is pressed: record the next frame
     /// into an active [`crate::gif::GifMode::OnKey`] GIF recording.
     pub(crate) gif_frame_requested: bool,
@@ -218,6 +227,9 @@ impl Context {
             duration: None,
             dither: None,
             dither_offset: (0, 0),
+            dither_for: DitherTag::Untagged,
+            dither_for_floyd_warned: false,
+            frame_has_dither_tags: false,
             gif_frame_requested: false,
             assets_dir: None,
             captured_logs: None,
@@ -281,6 +293,9 @@ impl Context {
             duration: None,
             dither: None,
             dither_offset: (0, 0),
+            dither_for: DitherTag::Untagged,
+            dither_for_floyd_warned: false,
+            frame_has_dither_tags: false,
             gif_frame_requested: false,
             assets_dir: None,
             captured_logs: None,
@@ -427,6 +442,22 @@ impl Context {
         self.dither_offset
     }
 
+    /// Configured per-draw dither tag (set via [`Context::dither_for`],
+    /// [`Context::no_dither_for`], or [`Context::dither_for_reset`]).
+    pub fn dither_for_config(&self) -> DitherTag {
+        self.dither_for
+    }
+
+    /// Return the encoded 8-bit dither tag for a newly emitted draw, marking
+    /// the current frame as having per-pixel tags whenever the tag is non-zero.
+    pub(crate) fn active_dither_tag(&mut self) -> u8 {
+        let byte = self.dither_for.encode();
+        if byte != DitherTag::UNTAGGED_BYTE {
+            self.frame_has_dither_tags = true;
+        }
+        byte
+    }
+
     /// Set the sketch name used for auto-named GIF exports (`<name>-1.gif`, ...).
     pub fn set_sketch_name(&mut self, name: impl Into<String>) {
         self.sketch_name = name.into();
@@ -562,12 +593,14 @@ impl Context {
                     texture_idx,
                     linear,
                     repeat,
+                    dither_tag,
                 } => {
                     steps.push(RenderStep::TextureToCanvas {
                         texture_idx,
                         linear,
                         repeat,
                         highlight_rgba,
+                        dither_tag,
                     });
                 }
             }
@@ -575,11 +608,14 @@ impl Context {
         self.frame_gpu_passes = 0;
         self.frame_vertex_invocations = 0;
         self.frame_compute_invocations = 0;
+        let has_dither_tags = self.frame_has_dither_tags;
+        self.frame_has_dither_tags = false;
         FrameCommands {
             clear,
             steps,
             dither: self.dither,
             dither_offset: self.dither_offset,
+            has_dither_tags,
         }
     }
 
@@ -600,6 +636,7 @@ impl Context {
         self.frame_gpu_passes = 0;
         self.frame_vertex_invocations = 0;
         self.frame_compute_invocations = 0;
+        self.frame_has_dither_tags = false;
         let draws = self.resolve_image_draws();
         (
             clear,

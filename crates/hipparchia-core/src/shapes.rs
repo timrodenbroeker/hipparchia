@@ -25,13 +25,14 @@ impl Context {
         let half = self.stroke_weight / 2.0;
         let (nx, ny) = (-dy / len * half, dx / len * half);
         let c = self.stroke;
+        let tag = self.active_dither_tag();
         let quad = [
-            Vertex::new(ax + nx, ay + ny, c),
-            Vertex::new(bx + nx, by + ny, c),
-            Vertex::new(bx - nx, by - ny, c),
-            Vertex::new(ax + nx, ay + ny, c),
-            Vertex::new(bx - nx, by - ny, c),
-            Vertex::new(ax - nx, ay - ny, c),
+            Vertex::with_dither(ax + nx, ay + ny, c, false, tag),
+            Vertex::with_dither(bx + nx, by + ny, c, false, tag),
+            Vertex::with_dither(bx - nx, by - ny, c, false, tag),
+            Vertex::with_dither(ax + nx, ay + ny, c, false, tag),
+            Vertex::with_dither(bx - nx, by - ny, c, false, tag),
+            Vertex::with_dither(ax - nx, ay - ny, c, false, tag),
         ];
         self.strokes.extend_from_slice(&quad);
     }
@@ -47,17 +48,18 @@ impl Context {
         if self.do_fill {
             let c = self.fill;
             let hl = self.fill_is_highlight;
+            let tag = self.active_dither_tag();
             let (ax, ay) = self.transform_point(x, y);
             let (bx, by) = self.transform_point(x2, y);
             let (cx, cy) = self.transform_point(x2, y2);
             let (dx, dy) = self.transform_point(x, y2);
             let quad = [
-                Vertex::with_highlight(ax, ay, c, hl),
-                Vertex::with_highlight(bx, by, c, hl),
-                Vertex::with_highlight(cx, cy, c, hl),
-                Vertex::with_highlight(ax, ay, c, hl),
-                Vertex::with_highlight(cx, cy, c, hl),
-                Vertex::with_highlight(dx, dy, c, hl),
+                Vertex::with_dither(ax, ay, c, hl, tag),
+                Vertex::with_dither(bx, by, c, hl, tag),
+                Vertex::with_dither(cx, cy, c, hl, tag),
+                Vertex::with_dither(ax, ay, c, hl, tag),
+                Vertex::with_dither(cx, cy, c, hl, tag),
+                Vertex::with_dither(dx, dy, c, hl, tag),
             ];
             self.fills.extend_from_slice(&quad);
         }
@@ -98,15 +100,16 @@ impl Context {
         if self.do_fill {
             let c = self.fill;
             let hl = self.fill_is_highlight;
+            let tag = self.active_dither_tag();
             let (cx, cy) = crate::transform::apply(&m, x, y);
             for i in 0..SEGMENTS {
                 let t1 = (i as f32) / (SEGMENTS as f32) * std::f32::consts::TAU;
                 let t2 = ((i + 1) as f32) / (SEGMENTS as f32) * std::f32::consts::TAU;
                 let (ax, ay) = crate::transform::apply(&m, rim(t1).0, rim(t1).1);
                 let (bx, by) = crate::transform::apply(&m, rim(t2).0, rim(t2).1);
-                self.fills.push(Vertex::with_highlight(cx, cy, c, hl));
-                self.fills.push(Vertex::with_highlight(ax, ay, c, hl));
-                self.fills.push(Vertex::with_highlight(bx, by, c, hl));
+                self.fills.push(Vertex::with_dither(cx, cy, c, hl, tag));
+                self.fills.push(Vertex::with_dither(ax, ay, c, hl, tag));
+                self.fills.push(Vertex::with_dither(bx, by, c, hl, tag));
             }
         }
         if self.do_stroke {

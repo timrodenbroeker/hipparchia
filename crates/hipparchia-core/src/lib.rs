@@ -28,13 +28,13 @@ mod values;
 
 pub use api::{
     background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
-    dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced, draw_points,
-    draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
-    draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
-    highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y,
-    no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif, save_gif_to, scale,
-    scale_uniform, size, square, stroke, stroke_cap, stroke_weight, texture_to_canvas, time,
-    translate, width, with_context, zoom,
+    dispatch_2d, dispatch_3d, dither, dither_for, dither_for_reset, dither_offset, draw_lines,
+    draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
+    draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
+    frame_count, height, highlight, image, image_size, is_recording_gif, line, log, mouse_pressed,
+    mouse_x, mouse_y, no_dither_for, no_fill, no_stroke, pop, progress, push, rect, rect_mode,
+    rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap,
+    stroke_weight, texture_to_canvas, time, translate, width, with_context, zoom,
 };
 pub use buffer::{
     Buffer, BufferElement, BufferElementKind, BufferStageVisibility, HostBuffer,
@@ -42,7 +42,7 @@ pub use buffer::{
 };
 pub use color::{HighlightColor, StrokeCap};
 pub use context::Context;
-pub use dither::DitherAlgorithm;
+pub use dither::{DitherAlgorithm, DitherTag};
 pub use gif::{GifConfig, GifMode, MemoryGifEncoder};
 pub use gif_optimize::{
     default_delay_cs, encode_gif_optimized, fit_gif_to_target_size, scale_delay_for_frame_skip,
@@ -71,13 +71,13 @@ pub use values::{
 pub mod prelude {
     pub use crate::api::{
         background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
-        dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced,
-        draw_points, draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader,
-        draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
-        frame_count, height, highlight, image, image_size, is_recording_gif, line, log,
-        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode,
-        rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap,
-        stroke_weight, texture_to_canvas, time, translate, width, zoom,
+        dispatch_2d, dispatch_3d, dither, dither_for, dither_for_reset, dither_offset, draw_lines,
+        draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
+        draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit,
+        fill, frame_count, height, highlight, image, image_size, is_recording_gif, line, log,
+        mouse_pressed, mouse_x, mouse_y, no_dither_for, no_fill, no_stroke, pop, progress, push,
+        rect, rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke,
+        stroke_cap, stroke_weight, texture_to_canvas, time, translate, width, zoom,
     };
     pub use crate::buffer::{Buffer, BufferElement};
     pub use crate::color::{HighlightColor, StrokeCap};

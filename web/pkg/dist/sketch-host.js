@@ -116,6 +116,9 @@ export function createHipparchiaImports(core, options) {
         // Dither & GIF
         hp_dither: (algorithm, colors) => core.dither_raw(algorithm >>> 0, colors >>> 0),
         hp_dither_offset: (x, y) => core.dither_offset(x | 0, y | 0),
+        hp_dither_for: (algorithm, colors) => core.dither_for_raw(algorithm >>> 0, colors >>> 0),
+        hp_no_dither_for: () => core.no_dither_for(),
+        hp_dither_for_reset: () => core.dither_for_reset(),
         hp_save_gif: (fps, frames, mode) => core.save_gif_raw(fps >>> 0, frames, mode >>> 0),
         hp_save_gif_to: (pathPtr, pathLen, fps, frames, mode) => {
             const path = readGuestString(state, pathPtr, pathLen, MAX_GUEST_PATH_LEN);

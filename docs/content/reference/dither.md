@@ -42,3 +42,8 @@ highlight mask and keep their exact spot color in both the preview and the
 exported GIF. For Floyd-Steinberg, quantization error never crosses into
 highlight pixels; error that would flow into a highlight neighbor is
 redistributed to the remaining gray neighbors.
+
+To mix different ordered dither algorithms or gray counts on specific shapes in
+one sketch (or leave selected shapes at full 128 gray levels), use
+`dither_for(algorithm, colors)`, `no_dither_for()`, and `dither_for_reset()`.
+Untagged pixels continue to follow the global `dither()` setting unchanged.

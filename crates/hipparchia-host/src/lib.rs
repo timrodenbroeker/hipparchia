@@ -856,6 +856,23 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
     )?;
     linker.func_wrap(
         M,
+        "hp_dither_for",
+        |mut c: Caller<'_, HostState>, algorithm: u32, colors: u32| {
+            if let Some(algo) = DitherAlgorithm::from_u32(algorithm) {
+                c.data_mut()
+                    .ctx
+                    .dither_for(algo, colors.min(u8::MAX as u32) as u8);
+            }
+        },
+    )?;
+    linker.func_wrap(M, "hp_no_dither_for", |mut c: Caller<'_, HostState>| {
+        c.data_mut().ctx.no_dither_for();
+    })?;
+    linker.func_wrap(M, "hp_dither_for_reset", |mut c: Caller<'_, HostState>| {
+        c.data_mut().ctx.dither_for_reset();
+    })?;
+    linker.func_wrap(
+        M,
         "hp_save_gif",
         |mut c: Caller<'_, HostState>, fps: u32, frames: u64, mode: u32| {
             let mode = GifMode::from_u32(mode).unwrap_or(GifMode::EveryFrame);

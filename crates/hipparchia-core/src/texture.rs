@@ -618,11 +618,13 @@ impl Context {
             );
             return;
         }
+        let dither_tag = self.active_dither_tag();
         self.flush_geometry_step();
         self.render_steps.push(PendingRenderStep::TextureToCanvas {
             texture_idx: idx,
             linear: texture.linear,
             repeat: texture.repeat,
+            dither_tag,
         });
     }
 
