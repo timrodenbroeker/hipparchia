@@ -69,7 +69,7 @@ export interface SketchRunnerOptions {
   initialMouse?: { readonly x: number; readonly y: number; readonly pressed: boolean };
 }
 
-/** Options for {@link WebSketchRunner.exportGif}. */
+/** Options for {@link WebSketchRunner.exportGif} and {@link WebSketchRunner.recordGifFrames}. */
 export interface GifExportOptions {
   /** Override FPS (defaults to the sketch's `save_gif` fps, or 15). */
   fps?: number;
@@ -77,8 +77,16 @@ export interface GifExportOptions {
   frames?: number;
   /** Optional deterministic 64-bit seed for reproducible exports. */
   randomSeed?: bigint;
-  /** Optional progress callback invoked after each encoded frame. */
-  onProgress?: (encodedFrames: number, totalFrames: number) => void;
+  /** Optional progress callback invoked after each recorded frame. */
+  onProgress?: (recordedFrames: number, totalFrames: number) => void;
+}
+
+/** Raw recorded RGBA8 frames returned by {@link WebSketchRunner.recordGifFrames}. */
+export interface RecordedGifFramesData {
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly frames: Uint8Array[];
 }
 
 interface GuestExports {
@@ -971,10 +979,15 @@ export class WebSketchRunner {
   }
 
   /**
-   * Export an animated GIF89a starting cleanly from frame 1 using a fresh
-   * guest instance (leaving live preview state intact).
+   * Record raw RGBA8 animation frames starting cleanly from frame 1 using a
+   * fresh guest instance (leaving live preview state intact).
+   *
+   * Keeping the recorded raw frames allows re-encoding with different GIF
+   * optimization settings without re-running the sketch.
    */
-  async exportGif(options: GifExportOptions = {}): Promise<Uint8Array> {
+  async recordGifFrames(
+    options: GifExportOptions = {},
+  ): Promise<RecordedGifFramesData> {
     this.ensureAlive();
     const size = max_size();
     const exportCore = await HipparchiaCore.create(
@@ -982,7 +995,6 @@ export class WebSketchRunner {
       size,
       this.preferWebGpu,
     );
-    let recorder: GifRecorder | null = null;
     try {
       for (const img of this.preloadedImages) {
         exportCore.register_image(img.path, img.bytes);
@@ -1025,7 +1037,7 @@ export class WebSketchRunner {
 
       const width = exportCore.width();
       const height = exportCore.height();
-      recorder = new GifRecorder(width, height, fps);
+      const frames: Uint8Array[] = [];
 
       for (let i = 0; i < totalFrames; i++) {
         exportCore.begin_frame();
@@ -1039,17 +1051,37 @@ export class WebSketchRunner {
           );
         }
         const rgba = await exportCore.render_frame();
-        recorder.add_frame(rgba);
+        frames.push(rgba);
         options.onProgress?.(i + 1, totalFrames);
         if (exportCore.should_exit()) {
           break;
         }
       }
 
+      return { width, height, fps, frames };
+    } finally {
+      exportCore.free();
+    }
+  }
+
+  /**
+   * Export an animated GIF89a starting cleanly from frame 1 using a fresh
+   * guest instance (leaving live preview state intact).
+   */
+  async exportGif(options: GifExportOptions = {}): Promise<Uint8Array> {
+    const recorded = await this.recordGifFrames(options);
+    const recorder = new GifRecorder(
+      recorded.width,
+      recorded.height,
+      recorded.fps,
+    );
+    try {
+      for (const rgba of recorded.frames) {
+        recorder.add_frame(rgba);
+      }
       return recorder.finish();
     } finally {
-      recorder?.free();
-      exportCore.free();
+      recorder.free();
     }
   }
 

@@ -266,6 +266,12 @@
           <button id="btn-gif-close" class="tbtn modal-close-btn small" type="button">[ESC: CLOSE]</button>
         </div>
         <div class="modal-body">
+          <nav class="gif-tabs" role="tablist" aria-label="GIF export mode">
+            <button id="btn-gif-tab-preview" class="tbtn gif-tab is-active" type="button" role="tab" aria-selected="true">Preview</button>
+            <button id="btn-gif-tab-optimize" class="tbtn gif-tab" type="button" role="tab" aria-selected="false">Optimize</button>
+            <span id="gif-reencode-status" class="small muted" hidden>[RE-ENCODING...]</span>
+          </nav>
+          <hr class="thin-hrule" />
           <div class="gif-size-row">
             <span class="muted">SIZE:</span>
             <span id="gif-size-label">0.0 KB / 128.0 KB (0%) [OK]</span>
@@ -276,11 +282,87 @@
           <div id="gif-meta-line" class="small muted"></div>
           <div id="gif-filename-line" class="small muted"></div>
           <hr class="thin-hrule" />
-          <div class="gif-preview-stage">
-            <div class="gif-preview-frame">
-              <img id="gif-preview-img" alt="Exported GIF preview" />
+          <section class="gif-main-layout">
+            <div class="gif-preview-stage">
+              <div class="gif-preview-frame">
+                <img id="gif-preview-img" alt="Exported GIF preview" />
+              </div>
             </div>
-          </div>
+            <section id="gif-optimize-panel" class="gif-optimize-panel" aria-label="GIF Optimize controls" hidden>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Speed:</span>
+                <span class="gif-seg-group" role="group" aria-label="Speed multiplier">
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-speed="0.5">0.5x</button>
+                  <button class="tbtn small gif-seg-btn is-active" type="button" data-gif-speed="1">1x</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-speed="1.5">1.5x</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-speed="2">2x</button>
+                </span>
+              </p>
+              <p class="gif-opt-row">
+                <label class="gif-opt-label small muted" for="gif-opt-delay">Delay:</label>
+                <input id="gif-opt-delay" class="gif-opt-range" type="range" min="10" max="1000" step="10" value="70" />
+                <span id="gif-opt-delay-val" class="gif-opt-val small">70 ms</span>
+              </p>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Keep frames:</span>
+                <span class="gif-seg-group" role="group" aria-label="Frame skipping">
+                  <button class="tbtn small gif-seg-btn is-active" type="button" data-gif-skip="1">All</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-skip="2">1/2</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-skip="3">1/3</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-skip="4">1/4</button>
+                </span>
+                <span id="gif-opt-skip-val" class="gif-opt-val small muted"></span>
+              </p>
+              <p class="gif-opt-row">
+                <label class="gif-opt-label small muted" for="gif-opt-colors">Colours:</label>
+                <input id="gif-opt-colors" class="gif-opt-range" type="range" min="2" max="128" step="1" value="128" />
+                <span id="gif-opt-colors-val" class="gif-opt-val small">128 grays</span>
+              </p>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Dither:</span>
+                <span class="gif-seg-group" role="group" aria-label="Dithering algorithm">
+                  <button class="tbtn small gif-seg-btn is-active" type="button" data-gif-dither="0">Off</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-dither="1">Floyd</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-dither="2">Bayer</button>
+                </span>
+              </p>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Scale:</span>
+                <span class="gif-seg-group" role="group" aria-label="Integer scale">
+                  <button class="tbtn small gif-seg-btn is-active" type="button" data-gif-scale="1">1x</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-scale="2">2x</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-scale="3">3x</button>
+                  <button class="tbtn small gif-seg-btn" type="button" data-gif-scale="4">4x</button>
+                </span>
+                <span id="gif-opt-scale-val" class="gif-opt-val small muted"></span>
+              </p>
+              <p class="gif-opt-row">
+                <label class="gif-opt-label small muted" for="gif-opt-lossy">Lossy:</label>
+                <input id="gif-opt-lossy" class="gif-opt-range" type="range" min="0" max="200" step="1" value="0" />
+                <span id="gif-opt-lossy-val" class="gif-opt-val small">off</span>
+              </p>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Frame diff:</span>
+                <button id="btn-gif-opt-diff" class="tbtn small gif-seg-btn" type="button" aria-pressed="false">[OFF]</button>
+              </p>
+              <p class="gif-opt-row">
+                <span class="gif-opt-label small muted">Loop:</span>
+                <span class="gif-seg-group" role="group" aria-label="Loop mode">
+                  <button id="btn-gif-opt-loop-forever" class="tbtn small gif-seg-btn is-active" type="button">Forever</button>
+                  <button id="btn-gif-opt-loop-times" class="tbtn small gif-seg-btn" type="button">N times</button>
+                </span>
+                <input id="gif-opt-loop-n" class="mono-num gif-opt-num" type="number" min="1" max="999" value="1" hidden aria-label="Loop count" />
+              </p>
+              <hr class="thin-hrule" />
+              <p class="gif-opt-row">
+                <label class="gif-opt-label small muted" for="gif-opt-target-kb">Target KB:</label>
+                <input id="gif-opt-target-kb" class="mono-num gif-opt-num" type="number" min="1" step="any" value="128" aria-label="Target size in KB" />
+                <button id="btn-gif-opt-fit" class="tbtn small" type="button">[FIT TO TARGET]</button>
+                <button id="btn-gif-opt-reset" class="tbtn small" type="button" disabled>[RESET]</button>
+              </p>
+              <p id="gif-opt-target-status" class="gif-opt-status small" hidden></p>
+            </section>
+          </section>
           <hr class="thin-hrule" />
           <div class="gif-modal-footer">
             <button id="btn-gif-download" class="tbtn" type="button">[DOWNLOAD .GIF]</button>

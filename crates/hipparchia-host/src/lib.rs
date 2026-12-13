@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hipparchia_core::renderer::{create_device, Offscreen, Renderer};
 use hipparchia_core::{
-    BufferElementKind, Context, DispatchDims, DitherAlgorithm, EllipseMode, GifConfig, GifMode,
-    HighlightColor, MemoryGifEncoder, PrimitiveTopology, RectMode, StrokeCap, UniformValue,
-    MAX_BUFFER_BYTES, MAX_SIZE,
+    encode_gif_optimized, BufferElementKind, Context, DispatchDims, DitherAlgorithm, EllipseMode,
+    GifConfig, GifMode, GifOptimizeOptions, HighlightColor, PrimitiveTopology, RecordedGifFrames,
+    RectMode, StrokeCap, UniformValue, MAX_BUFFER_BYTES, MAX_SIZE,
 };
 use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap};
 
@@ -381,10 +381,17 @@ impl SketchRunner {
         Ok(())
     }
 
-    /// Export an animated GIF in memory starting cleanly from frame 1 using a
+    /// Record raw RGBA8 animation frames starting cleanly from frame 1 using a
     /// fresh instance of the compiled wasm module (leaving live preview state
     /// intact and performing no filesystem writes).
-    pub fn export_gif_bytes(&mut self, fps: u16, frames: u64) -> Result<Vec<u8>, SketchError> {
+    ///
+    /// Keeping the recorded raw frames allows the export preview modal to
+    /// re-encode with different optimization settings without re-running the sketch.
+    pub fn record_gif_frames(
+        &mut self,
+        fps: u16,
+        frames: u64,
+    ) -> Result<RecordedGifFrames, SketchError> {
         if frames == 0 {
             return Err(SketchError::Gif("frames must be at least 1".to_string()));
         }
@@ -410,7 +417,7 @@ impl SketchRunner {
 
         let (cw, ch) = store.data().ctx.canvas();
         let offscreen = Offscreen::new(&self.device, (cw, ch));
-        let mut gif_encoder = MemoryGifEncoder::new(cw, ch, fps).map_err(SketchError::Gif)?;
+        let mut recorded = RecordedGifFrames::new(cw, ch, fps).map_err(SketchError::Gif)?;
 
         for _ in 0..frames {
             {
@@ -445,13 +452,22 @@ impl SketchRunner {
                 .map_readback(&self.device)
                 .map_err(SketchError::Render)?;
 
-            gif_encoder.add_frame(&rgba).map_err(SketchError::Gif)?;
+            recorded.push_frame(rgba).map_err(SketchError::Gif)?;
             if store.data().ctx.should_exit() {
                 break;
             }
         }
 
-        gif_encoder.finish().map_err(SketchError::Gif)
+        Ok(recorded)
+    }
+
+    /// Export an animated GIF in memory starting cleanly from frame 1 using a
+    /// fresh instance of the compiled wasm module (leaving live preview state
+    /// intact and performing no filesystem writes).
+    pub fn export_gif_bytes(&mut self, fps: u16, frames: u64) -> Result<Vec<u8>, SketchError> {
+        let recorded = self.record_gif_frames(fps, frames)?;
+        let defaults = GifOptimizeOptions::default_for_fps(recorded.fps);
+        encode_gif_optimized(&recorded, &defaults).map_err(SketchError::Gif)
     }
 }
 

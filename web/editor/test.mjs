@@ -95,6 +95,18 @@ import {
   WGSL_UNIFORMS,
 } from "./dist/completion_catalogue.js";
 import {
+  computeOutputDimensions,
+  computeOutputFrameCount,
+  defaultGifDelayCs,
+  defaultGifOptimizeOptions,
+  delayCsForSpeed,
+  effectiveSpeedMultiplier,
+  isDefaultGifOptimizeOptions,
+  normalizeGifOptimizeOptions,
+  parseTargetSizeKb,
+  scaleDelayCsForFrameSkip,
+} from "./dist/gif_optimize.js";
+import {
   appendSketchMacro,
   detectMissingSketchMacro,
   hasMissingMainError,
@@ -3995,4 +4007,206 @@ test("web editor [EXPORT GIF] and shortcut open preview dialog without auto-down
     modalMatch[0].includes('id="btn-gif-download"'),
     "index.html must keep #btn-gif-download inside #gif-modal",
   );
+});
+
+test("web GIF optimize helpers normalize options, scale delays, and parse target KB", () => {
+  assert.equal(defaultGifDelayCs(15), 7);
+  assert.equal(defaultGifDelayCs(30), 3);
+  assert.equal(defaultGifDelayCs(60), 2);
+
+  const def = defaultGifOptimizeOptions(15);
+  assert.deepEqual(def, {
+    delayCs: 7,
+    frameSkip: 1,
+    colors: 128,
+    dither: 0,
+    scale: 1,
+    lossy: 0,
+    frameDiff: false,
+    loopCount: 0,
+  });
+  assert.equal(isDefaultGifOptimizeOptions(def, 15), true);
+
+  const clamped = normalizeGifOptimizeOptions({
+    delayCs: 0,
+    frameSkip: 9,
+    colors: 1,
+    dither: 99,
+    scale: 8,
+    lossy: 999,
+    frameDiff: true,
+    loopCount: -3,
+  });
+  assert.deepEqual(clamped, {
+    delayCs: 1,
+    frameSkip: 4,
+    colors: 2,
+    dither: 0,
+    scale: 4,
+    lossy: 200,
+    frameDiff: true,
+    loopCount: 0,
+  });
+
+  assert.equal(scaleDelayCsForFrameSkip(7, 1, 2), 14);
+  assert.equal(scaleDelayCsForFrameSkip(14, 2, 1), 7);
+  assert.ok(Math.abs(effectiveSpeedMultiplier(15, 7, 1) - 1.0) < 0.01);
+  assert.ok(Math.abs(effectiveSpeedMultiplier(15, 14, 2) - 1.0) < 0.01);
+  assert.equal(delayCsForSpeed(15, 2.0, 2), 7);
+
+  assert.equal(parseTargetSizeKb("128"), 128 * 1024);
+  assert.equal(parseTargetSizeKb("64.5"), Math.round(64.5 * 1024));
+  assert.equal(parseTargetSizeKb(""), null);
+  assert.equal(parseTargetSizeKb("0"), null);
+  assert.equal(parseTargetSizeKb("-10"), null);
+
+  assert.deepEqual(computeOutputDimensions(64, 48, 3), { width: 192, height: 144 });
+  assert.equal(computeOutputFrameCount(10, 1), 10);
+  assert.equal(computeOutputFrameCount(10, 2), 5);
+  assert.equal(computeOutputFrameCount(10, 3), 4);
+  assert.equal(computeOutputFrameCount(10, 4), 3);
+});
+
+test("hipparchia-wasm GifOptimizeSession matches GifRecorder on defaults and optimizes all options", async () => {
+  const wasmMod = await import("../pkg/wasm/hipparchia_wasm.js");
+  const wasmBytes = fs.readFileSync(
+    path.join(REPO_ROOT, "web", "pkg", "wasm", "hipparchia_wasm_bg.wasm"),
+  );
+  wasmMod.initSync({ module: wasmBytes });
+
+  const w = 48;
+  const h = 48;
+  const fps = 15;
+  const frameCount = 12;
+  const frames = [];
+  for (let f = 0; f < frameCount; f++) {
+    const rgba = new Uint8Array(w * h * 4);
+    const shift = (f * 3) % w;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (x >= 4 && x < 12 && y >= 4 && y < 12) {
+          // Pure Cyan spot highlight
+          rgba[i] = 0;
+          rgba[i + 1] = 255;
+          rgba[i + 2] = 255;
+          rgba[i + 3] = 255;
+        } else if (x >= w / 2) {
+          const level = (Math.floor(((x + shift) * 127) / w) + Math.floor((y * 127) / h)) % 128;
+          const g = Math.round((level * 255) / 127);
+          rgba[i] = g;
+          rgba[i + 1] = g;
+          rgba[i + 2] = g;
+          rgba[i + 3] = 255;
+        } else {
+          const level = (Math.floor((x * 63) / w) + Math.floor((y * 63) / h)) % 128;
+          const g = Math.round((level * 255) / 127);
+          rgba[i] = g;
+          rgba[i + 1] = g;
+          rgba[i + 2] = g;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    frames.push(rgba);
+  }
+
+  // Legacy GifRecorder output
+  const recorder = new wasmMod.GifRecorder(w, h, fps);
+  for (const f of frames) recorder.add_frame(f);
+  const legacyBytes = recorder.finish();
+  recorder.free();
+
+  // GifOptimizeSession with defaults must match byte-for-byte
+  const session = new wasmMod.GifOptimizeSession(w, h, fps);
+  try {
+    for (const f of frames) session.add_frame(f);
+    assert.equal(session.width(), w);
+    assert.equal(session.height(), h);
+    assert.equal(session.fps(), fps);
+    assert.equal(session.frame_count(), frameCount);
+
+    const delayCs = wasmMod.default_gif_delay_cs(fps);
+    const defaultBytes = session.encode(delayCs, 1, 128, 0, 1, 0, false, 0);
+    assert.deepEqual(
+      Buffer.from(defaultBytes),
+      Buffer.from(legacyBytes),
+      "default GifOptimizeSession output must match GifRecorder byte-for-byte",
+    );
+
+    // Fewer colors + frame diff + lossy shrink size
+    const optDiff = session.encode(delayCs, 1, 16, 1, 1, 0, true, 0);
+    assert.ok(optDiff.byteLength < defaultBytes.byteLength, "diff + 16 colors must shrink size");
+
+    const optLossy = session.encode(delayCs, 1, 16, 0, 1, 80, true, 0);
+    const optNoLossy = session.encode(delayCs, 1, 16, 0, 1, 0, true, 0);
+    assert.ok(optLossy.byteLength <= optNoLossy.byteLength, "lossy must shrink or keep size");
+
+    // Integer scale 3x updates GIF logical screen descriptor header (bytes 6..10 LE u16)
+    const scaled = session.encode(delayCs, 2, 16, 2, 3, 0, true, 2);
+    const view = new DataView(scaled.buffer, scaled.byteOffset, scaled.byteLength);
+    assert.equal(view.getUint16(6, true), w * 3);
+    assert.equal(view.getUint16(8, true), h * 3);
+
+    // Target size solver fits reachable budget and reports unreachable budget cleanly
+    const targetBytes = Math.floor(defaultBytes.byteLength * 0.35);
+    const fitted = session.fit_target_size(targetBytes, delayCs, 1, 128, 0, 1, 0, false, 0);
+    try {
+      assert.equal(fitted.fits, true, `expected target ${targetBytes} to fit: ${fitted.summary}`);
+      assert.ok(fitted.file_size <= targetBytes);
+      assert.equal(fitted.bytes().byteLength, fitted.file_size);
+      assert.ok(fitted.summary.length > 0);
+    } finally {
+      fitted.free();
+    }
+
+    const impossible = session.fit_target_size(64, delayCs, 1, 128, 0, 1, 0, false, 0);
+    try {
+      assert.equal(impossible.fits, false);
+      assert.ok(impossible.file_size < defaultBytes.byteLength);
+      assert.match(impossible.summary, /Could not fit/);
+    } finally {
+      impossible.free();
+    }
+  } finally {
+    session.free();
+  }
+});
+
+test("web editor Optimize tab HTML, worker wiring, and service worker precache stay intact", () => {
+  const editorHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const editorTs = fs.readFileSync(path.join(__dirname, "src", "editor.ts"), "utf8");
+  const editorJs = fs.readFileSync(path.join(__dirname, "dist", "editor.js"), "utf8");
+  const swJs = fs.readFileSync(path.join(__dirname, "sw.js"), "utf8");
+
+  for (const id of [
+    "btn-gif-tab-preview",
+    "btn-gif-tab-optimize",
+    "gif-optimize-panel",
+    "gif-opt-delay",
+    "gif-opt-colors",
+    "gif-opt-lossy",
+    "btn-gif-opt-diff",
+    "btn-gif-opt-loop-forever",
+    "btn-gif-opt-loop-times",
+    "gif-opt-loop-n",
+    "gif-opt-target-kb",
+    "btn-gif-opt-fit",
+    "btn-gif-opt-reset",
+    "gif-opt-target-status",
+  ]) {
+    assert.ok(editorHtml.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  assert.match(editorHtml, />Optimize<\/button>/);
+
+  for (const [label, src] of [
+    ["src/editor.ts", editorTs],
+    ["dist/editor.js", editorJs],
+  ]) {
+    assert.match(src, /recordGifFrames/, `${label}: must keep raw frames via recordGifFrames`);
+    assert.match(src, /GifOptimizeWorkerClient/, `${label}: must re-encode via GifOptimizeWorkerClient`);
+  }
+
+  assert.ok(swJs.includes('"./dist/gif_optimize.js"'), "sw.js must precache gif_optimize.js");
+  assert.ok(swJs.includes('"./dist/gif_worker.js"'), "sw.js must precache gif_worker.js");
 });

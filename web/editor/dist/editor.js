@@ -2,6 +2,7 @@ import { initHipparchia, loadSketch, validate_compute_wgsl_shader_with_bindings,
 import { applyCompletionInsert, buildWgslDiagnostics, extractWgslBlocks, kindBadge, lookupDocAtCursor, mergeDiagnostics, queryCompletions, } from "./autocomplete.js";
 import { assembleCoachPrompt, checkStorageForModel, coachIntroCopy, defaultCoachModel, detectWebGpuSupport, FakeCoachBackend, findCoachModel, resolveInitialCoachModel, formatCoachError, formatCodeDiffSummary, formatCodeRationale, formatExplainResponse, formatHintResponse, formatHistoryUserText, formatSizeMB, formatUserTurnLabel, getAvailableCoachModels, isWebLlmRuntimeLoaded, mdBlockKey, parseAiPolicy, parseCoachMarkdown, parseTrustedRemoteHosts, RemoteCoachBackend, remoteHostNoticeMessage, renderMdBlockToHtml, resolveSelfHostedWebLlmBaseUrl, serializeTrustedRemoteHosts, splitThinkingOutput, verifyCodeFixWith, WebLlmCoachBackend, } from "./coach.js";
 import { appendSketchMacro, detectMissingSketchMacro, hasMissingMainError, lineColToOffset, offsetToLineCol, parseRustcDiagnostics, } from "./diagnostics.js";
+import { computeOutputDimensions, computeOutputFrameCount, defaultGifOptimizeOptions, delayCsForSpeed, effectiveSpeedMultiplier, GifOptimizeWorkerClient, isDefaultGifOptimizeOptions, normalizeGifOptimizeOptions, parseTargetSizeKb, scaleDelayCsForFrameSkip, } from "./gif_optimize.js";
 import { renderHighlightedCodeHtml } from "./syntax.js";
 import { computeClosingCharDedent, computeEnterIndent, } from "./indent.js";
 import { buildExampleUrl, createShareLink, decodeSharedSketchFromHash, parseSketchFragment, resolveInitialDocument, } from "./deeplink.js";
@@ -103,12 +104,33 @@ const helpBackdrop = document.getElementById("help-backdrop");
 const btnHelpClose = document.getElementById("btn-help-close");
 const helpBody = document.getElementById("help-body");
 const gifBackdrop = document.getElementById("gif-backdrop");
+const gifModal = document.getElementById("gif-modal");
 const btnGifClose = document.getElementById("btn-gif-close");
+const btnGifTabPreview = document.getElementById("btn-gif-tab-preview");
+const btnGifTabOptimize = document.getElementById("btn-gif-tab-optimize");
+const gifReencodeStatus = document.getElementById("gif-reencode-status");
 const gifSizeLabel = document.getElementById("gif-size-label");
 const gifBudgetFill = document.getElementById("gif-budget-fill");
 const gifMetaLine = document.getElementById("gif-meta-line");
 const gifFilenameLine = document.getElementById("gif-filename-line");
 const gifPreviewImg = document.getElementById("gif-preview-img");
+const gifOptimizePanel = document.getElementById("gif-optimize-panel");
+const gifOptDelayInput = document.getElementById("gif-opt-delay");
+const gifOptDelayVal = document.getElementById("gif-opt-delay-val");
+const gifOptSkipVal = document.getElementById("gif-opt-skip-val");
+const gifOptColorsInput = document.getElementById("gif-opt-colors");
+const gifOptColorsVal = document.getElementById("gif-opt-colors-val");
+const gifOptScaleVal = document.getElementById("gif-opt-scale-val");
+const gifOptLossyInput = document.getElementById("gif-opt-lossy");
+const gifOptLossyVal = document.getElementById("gif-opt-lossy-val");
+const btnGifOptDiff = document.getElementById("btn-gif-opt-diff");
+const btnGifOptLoopForever = document.getElementById("btn-gif-opt-loop-forever");
+const btnGifOptLoopTimes = document.getElementById("btn-gif-opt-loop-times");
+const gifOptLoopNInput = document.getElementById("gif-opt-loop-n");
+const gifOptTargetKbInput = document.getElementById("gif-opt-target-kb");
+const btnGifOptFit = document.getElementById("btn-gif-opt-fit");
+const btnGifOptReset = document.getElementById("btn-gif-opt-reset");
+const gifOptTargetStatus = document.getElementById("gif-opt-target-status");
 const btnGifDownload = document.getElementById("btn-gif-download");
 const gifFrameSummary = document.getElementById("gif-frame-summary");
 // Autocomplete & doc popups
@@ -298,6 +320,10 @@ let exportFps = DEFAULT_EXPORT_FPS;
 let exportFrames = DEFAULT_EXPORT_FRAMES;
 let gifExporting = false;
 let gifPreview = null;
+const gifOptimizeClient = new GifOptimizeWorkerClient();
+let gifOptimizeGeneration = 0;
+let gifOptimizeInFlight = false;
+let gifOptimizePending = null;
 let compileWaiters = [];
 function fmtBytes(n) {
     if (n >= 1e6)
@@ -3283,27 +3309,190 @@ function openLocalFileDialog() {
     fileOpenInput.value = "";
     fileOpenInput.click();
 }
-// GIF export & 128 KB budget preview (matches crates/hipparchia-editor/src/gif_export.rs)
+// GIF export & 128 KB budget preview + Optimize tab (matches crates/hipparchia-editor/src/gif_export.rs)
 function renderGifPreviewModal() {
     if (!gifPreview)
         return;
-    const under = isWithinGifBudget(gifPreview.fileSize);
-    const ratio = gifPreview.fileSize / GIF_BUDGET_BYTES;
+    const p = gifPreview;
+    const under = isWithinGifBudget(p.fileSize);
+    const ratio = p.fileSize / GIF_BUDGET_BYTES;
     const pct = Math.round(ratio * 100);
     const status = under ? "OK" : "OVER BUDGET";
-    gifSizeLabel.textContent = `${fmtKb(gifPreview.fileSize)} / 128.0 KB (${pct}%) [${status}]`;
+    const delta = p.originalFileSize > 0 && p.fileSize !== p.originalFileSize
+        ? ` (${p.fileSize > p.originalFileSize ? "+" : ""}${Math.round(((p.fileSize - p.originalFileSize) / p.originalFileSize) * 100)}%)`
+        : "";
+    const isOptimize = p.activeTab === "optimize";
+    gifModal.classList.toggle("is-optimize-tab", isOptimize);
+    btnGifTabPreview.classList.toggle("is-active", !isOptimize);
+    btnGifTabPreview.setAttribute("aria-selected", String(!isOptimize));
+    btnGifTabOptimize.classList.toggle("is-active", isOptimize);
+    btnGifTabOptimize.setAttribute("aria-selected", String(isOptimize));
+    gifOptimizePanel.hidden = !isOptimize;
+    gifReencodeStatus.hidden = !p.reencoding;
+    btnGifDownload.disabled = p.reencoding;
+    gifSizeLabel.textContent = `${fmtKb(p.fileSize)} / 128.0 KB (${pct}%) [${status}]${delta}`;
     gifSizeLabel.className = under ? "is-gif-ok" : "is-gif-over";
     gifBudgetFill.style.width = `${Math.min(100, Math.max(0, ratio * 100))}%`;
     gifBudgetFill.className = `gif-budget-fill ${under ? "bg-gif-ok" : "bg-gif-over"}`;
-    gifMetaLine.textContent = `${gifPreview.width}x${gifPreview.height} | ${gifPreview.frames} frames | ${gifPreview.fps} fps | ${gifPreview.fileSize} bytes`;
-    gifFilenameLine.textContent = gifPreview.filename;
-    const scale = gifPreview.width > 0 && gifPreview.height > 0
-        ? Math.max(1, Math.min(4, 256 / Math.max(gifPreview.width, gifPreview.height)))
-        : 2;
-    gifPreviewImg.src = gifPreview.url;
-    gifPreviewImg.style.width = `${Math.round(gifPreview.width * scale)}px`;
-    gifPreviewImg.style.height = `${Math.round(gifPreview.height * scale)}px`;
-    gifFrameSummary.textContent = `${gifPreview.frames} FRAMES @ ${gifPreview.fps} FPS`;
+    const delayMs = p.options.delayCs * 10;
+    const effFps = (1000 / Math.max(10, delayMs)).toFixed(1);
+    gifMetaLine.textContent = `${p.width}x${p.height} | ${p.frames} frames | ${delayMs} ms (${effFps} fps) | ${p.fileSize} bytes`;
+    gifFilenameLine.textContent = p.filename;
+    const maxDim = Math.max(p.width, p.height);
+    const scale = maxDim > 0 ? Math.min(4, 256 / maxDim) : 2;
+    gifPreviewImg.src = p.url;
+    gifPreviewImg.style.width = `${Math.max(1, Math.round(p.width * scale))}px`;
+    gifPreviewImg.style.height = `${Math.max(1, Math.round(p.height * scale))}px`;
+    gifFrameSummary.textContent = `${p.frames} FRAMES @ ${effFps} FPS`;
+    // Sync Optimize tab controls
+    const currentSpeed = effectiveSpeedMultiplier(p.fps, p.options.delayCs, p.options.frameSkip);
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-speed]")
+        .forEach((btn) => {
+        const mult = Number(btn.dataset.gifSpeed);
+        btn.classList.toggle("is-active", Math.abs(currentSpeed - mult) < 0.08);
+    });
+    gifOptDelayInput.value = String(Math.min(1000, Math.max(10, delayMs)));
+    gifOptDelayVal.textContent = `${delayMs} ms`;
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-skip]")
+        .forEach((btn) => {
+        const skip = Number(btn.dataset.gifSkip);
+        btn.classList.toggle("is-active", p.options.frameSkip === skip);
+        btn.disabled = skip > 1 && p.srcFrames <= 1;
+    });
+    gifOptSkipVal.textContent = `(${computeOutputFrameCount(p.srcFrames, p.options.frameSkip)}f)`;
+    gifOptColorsInput.value = String(p.options.colors);
+    gifOptColorsVal.textContent = `${p.options.colors} grays`;
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-dither]")
+        .forEach((btn) => {
+        const d = Number(btn.dataset.gifDither);
+        btn.classList.toggle("is-active", p.options.dither === d);
+    });
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-scale]")
+        .forEach((btn) => {
+        const s = Number(btn.dataset.gifScale);
+        btn.classList.toggle("is-active", p.options.scale === s);
+    });
+    const scaledDims = computeOutputDimensions(p.srcWidth, p.srcHeight, p.options.scale);
+    gifOptScaleVal.textContent = `(${scaledDims.width}x${scaledDims.height})`;
+    gifOptLossyInput.value = String(p.options.lossy);
+    gifOptLossyVal.textContent = p.options.lossy === 0 ? "off" : String(p.options.lossy);
+    btnGifOptDiff.classList.toggle("is-active", p.options.frameDiff);
+    btnGifOptDiff.setAttribute("aria-pressed", String(p.options.frameDiff));
+    btnGifOptDiff.textContent = p.options.frameDiff ? "[ON: transparency diff]" : "[OFF]";
+    const isForever = p.options.loopCount === 0;
+    btnGifOptLoopForever.classList.toggle("is-active", isForever);
+    btnGifOptLoopTimes.classList.toggle("is-active", !isForever);
+    gifOptLoopNInput.hidden = isForever;
+    gifOptLoopNInput.value = String(p.loopTimesValue);
+    const parsedTarget = parseTargetSizeKb(gifOptTargetKbInput.value);
+    btnGifOptFit.disabled = p.reencoding || parsedTarget === null;
+    btnGifOptReset.disabled = isDefaultGifOptimizeOptions(p.options, p.fps);
+    if (p.targetStatus) {
+        gifOptTargetStatus.hidden = false;
+        gifOptTargetStatus.textContent = p.targetStatus.summary;
+        gifOptTargetStatus.className = `gif-opt-status small ${p.targetStatus.fits ? "is-gif-ok" : "is-gif-over"}`;
+    }
+    else if (parsedTarget !== null) {
+        const fitsNow = p.fileSize <= parsedTarget;
+        gifOptTargetStatus.hidden = false;
+        gifOptTargetStatus.textContent = fitsNow
+            ? `Fits target (${fmtKb(p.fileSize)} <= ${fmtKb(parsedTarget)})`
+            : `Over target (${fmtKb(p.fileSize)} > ${fmtKb(parsedTarget)}) — click [FIT TO TARGET]`;
+        gifOptTargetStatus.className = `gif-opt-status small ${fitsNow ? "is-gif-ok" : "is-gif-over"}`;
+    }
+    else {
+        gifOptTargetStatus.hidden = true;
+        gifOptTargetStatus.textContent = "";
+    }
+}
+function applyOptimizedGifOutput(bytes, width, height, frames, options, targetStatus) {
+    if (!gifPreview)
+        return;
+    const blob = new Blob([new Uint8Array(bytes)], { type: "image/gif" });
+    const url = URL.createObjectURL(blob);
+    URL.revokeObjectURL(gifPreview.url);
+    gifPreview.url = url;
+    gifPreview.bytes = bytes;
+    gifPreview.fileSize = bytes.byteLength;
+    gifPreview.width = width;
+    gifPreview.height = height;
+    gifPreview.frames = frames;
+    gifPreview.options = normalizeGifOptimizeOptions(options);
+    if (gifPreview.options.loopCount > 0) {
+        gifPreview.loopTimesValue = gifPreview.options.loopCount;
+    }
+    if (targetStatus !== null) {
+        gifPreview.targetStatus = targetStatus;
+    }
+    renderGifPreviewModal();
+    updatePlaybackHud();
+}
+function scheduleGifOptimizeJob(job) {
+    if (!gifPreview)
+        return;
+    gifOptimizeGeneration += 1;
+    const generation = gifOptimizeGeneration;
+    gifPreview.reencoding = true;
+    if (job.kind === "encode") {
+        gifPreview.targetStatus = null;
+    }
+    renderGifPreviewModal();
+    const queued = job.kind === "encode"
+        ? { kind: "encode", generation, options: normalizeGifOptimizeOptions(job.options) }
+        : {
+            kind: "fit",
+            generation,
+            options: normalizeGifOptimizeOptions(job.options),
+            targetBytes: job.targetBytes,
+        };
+    if (gifOptimizeInFlight) {
+        gifOptimizePending = queued;
+        return;
+    }
+    void runGifOptimizeJob(queued);
+}
+async function runGifOptimizeJob(job) {
+    gifOptimizeInFlight = true;
+    try {
+        if (job.kind === "encode") {
+            const out = await gifOptimizeClient.encode(job.options);
+            if (gifPreview && job.generation === gifOptimizeGeneration) {
+                gifPreview.reencoding = false;
+                applyOptimizedGifOutput(out.bytes, out.width, out.height, out.frames, out.options, null);
+            }
+        }
+        else {
+            const out = await gifOptimizeClient.fitTargetSize(job.options, job.targetBytes);
+            if (gifPreview && job.generation === gifOptimizeGeneration) {
+                gifPreview.reencoding = false;
+                applyOptimizedGifOutput(out.bytes, out.width, out.height, out.frames, out.options, {
+                    fits: out.fits,
+                    summary: out.summary,
+                });
+            }
+        }
+    }
+    catch (err) {
+        if (gifPreview && job.generation === gifOptimizeGeneration) {
+            gifPreview.reencoding = false;
+            gifExportError = String(err);
+            renderGifPreviewModal();
+            setOutputOpen(true);
+            renderOutputPane();
+        }
+    }
+    finally {
+        gifOptimizeInFlight = false;
+        const next = gifOptimizePending;
+        gifOptimizePending = null;
+        if (next) {
+            void runGifOptimizeJob(next);
+        }
+    }
 }
 async function exportCurrentGif(download = false) {
     if (gifExporting || !runner)
@@ -3330,7 +3519,7 @@ async function exportCurrentGif(download = false) {
     updatePlaybackHud();
     let encodedCount = 0;
     try {
-        const bytes = await active.exportGif({
+        const recorded = await active.recordGifFrames({
             fps,
             frames,
             onProgress: (done, total) => {
@@ -3338,6 +3527,12 @@ async function exportCurrentGif(download = false) {
                 gifExportStatus.textContent = `EXPORTING ${done}/${total}...`;
             },
         });
+        const defaults = defaultGifOptimizeOptions(recorded.fps);
+        gifOptimizeGeneration += 1;
+        gifOptimizePending = null;
+        await gifOptimizeClient.loadSession(recorded);
+        const encoded = await gifOptimizeClient.encode(defaults);
+        const bytes = encoded.bytes;
         const filename = `${currentSketchStem()}.gif`;
         const blob = new Blob([new Uint8Array(bytes)], { type: "image/gif" });
         const url = URL.createObjectURL(blob);
@@ -3349,10 +3544,19 @@ async function exportCurrentGif(download = false) {
             bytes,
             filename,
             fileSize: bytes.byteLength,
-            width: active.width,
-            height: active.height,
-            fps,
-            frames: encodedCount || frames,
+            originalFileSize: bytes.byteLength,
+            width: recorded.width,
+            height: recorded.height,
+            srcWidth: recorded.width,
+            srcHeight: recorded.height,
+            fps: recorded.fps,
+            frames: encodedCount || recorded.frames.length,
+            srcFrames: recorded.frames.length,
+            activeTab: "preview",
+            options: defaults,
+            loopTimesValue: 1,
+            targetStatus: null,
+            reencoding: false,
         };
         if (download) {
             triggerBlobDownload(blob, filename);
@@ -3581,7 +3785,7 @@ function renderHelpOverlayContent() {
         ["Alt+4", "[Global] Focus Output pane"],
         ["F8 / Shift+F8", "[Global] Jump to next / previous diagnostic"],
         ["j/k, Enter, Tab", "[Output] Select diagnostic, jump, Problems/Raw"],
-        ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (128 KB preview & download)"],
+        ["Ctrl/Cmd+E / Alt+E", "[Global] Export GIF (128 KB preview, Optimize tab & download)"],
     ];
     if (aiPolicy !== "off") {
         moduleShortcuts.push(["Ctrl/Cmd+K", "[Global] Toggle opt-in AI Coach (WebGPU or remote server)"]);
@@ -3591,7 +3795,7 @@ function renderHelpOverlayContent() {
         ["autocomplete", "Static API + WGSL Autocomplete, Docs & Live WGSL Check"],
         ["explorer", "File Explorer (My Sketches, Templates, Examples)"],
         ["output", "Output & Diagnostics (Problems / Raw + log)"],
-        ["gif-export", "GIF Export & 128 KB Budget Preview"],
+        ["gif-export", "GIF Export, 128 KB Budget Preview & Optimize Tab"],
         ["compiler", "In-Browser rustc.wasm + WebGPU/CPU Runtime"],
     ];
     if (aiPolicy !== "off") {
@@ -4301,10 +4505,154 @@ function bindEvents() {
             setGifPreviewOpen(false);
     });
     btnGifDownload.addEventListener("click", () => {
-        if (!gifPreview)
+        if (!gifPreview || gifPreview.reencoding)
             return;
         const blob = new Blob([new Uint8Array(gifPreview.bytes)], { type: "image/gif" });
         triggerBlobDownload(blob, gifPreview.filename);
+    });
+    btnGifTabPreview.addEventListener("click", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.activeTab = "preview";
+        renderGifPreviewModal();
+    });
+    btnGifTabOptimize.addEventListener("click", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.activeTab = "optimize";
+        renderGifPreviewModal();
+    });
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-speed]")
+        .forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (!gifPreview)
+                return;
+            const mult = Number(btn.dataset.gifSpeed) || 1;
+            gifPreview.options.delayCs = delayCsForSpeed(gifPreview.fps, mult, gifPreview.options.frameSkip);
+            scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+        });
+    });
+    gifOptDelayInput.addEventListener("input", () => {
+        if (!gifPreview)
+            return;
+        const ms = Number.parseInt(gifOptDelayInput.value, 10) || 10;
+        gifPreview.options.delayCs = Math.max(1, Math.min(100, Math.round(ms / 10)));
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-skip]")
+        .forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (!gifPreview)
+                return;
+            const nextSkip = Math.max(1, Math.min(4, Number(btn.dataset.gifSkip) || 1));
+            if (gifPreview.options.frameSkip === nextSkip)
+                return;
+            const oldSkip = gifPreview.options.frameSkip;
+            gifPreview.options.frameSkip = nextSkip;
+            gifPreview.options.delayCs = scaleDelayCsForFrameSkip(gifPreview.options.delayCs, oldSkip, nextSkip);
+            scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+        });
+    });
+    gifOptColorsInput.addEventListener("input", () => {
+        if (!gifPreview)
+            return;
+        const colors = Math.max(2, Math.min(128, Number.parseInt(gifOptColorsInput.value, 10) || 128));
+        gifPreview.options.colors = colors;
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-dither]")
+        .forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (!gifPreview)
+                return;
+            const dither = (Number(btn.dataset.gifDither) || 0);
+            if (gifPreview.options.dither === dither)
+                return;
+            gifPreview.options.dither = dither;
+            scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+        });
+    });
+    gifOptimizePanel
+        .querySelectorAll("[data-gif-scale]")
+        .forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (!gifPreview)
+                return;
+            const scale = Math.max(1, Math.min(4, Number(btn.dataset.gifScale) || 1));
+            if (gifPreview.options.scale === scale)
+                return;
+            gifPreview.options.scale = scale;
+            scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+        });
+    });
+    gifOptLossyInput.addEventListener("input", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.options.lossy = Math.max(0, Math.min(200, Number.parseInt(gifOptLossyInput.value, 10) || 0));
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    btnGifOptDiff.addEventListener("click", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.options.frameDiff = !gifPreview.options.frameDiff;
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    btnGifOptLoopForever.addEventListener("click", () => {
+        if (!gifPreview || gifPreview.options.loopCount === 0)
+            return;
+        gifPreview.options.loopCount = 0;
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    btnGifOptLoopTimes.addEventListener("click", () => {
+        if (!gifPreview || gifPreview.options.loopCount > 0)
+            return;
+        gifPreview.options.loopCount = Math.max(1, gifPreview.loopTimesValue);
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+    });
+    gifOptLoopNInput.addEventListener("input", () => {
+        if (!gifPreview)
+            return;
+        const n = Math.max(1, Math.min(999, Number.parseInt(gifOptLoopNInput.value, 10) || 1));
+        gifPreview.loopTimesValue = n;
+        if (gifPreview.options.loopCount > 0) {
+            gifPreview.options.loopCount = n;
+            scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
+        }
+    });
+    const triggerTargetSizeFit = () => {
+        if (!gifPreview || gifPreview.reencoding)
+            return;
+        const targetBytes = parseTargetSizeKb(gifOptTargetKbInput.value);
+        if (targetBytes === null)
+            return;
+        scheduleGifOptimizeJob({
+            kind: "fit",
+            options: gifPreview.options,
+            targetBytes,
+        });
+    };
+    gifOptTargetKbInput.addEventListener("input", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.targetStatus = null;
+        renderGifPreviewModal();
+    });
+    gifOptTargetKbInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            triggerTargetSizeFit();
+        }
+    });
+    btnGifOptFit.addEventListener("click", triggerTargetSizeFit);
+    btnGifOptReset.addEventListener("click", () => {
+        if (!gifPreview)
+            return;
+        gifPreview.options = defaultGifOptimizeOptions(gifPreview.fps);
+        gifPreview.targetStatus = null;
+        scheduleGifOptimizeJob({ kind: "encode", options: gifPreview.options });
     });
     // Coach panel & opt-in modal controls
     const currentCoachDiag = () => currentDiagnostics[selectedDiagIdx] ??

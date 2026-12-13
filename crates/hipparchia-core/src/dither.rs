@@ -52,13 +52,21 @@ const BAYER4: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15
 /// Shared between CPU dithering and GPU dither uniforms so both paths use the
 /// exact same quantization table.
 pub(crate) fn quantization_palette(colors: u8) -> [u8; 16] {
-    let n = (colors.clamp(2, 16) - 1) as usize;
-    let step = 255.0_f32 / n as f32;
+    let levels = quantization_palette_levels(colors.clamp(2, 16));
     let mut palette = [0u8; 16];
-    for (k, slot) in palette.iter_mut().take(n + 1).enumerate() {
-        *slot = (k as f32 * step).round() as u8;
-    }
+    palette[..levels.len()].copy_from_slice(&levels);
     palette
+}
+
+/// Precompute `colors` evenly spaced output gray levels in `0..=255`
+/// (`colors` clamped to `2..=128`), matching `(k as f32 * step).round() as u8`.
+pub(crate) fn quantization_palette_levels(colors: u8) -> Vec<u8> {
+    let count = colors.clamp(2, 128) as usize;
+    let n = count - 1;
+    let step = 255.0_f32 / n as f32;
+    (0..count)
+        .map(|k| (k as f32 * step).round() as u8)
+        .collect()
 }
 
 /// Quantize an RGBA frame in place (gray value in r = g = b) to `colors`
@@ -81,13 +89,34 @@ pub fn apply_with_mask(
     algorithm: DitherAlgorithm,
     colors: u8,
 ) {
+    apply_with_mask_levels(
+        pixels,
+        highlight_mask,
+        width,
+        height,
+        algorithm,
+        colors.clamp(2, 16),
+    );
+}
+
+/// Extended version of [`apply_with_mask`] supporting `2..=128` gray levels
+/// (used by GIF export optimization while keeping the sketch `dither()` API
+/// clamped to `2..=16`).
+pub(crate) fn apply_with_mask_levels(
+    pixels: &mut [u8],
+    highlight_mask: Option<&[u8]>,
+    width: u32,
+    height: u32,
+    algorithm: DitherAlgorithm,
+    colors: u8,
+) {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 {
         return;
     }
-    let colors = colors.clamp(2, 16);
+    let colors = colors.clamp(2, 128);
     let n = (colors - 1) as i32;
-    let palette = quantization_palette(colors);
+    let palette = quantization_palette_levels(colors);
 
     let is_highlighted = |idx: usize| -> bool {
         PRESERVE_HIGHLIGHTS_IN_DITHER

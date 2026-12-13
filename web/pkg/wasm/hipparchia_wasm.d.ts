@@ -28,6 +28,34 @@ export enum GifMode {
 }
 
 /**
+ * Holds raw recorded RGBA8 frames in Wasm memory so the browser Optimize tab
+ * (or its Web Worker) can re-encode repeatedly with different optimization
+ * settings without re-running the sketch or re-copying frame buffers.
+ */
+export class GifOptimizeSession {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Append one tightly packed RGBA8 frame (`width * height * 4` bytes).
+     */
+    add_frame(rgba: Uint8Array | number[]): void;
+    /**
+     * Encode the stored raw frames using the supplied optimization parameters.
+     */
+    encode(delay_cs: number, frame_skip: number, colors: number, dither: number, scale: number, lossy: number, frame_diff: boolean, loop_count: number): Uint8Array;
+    /**
+     * Search optimization settings starting from the current options to fit
+     * within `target_bytes`.
+     */
+    fit_target_size(target_bytes: number, delay_cs: number, frame_skip: number, colors: number, dither: number, scale: number, lossy: number, frame_diff: boolean, loop_count: number): GifTargetSizeResult;
+    fps(): number;
+    frame_count(): number;
+    height(): number;
+    constructor(width: number, height: number, fps: number);
+    width(): number;
+}
+
+/**
  * In-memory animated GIF89a encoder exposed to JS/TS.
  */
 export class GifRecorder {
@@ -42,6 +70,31 @@ export class GifRecorder {
      */
     finish(): Uint8Array;
     constructor(width: number, height: number, fps: number);
+}
+
+/**
+ * Result returned by [`GifOptimizeSession::fit_target_size`].
+ */
+export class GifTargetSizeResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    bytes(): Uint8Array;
+    readonly colors: number;
+    readonly delay_cs: number;
+    readonly dither: number;
+    readonly file_size: number;
+    readonly fits: boolean;
+    readonly frame_diff: boolean;
+    readonly frame_skip: number;
+    readonly loop_count: number;
+    readonly lossy: number;
+    readonly output_frames: number;
+    readonly output_height: number;
+    readonly output_width: number;
+    readonly scale: number;
+    readonly summary: string;
+    readonly target_bytes: number;
 }
 
 /**
@@ -149,16 +202,16 @@ export class HipparchiaCore {
      */
     register_image(path: string, bytes: Uint8Array | number[]): Uint32Array;
     /**
+     * Synchronous CPU rasterization of the current frame (works regardless of
+     * whether WebGPU was initialized).
+     */
+    render_frame_cpu(): Uint8Array;
+    /**
      * Consume recorded frame geometry, render to tightly packed RGBA8 using
      * WebGPU (if available, including GPU dithering) or the CPU raster
      * fallback (with CPU dithering), and return the frame bytes.
      */
     render_frame(): Promise<Uint8Array>;
-    /**
-     * Synchronous CPU rasterization of the current frame (works regardless of
-     * whether WebGPU was initialized).
-     */
-    render_frame_cpu(): Uint8Array;
     render_shader_buffer(id: number, name: string, buf_id: number): void;
     render_shader_highlight_raw(id: number, color: number): void;
     render_shader_new(source: string): number;
@@ -191,9 +244,9 @@ export class HipparchiaCore {
     should_exit(): boolean;
     size(w: number, h: number): void;
     square(x: number, y: number, extent: number): void;
-    stroke(gray: number): void;
     stroke_cap(cap: StrokeCap): void;
     stroke_cap_raw(cap: number): void;
+    stroke(gray: number): void;
     stroke_weight(w: number): void;
     take_logs(): string[];
     texture_from_image(path: string): number;
@@ -242,6 +295,11 @@ export class WgslValidationError {
  * Cosine of `x` degrees.
  */
 export function cos_deg(x: number): number;
+
+/**
+ * Default GIF delay in centiseconds (10 ms units) for a given `fps`.
+ */
+export function default_gif_delay_cs(fps: number): number;
 
 /**
  * Number of gray levels (`128`: `0` = black ..= `127` = white).
@@ -314,13 +372,40 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_gifoptimizesession_free: (a: number, b: number) => void;
     readonly __wbg_gifrecorder_free: (a: number, b: number) => void;
+    readonly __wbg_giftargetsizeresult_free: (a: number, b: number) => void;
     readonly __wbg_hipparchiacore_free: (a: number, b: number) => void;
     readonly __wbg_wgslvalidationerror_free: (a: number, b: number) => void;
     readonly cos_deg: (a: number) => number;
+    readonly default_gif_delay_cs: (a: number) => number;
+    readonly gifoptimizesession_add_frame: (a: number, b: number, c: number) => [number, number];
+    readonly gifoptimizesession_encode: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly gifoptimizesession_fit_target_size: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+    readonly gifoptimizesession_fps: (a: number) => number;
+    readonly gifoptimizesession_frame_count: (a: number) => number;
+    readonly gifoptimizesession_height: (a: number) => number;
+    readonly gifoptimizesession_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly gifoptimizesession_width: (a: number) => number;
     readonly gifrecorder_add_frame: (a: number, b: number, c: number) => [number, number];
     readonly gifrecorder_finish: (a: number) => [number, number, number, number];
     readonly gifrecorder_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly giftargetsizeresult_bytes: (a: number) => [number, number];
+    readonly giftargetsizeresult_colors: (a: number) => number;
+    readonly giftargetsizeresult_delay_cs: (a: number) => number;
+    readonly giftargetsizeresult_dither: (a: number) => number;
+    readonly giftargetsizeresult_file_size: (a: number) => number;
+    readonly giftargetsizeresult_fits: (a: number) => number;
+    readonly giftargetsizeresult_frame_diff: (a: number) => number;
+    readonly giftargetsizeresult_frame_skip: (a: number) => number;
+    readonly giftargetsizeresult_loop_count: (a: number) => number;
+    readonly giftargetsizeresult_lossy: (a: number) => number;
+    readonly giftargetsizeresult_output_frames: (a: number) => number;
+    readonly giftargetsizeresult_output_height: (a: number) => number;
+    readonly giftargetsizeresult_output_width: (a: number) => number;
+    readonly giftargetsizeresult_scale: (a: number) => number;
+    readonly giftargetsizeresult_summary: (a: number) => [number, number];
+    readonly giftargetsizeresult_target_bytes: (a: number) => number;
     readonly gray_levels: () => number;
     readonly hipparchiacore_apply_pending_size: (a: number) => void;
     readonly hipparchiacore_backend_name: (a: number) => [number, number];
@@ -442,7 +527,7 @@ export interface InitOutput {
     readonly wasm_bindgen__convert__closures_____invoke__h278372a281211c12: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__hc894a56b53b2e59c: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc: (a: number, b: number, c: any) => void;
-    readonly wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_125: (a: number, b: number, c: any) => void;
+    readonly wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_150: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

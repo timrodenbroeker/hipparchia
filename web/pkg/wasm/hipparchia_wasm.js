@@ -30,6 +30,121 @@ export const GifMode = Object.freeze({
 });
 
 /**
+ * Holds raw recorded RGBA8 frames in Wasm memory so the browser Optimize tab
+ * (or its Web Worker) can re-encode repeatedly with different optimization
+ * settings without re-running the sketch or re-copying frame buffers.
+ */
+export class GifOptimizeSession {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GifOptimizeSessionFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_gifoptimizesession_free(ptr, 0);
+    }
+    /**
+     * Append one tightly packed RGBA8 frame (`width * height * 4` bytes).
+     * @param {Uint8Array | number[]} rgba
+     */
+    add_frame(rgba) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.gifoptimizesession_add_frame(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Encode the stored raw frames using the supplied optimization parameters.
+     * @param {number} delay_cs
+     * @param {number} frame_skip
+     * @param {number} colors
+     * @param {number} dither
+     * @param {number} scale
+     * @param {number} lossy
+     * @param {boolean} frame_diff
+     * @param {number} loop_count
+     * @returns {Uint8Array}
+     */
+    encode(delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count) {
+        const ret = wasm.gifoptimizesession_encode(this.__wbg_ptr, delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Search optimization settings starting from the current options to fit
+     * within `target_bytes`.
+     * @param {number} target_bytes
+     * @param {number} delay_cs
+     * @param {number} frame_skip
+     * @param {number} colors
+     * @param {number} dither
+     * @param {number} scale
+     * @param {number} lossy
+     * @param {boolean} frame_diff
+     * @param {number} loop_count
+     * @returns {GifTargetSizeResult}
+     */
+    fit_target_size(target_bytes, delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count) {
+        const ret = wasm.gifoptimizesession_fit_target_size(this.__wbg_ptr, target_bytes, delay_cs, frame_skip, colors, dither, scale, lossy, frame_diff, loop_count);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return GifTargetSizeResult.__wrap(ret[0]);
+    }
+    /**
+     * @returns {number}
+     */
+    fps() {
+        const ret = wasm.gifoptimizesession_fps(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    frame_count() {
+        const ret = wasm.gifoptimizesession_frame_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    height() {
+        const ret = wasm.gifoptimizesession_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} width
+     * @param {number} height
+     * @param {number} fps
+     */
+    constructor(width, height, fps) {
+        const ret = wasm.gifoptimizesession_new(width, height, fps);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        GifOptimizeSessionFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @returns {number}
+     */
+    width() {
+        const ret = wasm.gifoptimizesession_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) GifOptimizeSession.prototype[Symbol.dispose] = GifOptimizeSession.prototype.free;
+
+/**
  * In-memory animated GIF89a encoder exposed to JS/TS.
  */
 export class GifRecorder {
@@ -84,6 +199,151 @@ export class GifRecorder {
     }
 }
 if (Symbol.dispose) GifRecorder.prototype[Symbol.dispose] = GifRecorder.prototype.free;
+
+/**
+ * Result returned by [`GifOptimizeSession::fit_target_size`].
+ */
+export class GifTargetSizeResult {
+    static __wrap(ptr) {
+        const obj = Object.create(GifTargetSizeResult.prototype);
+        obj.__wbg_ptr = ptr;
+        GifTargetSizeResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GifTargetSizeResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_giftargetsizeresult_free(ptr, 0);
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    bytes() {
+        const ret = wasm.giftargetsizeresult_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get colors() {
+        const ret = wasm.giftargetsizeresult_colors(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get delay_cs() {
+        const ret = wasm.giftargetsizeresult_delay_cs(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get dither() {
+        const ret = wasm.giftargetsizeresult_dither(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get file_size() {
+        const ret = wasm.giftargetsizeresult_file_size(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get fits() {
+        const ret = wasm.giftargetsizeresult_fits(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get frame_diff() {
+        const ret = wasm.giftargetsizeresult_frame_diff(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get frame_skip() {
+        const ret = wasm.giftargetsizeresult_frame_skip(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get loop_count() {
+        const ret = wasm.giftargetsizeresult_loop_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get lossy() {
+        const ret = wasm.giftargetsizeresult_lossy(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get output_frames() {
+        const ret = wasm.giftargetsizeresult_output_frames(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get output_height() {
+        const ret = wasm.giftargetsizeresult_output_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get output_width() {
+        const ret = wasm.giftargetsizeresult_output_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get scale() {
+        const ret = wasm.giftargetsizeresult_scale(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    get summary() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.giftargetsizeresult_summary(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get target_bytes() {
+        const ret = wasm.giftargetsizeresult_target_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) GifTargetSizeResult.prototype[Symbol.dispose] = GifTargetSizeResult.prototype.free;
 
 /**
  * Spot highlight colors (matches `hipparchia_core::HighlightColor`).
@@ -642,16 +902,6 @@ export class HipparchiaCore {
         return v3;
     }
     /**
-     * Consume recorded frame geometry, render to tightly packed RGBA8 using
-     * WebGPU (if available, including GPU dithering) or the CPU raster
-     * fallback (with CPU dithering), and return the frame bytes.
-     * @returns {Promise<Uint8Array>}
-     */
-    render_frame() {
-        const ret = wasm.hipparchiacore_render_frame(this.__wbg_ptr);
-        return ret;
-    }
-    /**
      * Synchronous CPU rasterization of the current frame (works regardless of
      * whether WebGPU was initialized).
      * @returns {Uint8Array}
@@ -661,6 +911,16 @@ export class HipparchiaCore {
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
+    }
+    /**
+     * Consume recorded frame geometry, render to tightly packed RGBA8 using
+     * WebGPU (if available, including GPU dithering) or the CPU raster
+     * fallback (with CPU dithering), and return the frame bytes.
+     * @returns {Promise<Uint8Array>}
+     */
+    render_frame() {
+        const ret = wasm.hipparchiacore_render_frame(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @param {number} id
@@ -1003,12 +1263,6 @@ export class HipparchiaCore {
         wasm.hipparchiacore_square(this.__wbg_ptr, x, y, extent);
     }
     /**
-     * @param {number} gray
-     */
-    stroke(gray) {
-        wasm.hipparchiacore_stroke(this.__wbg_ptr, gray);
-    }
-    /**
      * @param {StrokeCap} cap
      */
     stroke_cap(cap) {
@@ -1019,6 +1273,12 @@ export class HipparchiaCore {
      */
     stroke_cap_raw(cap) {
         wasm.hipparchiacore_stroke_cap_raw(this.__wbg_ptr, cap);
+    }
+    /**
+     * @param {number} gray
+     */
+    stroke(gray) {
+        wasm.hipparchiacore_stroke(this.__wbg_ptr, gray);
     }
     /**
      * @param {number} w
@@ -1194,6 +1454,16 @@ if (Symbol.dispose) WgslValidationError.prototype[Symbol.dispose] = WgslValidati
  */
 export function cos_deg(x) {
     const ret = wasm.cos_deg(x);
+    return ret;
+}
+
+/**
+ * Default GIF delay in centiseconds (10 ms units) for a given `fps`.
+ * @param {number} fps
+ * @returns {number}
+ */
+export function default_gif_delay_cs(fps) {
+    const ret = wasm.default_gif_delay_cs(fps);
     return ret;
 }
 
@@ -2245,18 +2515,18 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 808, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 856, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 857, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__hc894a56b53b2e59c);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 808, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_125);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_150);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -2300,8 +2570,8 @@ function wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc(arg0, arg
     wasm.wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc(arg0, arg1, arg2);
 }
 
-function wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_125(arg0, arg1, arg2) {
-    wasm.wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_125(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_150(arg0, arg1, arg2) {
+    wasm.wasm_bindgen__convert__closures_____invoke__ha67eac719af4febc_150(arg0, arg1, arg2);
 }
 
 function wasm_bindgen__convert__closures_____invoke__hc894a56b53b2e59c(arg0, arg1, arg2) {
@@ -2386,9 +2656,15 @@ const __wbindgen_enum_GpuVertexFormat = ["uint8", "uint8x2", "uint8x4", "sint8",
 
 
 const __wbindgen_enum_GpuVertexStepMode = ["vertex", "instance"];
+const GifOptimizeSessionFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_gifoptimizesession_free(ptr, 1));
 const GifRecorderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_gifrecorder_free(ptr, 1));
+const GifTargetSizeResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_giftargetsizeresult_free(ptr, 1));
 const HipparchiaCoreFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_hipparchiacore_free(ptr, 1));

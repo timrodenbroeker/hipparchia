@@ -41,7 +41,7 @@ export interface SketchRunnerOptions {
         readonly pressed: boolean;
     };
 }
-/** Options for {@link WebSketchRunner.exportGif}. */
+/** Options for {@link WebSketchRunner.exportGif} and {@link WebSketchRunner.recordGifFrames}. */
 export interface GifExportOptions {
     /** Override FPS (defaults to the sketch's `save_gif` fps, or 15). */
     fps?: number;
@@ -49,8 +49,15 @@ export interface GifExportOptions {
     frames?: number;
     /** Optional deterministic 64-bit seed for reproducible exports. */
     randomSeed?: bigint;
-    /** Optional progress callback invoked after each encoded frame. */
-    onProgress?: (encodedFrames: number, totalFrames: number) => void;
+    /** Optional progress callback invoked after each recorded frame. */
+    onProgress?: (recordedFrames: number, totalFrames: number) => void;
+}
+/** Raw recorded RGBA8 frames returned by {@link WebSketchRunner.recordGifFrames}. */
+export interface RecordedGifFramesData {
+    readonly width: number;
+    readonly height: number;
+    readonly fps: number;
+    readonly frames: Uint8Array[];
 }
 /**
  * Build the `"hipparchia"` WebAssembly import object linking a guest sketch
@@ -137,6 +144,14 @@ export declare class WebSketchRunner {
      * apply post-process dithering if configured.
      */
     step(): Promise<RenderedFrame>;
+    /**
+     * Record raw RGBA8 animation frames starting cleanly from frame 1 using a
+     * fresh guest instance (leaving live preview state intact).
+     *
+     * Keeping the recorded raw frames allows re-encoding with different GIF
+     * optimization settings without re-running the sketch.
+     */
+    recordGifFrames(options?: GifExportOptions): Promise<RecordedGifFramesData>;
     /**
      * Export an animated GIF89a starting cleanly from frame 1 using a fresh
      * guest instance (leaving live preview state intact).

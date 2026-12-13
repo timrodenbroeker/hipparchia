@@ -576,14 +576,16 @@ export class WebSketchRunner {
         });
     }
     /**
-     * Export an animated GIF89a starting cleanly from frame 1 using a fresh
-     * guest instance (leaving live preview state intact).
+     * Record raw RGBA8 animation frames starting cleanly from frame 1 using a
+     * fresh guest instance (leaving live preview state intact).
+     *
+     * Keeping the recorded raw frames allows re-encoding with different GIF
+     * optimization settings without re-running the sketch.
      */
-    async exportGif(options = {}) {
+    async recordGifFrames(options = {}) {
         this.ensureAlive();
         const size = max_size();
         const exportCore = await HipparchiaCore.create(size, size, this.preferWebGpu);
-        let recorder = null;
         try {
             for (const img of this.preloadedImages) {
                 exportCore.register_image(img.path, img.bytes);
@@ -608,7 +610,7 @@ export class WebSketchRunner {
                 DEFAULT_GIF_FRAMES));
             const width = exportCore.width();
             const height = exportCore.height();
-            recorder = new GifRecorder(width, height, fps);
+            const frames = [];
             for (let i = 0; i < totalFrames; i++) {
                 exportCore.begin_frame();
                 guest.clearLastPanic();
@@ -620,17 +622,33 @@ export class WebSketchRunner {
                     throw new SketchRuntimeError(panicMsg ?? `export hp_draw trapped: ${String(err)}`);
                 }
                 const rgba = await exportCore.render_frame();
-                recorder.add_frame(rgba);
+                frames.push(rgba);
                 options.onProgress?.(i + 1, totalFrames);
                 if (exportCore.should_exit()) {
                     break;
                 }
             }
+            return { width, height, fps, frames };
+        }
+        finally {
+            exportCore.free();
+        }
+    }
+    /**
+     * Export an animated GIF89a starting cleanly from frame 1 using a fresh
+     * guest instance (leaving live preview state intact).
+     */
+    async exportGif(options = {}) {
+        const recorded = await this.recordGifFrames(options);
+        const recorder = new GifRecorder(recorded.width, recorded.height, recorded.fps);
+        try {
+            for (const rgba of recorded.frames) {
+                recorder.add_frame(rgba);
+            }
             return recorder.finish();
         }
         finally {
-            recorder?.free();
-            exportCore.free();
+            recorder.free();
         }
     }
     /** Release underlying Wasm/GPU resources once any in-flight render settles. */

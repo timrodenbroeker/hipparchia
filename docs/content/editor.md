@@ -99,6 +99,18 @@ Click `[EXPORT GIF]` or press `Ctrl/Cmd+E` to encode the GIF and open the previe
 
 When export finishes, the preview overlay plays back the encoded `.gif`, reports its file size against Hipparchia's 128 KB budget (green at or under 128 KB, red over), and lets you save it via `[SAVE .GIF]` (desktop) or `[DOWNLOAD .GIF]` (web). A `[GIF .../128KB]` button stays in the toolbar so you can reopen the preview.
 
+Switch to the **Optimize** tab inside the preview overlay to adjust the recorded GIF without re-running the sketch. Re-encoding runs in the background (worker on web, background thread on desktop) and updates the live preview and file size automatically. Defaults reproduce the standard export byte-for-byte; saving from the modal writes the current optimised result. Available controls:
+
+- **Speed / Delay** — speed multiplier presets (`0.5x`, `1x`, `1.5x`, `2x`) and per-frame delay in milliseconds (`10–1000 ms`, in 10 ms GIF steps).
+- **Keep frames** — frame skipping to keep every Nth frame (`All`, `1/2`, `1/3`, `1/4`), scaling frame delay proportionally to preserve playback pace.
+- **Colours** — number of grey levels (`2–128`) while keeping any spot `highlight(...)` colour intact.
+- **Dither** — `Off`, `Floyd` (Floyd-Steinberg), or `Bayer` (4x4 ordered) dithering.
+- **Scale** — whole-number nearest-neighbor multipliers (`1x`, `2x`, `3x`, `4x`) so pixels stay sharp.
+- **Lossy** — lossy LZW-aware compression slider (`0` = off, up to `200`) trading small grey-level tolerance for smaller file size while preserving the highlight colour.
+- **Frame diff** — lossless inter-frame bounding-box and transparency differencing (stores only changed pixels between frames).
+- **Loop** — loop `Forever` or play `N times` (`1–999`).
+- **Target KB** — prefilled to `128` KB (Hipparchia's 128 KB budget) with a live indicator showing whether the current file fits; click `[FIT TO TARGET]` to automatically try lossless frame differencing, fewer colours, lossy compression, and frame skipping in order, reporting the chosen settings and whether the result fits. Click `[RESET]` to return to the default export.
+
 ## Autocomplete, docs, and live shader checking
 
 Both the desktop and web editors include built-in Rust and WGSL autocomplete backed by Hipparchia's prelude API, reference docs, and `PixelShader` helper library (with zero external language servers):
@@ -219,7 +231,7 @@ Press `F1` or `Ctrl/Cmd+/` at any time to open the built-in Help overlay.
 | `Ctrl/Cmd+R` | Global | Restart preview from frame 1 |
 | `F6` | Global | Step one frame (when paused) |
 | `Ctrl/Cmd+L` | Global | Toggle Loop playback |
-| `Ctrl/Cmd+E` | Global | Export GIF (128 KB preview & save) |
+| `Ctrl/Cmd+E` | Global | Export GIF (128 KB preview, Optimize tab & save) |
 | `Ctrl/Cmd+I` | Global | Invert theme (Dark / Light) |
 | `Ctrl/Cmd+Shift+H` | Global | Toggle syntax colors |
 | `Ctrl+Space` | Code | Trigger autocomplete popup (`Up`/`Down`, `Tab`/`Enter`, `Esc`) |

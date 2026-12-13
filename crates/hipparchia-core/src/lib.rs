@@ -10,6 +10,7 @@ mod color;
 mod context;
 pub mod dither;
 mod gif;
+pub mod gif_optimize;
 pub mod image;
 mod list;
 mod math;
@@ -42,6 +43,10 @@ pub use color::{HighlightColor, StrokeCap};
 pub use context::Context;
 pub use dither::DitherAlgorithm;
 pub use gif::{GifConfig, GifMode, MemoryGifEncoder};
+pub use gif_optimize::{
+    default_delay_cs, encode_gif_optimized, fit_gif_to_target_size, scale_delay_for_frame_skip,
+    GifDither, GifLoop, GifOptimizeOptions, RecordedGifFrames, TargetSizeResult,
+};
 pub use list::{update_and_draw, List, ListExt, Thing, ThingListExt};
 pub use math::{cos, map, sin, tan};
 pub use modes::{EllipseMode, RectMode};
