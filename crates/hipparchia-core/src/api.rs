@@ -272,7 +272,7 @@ pub fn dither(algorithm: DitherAlgorithm, colors: u8) {
     with_current_ctx(|ctx| ctx.dither(algorithm, colors));
 }
 
-// --- Shaders ---
+// --- GPU ---
 
 /// Apply `shader` to everything drawn so far in the current frame.
 ///

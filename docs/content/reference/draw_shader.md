@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "draw_shader"
 description: "Apply a compiled PixelShader to everything drawn so far in the current frame. Shapes drawn afterwards land on top, and multiple calls chain in order."
 arguments:

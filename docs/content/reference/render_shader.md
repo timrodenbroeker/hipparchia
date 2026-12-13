@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "RenderShader"
 description: "Compile a custom WGSL vertex and fragment shader drawn with points, lines, triangles, or sized quads in 2D canvas pixels or 3D clip space."
 ---

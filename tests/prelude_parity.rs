@@ -88,7 +88,7 @@ macro_rules! check_prelude_api {
                 // Post-processing
                 let _: fn(DitherAlgorithm, u8) = dither;
 
-                // Shaders, compute & GPU textures
+                // GPU (shaders, compute, buffers & textures)
                 let _: fn(&PixelShader) = draw_shader;
                 let _: fn(&RenderShader, u32) = draw_points;
                 let _: fn(&RenderShader, u32) = draw_lines;

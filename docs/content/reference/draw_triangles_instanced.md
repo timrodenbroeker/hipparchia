@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "draw_triangles_instanced"
 description: "Draw instanced triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`)."
 arguments:

@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "canvas_to_texture"
 description: "Copy the current canvas (grey + highlight layer) in draw order into one reusable internal Texture."
 ---

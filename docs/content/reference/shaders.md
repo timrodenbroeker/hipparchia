@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "Shaders overview"
 description: "How PixelShader, RenderShader, ComputeShader, Buffer, and Texture fit together in Hipparchia."
 ---

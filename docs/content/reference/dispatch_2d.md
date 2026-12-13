@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "dispatch_2d"
 description: "Run a ComputeShader for 2D invocations `id.x` in `0..width` and `id.y` in `0..height` (`id.z = 0`)."
 arguments:

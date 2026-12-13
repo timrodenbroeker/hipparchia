@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "draw_lines"
 description: "Draw line segments (2 vertices per line) using a compiled RenderShader (`LineList`)."
 arguments:

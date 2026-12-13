@@ -46,7 +46,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "struct Buffer",
     "doc": "Handle to a host-owned GPU storage buffer shared between `ComputeShader` and `RenderShader` without GPU-to-CPU readback.",
     "details": "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "BufferElement",
@@ -55,7 +55,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "trait BufferElement",
     "doc": "Sealed trait for value types stored in a GPU `Buffer`.",
     "details": "Sealed trait implemented for the seven GPU value types storable in a Buffer (Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4).",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "ComputeShader",
@@ -64,7 +64,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "struct ComputeShader",
     "doc": "Custom WGSL compute shader executed with `dispatch`, `dispatch_2d`, or `dispatch_3d`.",
     "details": "Compile a custom WGSL compute shader (`fn main(id: vec3u)`) for GPU-side simulations and buffer updates.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "DitherAlgorithm",
@@ -235,7 +235,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "struct PixelShader",
     "doc": "Custom WGSL fragment shader that processes the current canvas framebuffer.",
     "details": "Compile a WGSL fragment shader to process the current canvas framebuffer with automatic built-in uniforms, custom uniforms, canvas sampling, and a built-in WGSL helper library.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "RectMode",
@@ -253,7 +253,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "struct RenderShader",
     "doc": "Custom WGSL vertex + fragment shader drawn with points, lines, triangles, or sized quads in canvas-pixel coordinates.",
     "details": "Compile a custom WGSL vertex and fragment shader drawn with points, lines, triangles, or sized quads in 2D canvas pixels or 3D clip space.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "Sketch",
@@ -280,7 +280,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "struct Texture",
     "doc": "Handle to a host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha.",
     "details": "Host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha for use in shaders.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "Thing",
@@ -307,7 +307,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "enum UniformValue",
     "doc": "Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`, `mat3x3f`, `mat4x4f`, or a read-only `Texture` binding).",
     "details": "Value type accepted by `.uniform(name, value)` and `.set(name, value)` on PixelShader, RenderShader, and ComputeShader.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "Vec2",
@@ -352,7 +352,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn canvas_to_texture() -> Texture",
     "doc": "Copy the current canvas (128-level grey + highlight layer) in draw order into one reusable internal `Texture` and return its handle.",
     "details": "Copy the current canvas (grey + highlight layer) in draw order into one reusable internal Texture.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "canvas_to_texture_new",
@@ -361,7 +361,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn canvas_to_texture_new() -> Texture",
     "doc": "Copy the current canvas (128-level grey + highlight layer) in draw order into a freshly allocated `Texture`.",
     "details": "Copy the current canvas (grey + highlight layer) in draw order into a freshly allocated Texture.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "circle",
@@ -379,7 +379,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn clear_depth()",
     "doc": "Clear the 3D depth buffer mid-frame for clip-space `RenderShader` draws.",
     "details": "Clear the 3D depth buffer mid-frame for clip-space RenderShader draws.",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "cos",
@@ -397,7 +397,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn dispatch(shader: &ComputeShader, count: u32)",
     "doc": "Run `shader` for 1D compute invocations `id.x in 0..count` (`id.y = 0, id.z = 0`).",
     "details": "Run a ComputeShader for 1D invocations `id.x` in `0..count` (`id.y = 0`, `id.z = 0`).\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  count: u32 - number of 1D invocations (not workgroups; capped at 262,144)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "dispatch_2d",
@@ -406,7 +406,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32)",
     "doc": "Run `shader` for 2D compute invocations `id.x in 0..w`, `id.y in 0..h` (`id.z = 0`).",
     "details": "Run a ComputeShader for 2D invocations `id.x` in `0..width` and `id.y` in `0..height` (`id.z = 0`).\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  w: u32 - invocations along X\n  h: u32 - invocations along Y (`w * h` capped at 262,144)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "dispatch_3d",
@@ -415,7 +415,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32)",
     "doc": "Run `shader` for 3D compute invocations `id.x in 0..x`, `id.y in 0..y`, `id.z in 0..z`.",
     "details": "Run a ComputeShader for 3D invocations `id.x` in `0..x`, `id.y` in `0..y`, `id.z` in `0..z`.\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  x: u32 - invocations along X\n  y: u32 - invocations along Y\n  z: u32 - invocations along Z (`x * y * z` capped at 262,144)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "dither",
@@ -433,7 +433,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_lines(shader: &RenderShader, vertex_count: u32)",
     "doc": "Draw `vertex_count` vertices as line segments (2 vertices per line) using `shader`.",
     "details": "Draw line segments (2 vertices per line) using a compiled RenderShader (`LineList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - total number of vertices (`2 * line_count`, `index` in `0..vertex_count`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_lines_instanced",
@@ -442,7 +442,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)",
     "doc": "Instanced line-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.",
     "details": "Draw instanced line segments (2 vertices per line) using a compiled RenderShader (`LineList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`)\n  instances: u32 - number of instances (`instance` in `0..instances`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_points",
@@ -451,7 +451,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_points(shader: &RenderShader, count: u32)",
     "doc": "Draw `count` 1x1 pixel points using `shader`.",
     "details": "Draw 1x1 pixel points using a compiled RenderShader (`PointList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  count: u32 - number of point vertices to invoke (`index` in `0..count`, `instance = 0`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_points_instanced",
@@ -460,7 +460,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)",
     "doc": "Instanced point draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.",
     "details": "Draw instanced 1x1 pixel points using a compiled RenderShader (`PointList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`)\n  instances: u32 - number of instances (`instance` in `0..instances`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_quads",
@@ -469,7 +469,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_quads(shader: &RenderShader, count: u32, quad_size: f32)",
     "doc": "Expand each of `count` vertices into a square of `quad_size` canvas pixels centered on the vertex, copying its `Varyings` to all four corners.",
     "details": "Expand each vertex of a RenderShader into a square of `size` canvas pixels centered on the vertex.\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  count: u32 - number of quad centers to draw (`index` in `0..count`, `instance = 0`)\n  quad_size: f32 - side length of each square in canvas pixels",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_quads_instanced",
@@ -478,7 +478,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_quads_instanced(shader: &RenderShader, vertex_count: u32, instances: u32, quad_size: f32)",
     "doc": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `quad_size` canvas pixels centered on the vertex.",
     "details": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels.\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`)\n  instances: u32 - number of instances (`instance` in `0..instances`)\n  quad_size: f32 - side length of each square in canvas pixels",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_shader",
@@ -487,7 +487,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_shader(shader: &PixelShader)",
     "doc": "Apply `shader` to everything drawn so far in the current frame.",
     "details": "Apply a compiled PixelShader to everything drawn so far in the current frame. Shapes drawn afterwards land on top, and multiple calls chain in order.\nArguments:\n  shader: &PixelShader - the PixelShader created with PixelShader::new(...)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_triangles",
@@ -496,7 +496,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_triangles(shader: &RenderShader, vertex_count: u32)",
     "doc": "Draw `vertex_count` vertices as triangles (3 vertices per triangle) using `shader`.",
     "details": "Draw triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - total number of vertices (`3 * triangle_count`, `index` in `0..vertex_count`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "draw_triangles_instanced",
@@ -505,7 +505,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)",
     "doc": "Instanced triangle-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.",
     "details": "Draw instanced triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`, e.g. `6` for a quad)\n  instances: u32 - number of instances (`instance` in `0..instances`)",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "dur",
@@ -892,7 +892,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn texture_to_canvas(texture: &Texture)",
     "doc": "Copy `texture` onto the canvas in exact draw order, restoring both 128-level grey values and the highlight layer.",
     "details": "Copy a Texture onto the canvas in draw order, restoring both 128-level grey and highlight pixels.\nArguments:\n  texture: &Texture - Texture to copy onto the canvas (grey + highlight layer).",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "label": "time",
@@ -1121,7 +1121,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Buffer::default() -> Buffer",
     "doc": "Empty placeholder GPU storage buffer (for #[derive(Default)] sketch fields).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Buffer",
@@ -1131,7 +1131,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Buffer::from_slice<T: BufferElement>(data: &[T]) -> Self",
     "doc": "Allocate a GPU storage buffer initialized with the contents of `data`.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Buffer",
@@ -1141,7 +1141,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Buffer::new<T: BufferElement>(count: u32) -> Self",
     "doc": "Allocate a zero-initialized GPU storage buffer of `count` elements of type `T`.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1151,7 +1151,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "ComputeShader::default() -> ComputeShader",
     "doc": "Empty placeholder compute shader (for #[derive(Default)] sketch fields).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1161,7 +1161,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "ComputeShader::new(source: impl Into<String>) -> Self",
     "doc": "Compile a new `ComputeShader` from WGSL source defining `fn main(id: vec3u)`.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "DitherAlgorithm",
@@ -1481,7 +1481,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "PixelShader::default() -> PixelShader",
     "doc": "Empty pass-through placeholder shader (for #[derive(Default)] sketch fields).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "PixelShader",
@@ -1491,7 +1491,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "PixelShader::new(source: impl Into<String>) -> Self",
     "doc": "Compile a new `PixelShader` from WGSL source defining `fn shade(uv: vec2f, color: vec4f) -> vec4f`.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RectMode",
@@ -1541,7 +1541,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "RenderShader::default() -> RenderShader",
     "doc": "Empty placeholder render shader (for #[derive(Default)] sketch fields).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -1551,7 +1551,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "RenderShader::new(source: impl Into<String>) -> Self",
     "doc": "Compile a new `RenderShader` from WGSL source defining `fn vertex(index: u32, instance: u32) -> Vertex` and `fn fragment(...) -> vec4f`.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "StrokeCap",
@@ -1571,7 +1571,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Texture::default() -> Texture",
     "doc": "Empty placeholder GPU texture (for #[derive(Default)] sketch fields).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -1581,7 +1581,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Texture::from_image(path: &str) -> Self",
     "doc": "Create a GPU texture from an image file (PNG, JPEG, GIF, WebP, BMP), converted to Hipparchia's 128-level greyscale with alpha preserved.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -1591,7 +1591,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "Texture::new(width: u32, height: u32) -> Self",
     "doc": "Allocate a blank opaque-black GPU texture of `width` × `height` pixels (up to `512 × 512`).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1601,7 +1601,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Float(f32)",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1611,7 +1611,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat2([[f32; 2]; 2])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1621,7 +1621,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat3([[f32; 3]; 3])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1631,7 +1631,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat4([[f32; 4]; 4])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1641,7 +1641,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Texture(Texture)",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1651,7 +1651,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec2([f32; 2])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1661,7 +1661,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec3([f32; 3])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "UniformValue",
@@ -1671,7 +1671,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec4([f32; 4])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   }
 ];
 
@@ -1684,7 +1684,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn is_empty(&self) -> bool",
     "doc": "Whether this buffer contains zero elements.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Buffer",
@@ -1694,7 +1694,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn len(&self) -> u32",
     "doc": "Number of elements in this buffer (`0` for `Buffer::default` or failed allocations).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Buffer",
@@ -1704,7 +1704,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn write<T: BufferElement>(&self, data: &[T])",
     "doc": "Upload `data` into this buffer starting at element 0, ordered with `dispatch` and `draw_*` calls.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1714,7 +1714,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self",
     "doc": "Bind a GPU `Buffer` read-write (`var<storage, read_write> <name>: array<T>`) and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1724,7 +1724,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn buffer_read(self, name: impl Into<String>, buf: &Buffer) -> Self",
     "doc": "Bind a GPU `Buffer` read-only (`var<storage, read> <name>: array<T>`) and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1734,7 +1734,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set(&mut self, name: &str, value: impl Into<UniformValue>)",
     "doc": "Update the value of a previously declared custom uniform.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1744,7 +1744,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set_buffer(&mut self, name: &str, buf: &Buffer)",
     "doc": "Swap a previously declared buffer binding to another `Buffer` of the same element type, preserving its access mode without recompiling.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1754,7 +1754,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set_texture(&mut self, name: &str, tex: &Texture)",
     "doc": "Swap a previously declared texture binding to another `Texture`, preserving its read-only / read-write access mode without recompiling.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1764,7 +1764,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn texture(self, name: impl Into<String>, tex: &Texture) -> Self",
     "doc": "Bind a GPU `Texture` read-write (exposing `<name>`, `<name>_sampler` for reading and `<name>_out` for `tex_write`) and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1774,7 +1774,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn texture_read(self, name: impl Into<String>, tex: &Texture) -> Self",
     "doc": "Bind a GPU `Texture` read-only (exposing `<name>` and `<name>_sampler`) and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "ComputeShader",
@@ -1784,7 +1784,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
     "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Float",
@@ -2114,7 +2114,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set(&mut self, name: &str, value: impl Into<UniformValue>)",
     "doc": "Update the value of a previously declared custom uniform.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "PixelShader",
@@ -2124,7 +2124,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
     "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -2134,7 +2134,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self",
     "doc": "Bind a GPU `Buffer` read-only under `<name>: array<T>` and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -2144,7 +2144,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn highlight(self, color: HighlightColor) -> Self",
     "doc": "Render fragment output in the sketch's spot highlight color (locked once per sketch, matching `highlight`).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -2154,7 +2154,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set(&mut self, name: &str, value: impl Into<UniformValue>)",
     "doc": "Update the value of a previously declared custom uniform.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -2164,7 +2164,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn set_buffer(&mut self, name: &str, buf: &Buffer)",
     "doc": "Swap a previously declared buffer binding to another `Buffer` of the same element type without recompiling.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "RenderShader",
@@ -2174,7 +2174,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
     "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Sketch",
@@ -2204,7 +2204,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn clamp(mut self) -> Self",
     "doc": "Clamp UVs outside `[0, 1]` to the edge when sampled in WGSL (the default).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2214,7 +2214,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn height(&self) -> u32",
     "doc": "Texture height in pixels (`0` for `Texture::default` or failed allocations).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2224,7 +2224,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn is_empty(&self) -> bool",
     "doc": "Whether this handle is an empty placeholder texture.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2234,7 +2234,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn linear(mut self) -> Self",
     "doc": "Use linear filtering when this texture is sampled in WGSL.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2244,7 +2244,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn nearest(mut self) -> Self",
     "doc": "Use nearest-neighbor filtering when this texture is sampled in WGSL (the default).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2254,7 +2254,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn repeat(mut self) -> Self",
     "doc": "Repeat (tile) UVs outside `[0, 1]` when this texture is sampled in WGSL.",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Texture",
@@ -2264,7 +2264,7 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "fn width(&self) -> u32",
     "doc": "Texture width in pixels (`0` for `Texture::default` or failed allocations).",
     "details": "",
-    "category": "Shaders"
+    "category": "GPU"
   },
   {
     "owner": "Thing",

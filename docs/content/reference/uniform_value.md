@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "UniformValue"
 description: "Value type accepted by `.uniform(name, value)` and `.set(name, value)` on PixelShader, RenderShader, and ComputeShader."
 ---

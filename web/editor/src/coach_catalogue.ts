@@ -30,7 +30,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "buffer",
     "title": "Buffer",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback.",
     "arguments": "",
     "body": "A `Buffer` stores an array of high-level value types (`Float`, `Float2`,\n`Float3`, `Float4`, `Matrix2`, `Matrix3`, `Matrix4` or their aliases) on the\nGPU. Layout follows WGSL storage-buffer rules automatically (`Float3` occupies\n16 bytes, `Matrix3` columns are 16-byte aligned for 48 bytes total, and\n`Matrix4` occupies 64 bytes).\n\n```rust\nuse hipparchia::prelude::*;\n\nlet particles = Buffer::new::<Float4>(1000);\nlet points = Buffer::from_slice(&[\n    Float2::new(32.0, 64.0),\n    Float2::new(96.0, 64.0),\n]);...",
@@ -39,7 +39,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "buffer_element",
     "title": "BufferElement",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Sealed trait implemented for the seven GPU value types storable in a Buffer (Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4).",
     "arguments": "",
     "body": "`BufferElement` marks types that can be stored in a GPU [`Buffer`](../buffer/)\nvia `Buffer::new::<T>`, `Buffer::from_slice`, and `Buffer::write`.\n\nImplemented for: [`Float`](../float/), [`Vec2`](../vec2/) (`Float2`),\n[`Vec3`](../vec3/) (`Float3`), [`Vec4`](../vec4/) (`Float4`),\n[`Matrix2`](../matrix2/) (`Float2x2`), [`Matrix3`](../matrix3/) (`Float3x3`),\nand [`Matrix4`](../matrix4/) (`Float4x4`).",
@@ -48,7 +48,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "canvas_to_texture",
     "title": "canvas_to_texture",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Copy the current canvas (grey + highlight layer) in draw order into one reusable internal Texture.",
     "arguments": "",
     "body": "Snapshots the canvas at the moment of the call — in exact call order with shapes\nand shaders — and returns a [`Texture`](../texture/) handle backed by **one\nreusable internal texture** that is refreshed on every call (no per-frame\nallocation).\n\nThe snapshot captures both the 128-level greyscale image and the highlight\nlayer, so shaders reading the texture via `tex_sample` / `tex_load` can inspect\nboth `tex_gray(px)` and `tex_is_highlight(px)`.\n\n```rust\nuse hipparchia::prelude::*;\n\n// Inside draw(): capture...",
@@ -57,7 +57,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "canvas_to_texture_new",
     "title": "canvas_to_texture_new",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Copy the current canvas (grey + highlight layer) in draw order into a freshly allocated Texture.",
     "arguments": "",
     "body": "Snapshots the canvas at the moment of the call — in exact call order with shapes\nand shaders — into a **brand-new [`Texture`](../texture/)** on each call.\n\nThe snapshot captures both the 128-level greyscale image and the highlight\nlayer. Each call counts toward the `16`-texture-per-sketch limit (exceeding it\nlogs once and returns an empty texture); for per-frame feedback loops, prefer\n[`canvas_to_texture`](../canvas_to_texture/), which reuses a single internal\ntexture without allocating every frame.\n\n```rust\nuse...",
@@ -75,7 +75,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "clear_depth",
     "title": "clear_depth",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Clear the 3D depth buffer mid-frame for clip-space RenderShader draws.",
     "arguments": "",
     "body": "Clears the depth buffer to `1.0` at the point of the call, in exact draw order\nwith surrounding draws. Only affects 3D clip-space\n[`RenderShader`](../render_shader/) passes (`Vertex(vec4f, ...)`); 2D drawing\nand canvas-pixel `RenderShader`s do not use the depth buffer.\n\nDepth is cleared automatically at the start of each frame (and on mid-frame\n`background()` calls), so you only need `clear_depth()` when layering separate\n3D passes in the same frame — for example, drawing a 3D foreground object on top\nof a 3D...",
@@ -84,7 +84,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "compute_shader",
     "title": "ComputeShader",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Compile a custom WGSL compute shader (`fn main(id: vec3u)`) for GPU-side simulations and buffer updates.",
     "arguments": "",
     "body": "A `ComputeShader` runs custom WGSL compute passes on GPU [`Buffer`](../buffer/)s\nwithout GPU-to-CPU readback. Write a plain `fn main(id: vec3u)` function —\nHipparchia supplies `@compute`, workgroup sizes (`64` for 1D, `8x8` for 2D,\n`4x4x4` for 3D), and an automatic bounds check so `id` never exceeds the\ndispatched invocation count.\n\n```rust\nuse hipparchia::prelude::*;\n\nlet particles = Buffer::new::<Float4>(1000);\nlet step = ComputeShader::new(r#\"\n    fn main(id: vec3u) {\n        let p = particles[id.x];...",
@@ -102,7 +102,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "dispatch",
     "title": "dispatch",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Run a ComputeShader for 1D invocations `id.x` in `0..count` (`id.y = 0`, `id.z = 0`).",
     "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), count: u32 (number of 1D invocations (not workgroups; capped at 262,144))",
     "body": "```rust\ndispatch(&self.step, 1000);\n```\n\nExecutes in exact call order with `Buffer::write`, other `dispatch*` calls, and\n`draw_*` calls. Allowed in both `setup()` and `draw()`. See\n[ComputeShader](../compute_shader/).",
@@ -111,7 +111,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "dispatch_2d",
     "title": "dispatch_2d",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Run a ComputeShader for 2D invocations `id.x` in `0..width` and `id.y` in `0..height` (`id.z = 0`).",
     "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), w: u32 (invocations along X), h: u32 (invocations along Y (`w * h` capped at 262,144))",
     "body": "```rust\ndispatch_2d(&self.grid, 64, 64);\n```\n\nUses an `8x8` workgroup size with automatic bounds checking. Allowed in both\n`setup()` and `draw()`. See [ComputeShader](../compute_shader/).",
@@ -120,7 +120,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "dispatch_3d",
     "title": "dispatch_3d",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Run a ComputeShader for 3D invocations `id.x` in `0..x`, `id.y` in `0..y`, `id.z` in `0..z`.",
     "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), x: u32 (invocations along X), y: u32 (invocations along Y), z: u32 (invocations along Z (`x * y * z` capped at 262,144))",
     "body": "```rust\ndispatch_3d(&self.volume, 16, 16, 16);\n```\n\nUses a `4x4x4` workgroup size with automatic bounds checking. Allowed in both\n`setup()` and `draw()`. See [ComputeShader](../compute_shader/).",
@@ -147,7 +147,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_lines",
     "title": "draw_lines",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw line segments (2 vertices per line) using a compiled RenderShader (`LineList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (total number of vertices (`2 * line_count`, `index` in `0..vertex_count`))",
     "body": "```rust\ndraw_lines(&self.lines, 64 * 2);\n```\n\nEach consecutive pair of vertices (`(0, 1)`, `(2, 3)`, ...) forms one 1-pixel\nline segment. See [RenderShader](../render_shader/) for the WGSL\n`vertex`/`fragment` contract and built-in uniforms.",
@@ -156,7 +156,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_lines_instanced",
     "title": "draw_lines_instanced",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw instanced line segments (2 vertices per line) using a compiled RenderShader (`LineList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`)), instances: u32 (number of instances (`instance` in `0..instances`))",
     "body": "```rust\ndraw_lines_instanced(&self.spokes, 2, 128);\n```\n\nInvokes `vertex(index, instance)` for every `(index, instance)` pair, pairing\nconsecutive vertices within each instance into line segments. See\n[RenderShader](../render_shader/) for the WGSL `vertex`/`fragment` contract and\nbuilt-in uniforms.",
@@ -165,7 +165,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_points",
     "title": "draw_points",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw 1x1 pixel points using a compiled RenderShader (`PointList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), count: u32 (number of point vertices to invoke (`index` in `0..count`, `instance = 0`))",
     "body": "```rust\ndraw_points(&self.points, 512);\n```\n\nDraws native 1x1 pixel points; for larger dots or sprites, use\n[`draw_triangles_instanced`](../draw_triangles_instanced/) with 6 vertices per\nquad. See [RenderShader](../render_shader/) for the WGSL `vertex`/`fragment`\ncontract and built-in uniforms.",
@@ -174,7 +174,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_points_instanced",
     "title": "draw_points_instanced",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw instanced 1x1 pixel points using a compiled RenderShader (`PointList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`)), instances: u32 (number of instances (`instance` in `0..instances`))",
     "body": "```rust\ndraw_points_instanced(&self.points, 1, 2048);\n```\n\nInvokes `vertex(index, instance)` for every `(index, instance)` pair. See\n[RenderShader](../render_shader/) for the WGSL `vertex`/`fragment` contract and\nbuilt-in uniforms.",
@@ -183,7 +183,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_quads",
     "title": "draw_quads",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Expand each vertex of a RenderShader into a square of `size` canvas pixels centered on the vertex.",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), count: u32 (number of quad centers to draw (`index` in `0..count`, `instance = 0`)), quad_size: f32 (side length of each square in canvas pixels)",
     "body": "```rust\ndraw_quads(&self.dots, 256, 4.0);\n```\n\nExpands every vertex returned by `vertex(index, 0)` into a `size × size` square\ncentered on `pos`, copying its `Varyings` to all four corners. Plain\n[`draw_points`](../draw_points/) stays 1×1 pixel. See\n[RenderShader](../render_shader/).",
@@ -192,7 +192,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_quads_instanced",
     "title": "draw_quads_instanced",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels.",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`)), instances: u32 (number of instances (`instance` in `0..instances`)), quad_size: f32 (side length of each square in canvas pixels)",
     "body": "```rust\ndraw_quads_instanced(&self.particles, 1, 1000, 3.0);\n```\n\nExpands each `(index, instance)` vertex into a centered `size × size` square,\ncopying its `Varyings` to all four corners. See\n[RenderShader](../render_shader/).",
@@ -201,7 +201,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_shader",
     "title": "draw_shader",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Apply a compiled PixelShader to everything drawn so far in the current frame. Shapes drawn afterwards land on top, and multiple calls chain in order.",
     "arguments": "shader: &PixelShader (the PixelShader created with PixelShader::new(...))",
     "body": "```rust\nself.shader.set(\"strength\", 0.05);\ndraw_shader(&self.shader);\n```\n\nSee [PixelShader](../pixel_shader/) for the full uniform block (`u`),\n`canvas(uv)` sampling, greyscale conversion rules, and built-in WGSL helper\nlibrary.",
@@ -210,7 +210,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_triangles",
     "title": "draw_triangles",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (total number of vertices (`3 * triangle_count`, `index` in `0..vertex_count`))",
     "body": "```rust\ndraw_triangles(&self.mesh, 24 * 24 * 6);\n```\n\nEach consecutive group of 3 vertices forms one triangle, alpha-blended onto the\ncanvas in exact draw order. See [RenderShader](../render_shader/) for the WGSL\n`vertex`/`fragment` contract and built-in uniforms.",
@@ -219,7 +219,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "draw_triangles_instanced",
     "title": "draw_triangles_instanced",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Draw instanced triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`).",
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`, e.g. `6` for a quad)), instances: u32 (number of instances (`instance` in `0..instances`))",
     "body": "```rust\ndraw_triangles_instanced(&self.discs, 6, 512);\n```\n\nCommonly used with `vertex_count = 6` to draw instanced quads (for example,\nantialiased SDF discs or sprites). See [RenderShader](../render_shader/) for\nthe WGSL `vertex`/`fragment` contract and built-in uniforms.",
@@ -489,7 +489,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "pixel_shader",
     "title": "PixelShader",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Compile a WGSL fragment shader to process the current canvas framebuffer with automatic built-in uniforms, custom uniforms, canvas sampling, and a built-in WGSL helper library.",
     "arguments": "",
     "body": "A `PixelShader` runs a custom WGSL fragment function over everything drawn so\nfar in the current frame. You write only `fn shade(uv: vec2f, color: vec4f) -> vec4f`\n(plus any helper functions you like); Hipparchia wraps it with the fullscreen\npass, texture bindings, the uniform block `u`, the `canvas(uv)` sampler, and\nthe built-in helper library.\n\n```rust\nuse hipparchia::prelude::*;\n\n#[derive(Default)]\nstruct Vignette {\n    shader: PixelShader,\n}\n\nimpl Sketch for Vignette {\n    fn setup(&mut self) {...",
@@ -579,7 +579,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "render_shader",
     "title": "RenderShader",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Compile a custom WGSL vertex and fragment shader drawn with points, lines, triangles, or sized quads in 2D canvas pixels or 3D clip space.",
     "arguments": "",
     "body": "A `RenderShader` runs custom WGSL `vertex` and `fragment` stages in a single\nobject. You write `fn vertex(index: u32, instance: u32) -> Vertex` and\n`fn fragment(...) -> vec4f`, with an optional `struct Varyings { ... }` to pass\ndata between stages. Vertex positions are in canvas pixels (origin `(0, 0)`\ntop-left, Y growing down — the same coordinate space as `circle()` and\n`mouse_x()`).\n\n```rust\nuse hipparchia::prelude::*;\n\n#[derive(Default)]\nstruct OrbitField {\n    points: RenderShader,\n}\n\nimpl Sketch for...",
@@ -651,7 +651,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "shaders",
     "title": "Shaders overview",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "How PixelShader, RenderShader, ComputeShader, Buffer, and Texture fit together in Hipparchia.",
     "arguments": "",
     "body": "Hipparchia provides three programmable WGSL shader containers — [`PixelShader`](../pixel_shader/),\n[`RenderShader`](../render_shader/), and [`ComputeShader`](../compute_shader/) — backed by two\nhost-owned GPU resource types: [`Buffer`](../buffer/) and [`Texture`](../texture/).\n\nAll three shader types share the same built-in uniform block `u`, custom `.uniform(...)` /\n`.set(...)` values ([`UniformValue`](../uniform_value/)), texture helpers (`tex_*`), and\nmath/noise/hash/SDF helper library, while enforcing...",
@@ -732,7 +732,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "texture",
     "title": "Texture",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha for use in shaders.",
     "arguments": "",
     "body": "A `Texture` stores a 2D image on the GPU containing both Hipparchia's 128-level\ngreyscale picture and a per-pixel highlight flag (plus alpha for loaded images).\nCreate one from an image file (`Texture::from_image`), as a blank canvas for a\n[`ComputeShader`](../compute_shader/) (`Texture::new`), or from a canvas\nsnapshot ([`canvas_to_texture`](../canvas_to_texture/) /\n[`canvas_to_texture_new`](../canvas_to_texture_new/)).\n\n```rust\nuse hipparchia::prelude::*;\n\nlet photo =...",
@@ -741,7 +741,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "texture_to_canvas",
     "title": "texture_to_canvas",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Copy a Texture onto the canvas in draw order, restoring both 128-level grey and highlight pixels.",
     "arguments": "texture: &Texture (Texture to copy onto the canvas (grey + highlight layer).)",
     "body": "Copies a [`Texture`](../texture/) onto the canvas at the current point in draw\norder, restoring both its 128-level greyscale values and its highlight layer\n(using the sketch's locked [`HighlightColor`](../highlight_color/), defaulting\nto `HighlightColor::Red` if `highlight()` has not been called yet).\n\nThis is the intended output step after writing pixels in a\n[`ComputeShader`](../compute_shader/) via `dispatch_2d`: compute shaders never\nwrite directly into the canvas — always write into a `Texture` and copy it...",
@@ -777,7 +777,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "uniform_value",
     "title": "UniformValue",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Value type accepted by `.uniform(name, value)` and `.set(name, value)` on PixelShader, RenderShader, and ComputeShader.",
     "arguments": "",
     "body": "Any type implementing `Into<UniformValue>` can be passed directly to `.uniform(name, value)`\nand `.set(name, value)` on [`PixelShader`](../pixel_shader/),\n[`RenderShader`](../render_shader/), and [`ComputeShader`](../compute_shader/).\n\n## Supported Rust-to-WGSL mappings\n\n| Rust type | WGSL declaration | Access in WGSL |\n|---|---|---|\n| `f32`, [`Float`](../float/) | `f32` | `u.<name>` |\n| `[f32; 2]`, [`Vec2`](../vec2/) (`Float2`) | `vec2f` | `u.<name>` |\n| `[f32; 3]`, [`Vec3`](../vec3/) (`Float3`) | `vec3f` |...",
@@ -822,7 +822,7 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
   {
     "slug": "wgsl_contract",
     "title": "WGSL contract",
-    "category": "Shaders",
+    "category": "GPU",
     "description": "Entry-point wrapping, uniform and binding rules, 3D clip-space depth conventions, and limits for Hipparchia WGSL shaders.",
     "arguments": "",
     "body": "Hipparchia wraps user WGSL source automatically so sketches stay concise and portable across\ndesktop and WebGPU browsers. Do **not** write `@vertex`, `@fragment`, `@compute`,\n`@workgroup_size`, `@group`, or `@binding` attributes — Hipparchia generates all entry points\nand resource bindings for you and maps `naga` validation errors back to your own line and\ncolumn numbers.\n\nSee [Shaders overview](../shaders/) for a high-level comparison of the three shader types.\n\n## Entry points & wrappers\n\n### `PixelShader`...",

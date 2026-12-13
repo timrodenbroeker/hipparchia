@@ -1,5 +1,5 @@
 ---
-category: "Shaders"
+category: "GPU"
 title: "BufferElement"
 description: "Sealed trait implemented for the seven GPU value types storable in a Buffer (Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4)."
 ---
