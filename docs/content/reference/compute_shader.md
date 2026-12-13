@@ -61,3 +61,6 @@ dispatch(&step, 1000);
   supported and are rejected during validation.
 - In browsers without WebGPU, `ComputeShader` dispatches are skipped with a
   single notice.
+
+See [Shaders overview](../shaders/) and [WGSL contract](../wgsl_contract/) for
+all binding rules, helper libraries, and caps.

@@ -15,8 +15,9 @@ use hipparchia_core::renderer::{
     create_device_async, render_frame_to_rgba_cpu, Offscreen, Renderer,
 };
 use hipparchia_core::{
-    validate_compute_wgsl, validate_render_wgsl, validate_wgsl, BufferElementKind, Context,
-    DispatchDims, MemoryGifEncoder, PrimitiveTopology, UniformValue, GRAY_LEVELS, MAX_SIZE,
+    validate_compute_wgsl, validate_compute_wgsl_with_textures, validate_render_wgsl,
+    validate_render_wgsl_with_buffers, validate_wgsl, BufferElementKind, Context, DispatchDims,
+    MemoryGifEncoder, PrimitiveTopology, Texture, UniformValue, GRAY_LEVELS, MAX_SIZE,
 };
 use wasm_bindgen::prelude::*;
 
@@ -1044,9 +1045,73 @@ fn parse_uniforms_spec(spec: &str) -> Vec<(String, UniformValue)> {
             "mat2x2f" => UniformValue::Mat2([[0.0; 2]; 2]),
             "mat3x3f" => UniformValue::Mat3([[0.0; 3]; 3]),
             "mat4x4f" => UniformValue::Mat4([[0.0; 4]; 4]),
+            "texture_2d<f32>" => UniformValue::Texture(Texture::default()),
             _ => UniformValue::Float(0.0),
         };
         out.push((name.to_string(), val));
+    }
+    out
+}
+
+/// Parse a newline-delimited storage buffer specification
+/// (`"particles:vec4f:rw\nlookup:f32:r"`) into `(name, elem_kind, writable)` tuples.
+fn parse_buffers_spec(
+    spec: &str,
+    default_writable: bool,
+) -> Vec<(String, BufferElementKind, bool)> {
+    let mut out = Vec::new();
+    for raw_line in spec.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split(':');
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let ty = parts.next().unwrap_or("f32").trim();
+        let mode = parts.next().map(str::trim);
+        let elem_kind = match ty {
+            "vec2f" | "Float2" | "Vec2" => BufferElementKind::Float2,
+            "vec3f" | "Float3" | "Vec3" => BufferElementKind::Float3,
+            "vec4f" | "Float4" | "Vec4" => BufferElementKind::Float4,
+            "mat2x2f" | "Matrix2" | "Float2x2" => BufferElementKind::Matrix2,
+            "mat3x3f" | "Matrix3" | "Float3x3" => BufferElementKind::Matrix3,
+            "mat4x4f" | "Matrix4" | "Float4x4" => BufferElementKind::Matrix4,
+            _ => BufferElementKind::Float,
+        };
+        let writable = match mode {
+            Some("rw") | Some("read_write") | Some("true") => true,
+            Some("r") | Some("read") | Some("false") => false,
+            _ => default_writable,
+        };
+        out.push((name.to_string(), elem_kind, writable));
+    }
+    out
+}
+
+/// Parse a newline-delimited texture binding specification
+/// (`"trail:rw\nsnap:r"`) into `(name, writable)` tuples.
+fn parse_textures_spec(spec: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for raw_line in spec.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, writable) = match line.split_once(':') {
+            Some((n, m)) => {
+                let mode = m.trim();
+                let w = matches!(mode, "rw" | "read_write" | "true");
+                (n.trim(), w)
+            }
+            None => (line, false),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        out.push((name.to_string(), writable));
     }
     out
 }
@@ -1090,6 +1155,29 @@ pub fn validate_render_wgsl_shader(
     }
 }
 
+/// Validate a user WGSL `RenderShader` snippet with custom uniforms and bound
+/// storage buffers (`buffers_spec` lines formatted as `name:wgsl_type`).
+#[wasm_bindgen]
+pub fn validate_render_wgsl_shader_with_bindings(
+    source: &str,
+    uniforms_spec: &str,
+    buffers_spec: &str,
+) -> Option<WgslValidationError> {
+    let uniforms = parse_uniforms_spec(uniforms_spec);
+    let buffers: Vec<(String, BufferElementKind)> = parse_buffers_spec(buffers_spec, false)
+        .into_iter()
+        .map(|(name, kind, _)| (name, kind))
+        .collect();
+    match validate_render_wgsl_with_buffers(source, &uniforms, &buffers) {
+        Ok(()) => None,
+        Err(err) => Some(WgslValidationError {
+            message: err.message,
+            line: err.line.map(|n| n as u32),
+            column: err.column.map(|n| n as u32),
+        }),
+    }
+}
+
 /// Validate a user WGSL `ComputeShader` snippet with `naga` using the exact same
 /// wrapping and built-in helper library as `ComputeShader::new`.
 #[wasm_bindgen]
@@ -1099,6 +1187,28 @@ pub fn validate_compute_wgsl_shader(
 ) -> Option<WgslValidationError> {
     let uniforms = parse_uniforms_spec(uniforms_spec);
     match validate_compute_wgsl(source, &uniforms, &[]) {
+        Ok(()) => None,
+        Err(err) => Some(WgslValidationError {
+            message: err.message,
+            line: err.line.map(|n| n as u32),
+            column: err.column.map(|n| n as u32),
+        }),
+    }
+}
+
+/// Validate a user WGSL `ComputeShader` snippet with custom uniforms, bound
+/// storage buffers (`name:wgsl_type:rw|r`), and bound textures (`name:rw|r`).
+#[wasm_bindgen]
+pub fn validate_compute_wgsl_shader_with_bindings(
+    source: &str,
+    uniforms_spec: &str,
+    buffers_spec: &str,
+    textures_spec: &str,
+) -> Option<WgslValidationError> {
+    let uniforms = parse_uniforms_spec(uniforms_spec);
+    let buffers = parse_buffers_spec(buffers_spec, true);
+    let textures = parse_textures_spec(textures_spec);
+    match validate_compute_wgsl_with_textures(source, &uniforms, &buffers, &textures) {
         Ok(()) => None,
         Err(err) => Some(WgslValidationError {
             message: err.message,

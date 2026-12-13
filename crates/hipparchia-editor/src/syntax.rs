@@ -538,6 +538,9 @@ fn is_wgsl_type(ident: &str) -> bool {
             | "array"
             | "sampler"
             | "texture_2d"
+            | "texture_storage_2d"
+            | "Vertex"
+            | "Varyings"
     )
 }
 
@@ -734,9 +737,7 @@ fn tokenize_rust_line<'a>(line: &'a str, state: &mut LineLexState) -> Vec<(Token
             while i < len
                 && (bytes[i].is_ascii_alphanumeric()
                     || bytes[i] == b'_'
-                    || (bytes[i] == b'.'
-                        && i + 1 < len
-                        && bytes[i + 1].is_ascii_digit()))
+                    || (bytes[i] == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()))
             {
                 i += 1;
             }
@@ -758,7 +759,9 @@ fn tokenize_rust_line<'a>(line: &'a str, state: &mut LineLexState) -> Vec<(Token
                 out.push((TokenKind::MacroOrAttr, &line[start..i]));
             } else {
                 state.shader_call_state = match (state.shader_call_state, ident) {
-                    (_, "PixelShader") => ShaderCallState::SawPixelShader,
+                    (_, "PixelShader" | "RenderShader" | "ComputeShader") => {
+                        ShaderCallState::SawPixelShader
+                    }
                     (ShaderCallState::SawColonColon, "new") => ShaderCallState::SawNew,
                     _ => ShaderCallState::None,
                 };
@@ -894,10 +897,7 @@ fn is_rust_type(ident: &str) -> bool {
         return true;
     }
     // PascalCase types / enums (Sketch, Context, GifMode, Option, Vec, etc.)
-    ident
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_uppercase())
+    ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && ident.chars().any(|c| c.is_ascii_lowercase())
 }
 
@@ -1140,7 +1140,9 @@ mod tests {
             "expected multiple tokenized syntax sections"
         );
         assert!(
-            job.sections.iter().any(|s| s.format.underline != Stroke::NONE),
+            job.sections
+                .iter()
+                .any(|s| s.format.underline != Stroke::NONE),
             "expected diagnostic underline on error span"
         );
         // Every token color in the syntax job must come from the nine-color palette
@@ -1205,7 +1207,9 @@ mod tests {
                 "expected multiple tokenized grayscale sections"
             );
             assert!(
-                job.sections.iter().any(|s| s.format.underline != Stroke::NONE),
+                job.sections
+                    .iter()
+                    .any(|s| s.format.underline != Stroke::NONE),
                 "expected diagnostic underline on error span"
             );
 
@@ -1349,5 +1353,49 @@ mod tests {
         assert_eq!(color_of("vec2f"), s.ty);
         assert_eq!(color_of("0.5"), s.number);
         assert_eq!(color_of("\"#"), s.string);
+    }
+
+    #[test]
+    fn render_and_compute_shader_raw_strings_highlight_wgsl_tokens() {
+        let code = concat!(
+            "let rs = RenderShader::new(r#\"\n",
+            "    // render comment\n",
+            "    struct Varyings { bright: f32 }\n",
+            "    fn vertex(index: u32, instance: u32) -> Vertex {\n",
+            "        return Vertex(vec2f(0.0, 0.0), Varyings(1.0));\n",
+            "    }\n",
+            "\"#);\n",
+            "let cs = ComputeShader::new(r#\"\n",
+            "    // compute comment\n",
+            "    fn main(id: vec3u) {\n",
+            "        let x = hash11(f32(id.x));\n",
+            "    }\n",
+            "\"#);\n",
+        );
+        let palette = MonoPalette::for_mode(true);
+        let s = SyntaxPalette::for_mode(true);
+        let job = build_rust_layout_job(code, &[], palette, true, None, 13.0);
+        assert_eq!(job.text, code);
+
+        let color_of = |needle: &str| {
+            let pos = job.text.find(needle).unwrap();
+            let end = pos + needle.len();
+            job.sections
+                .iter()
+                .find(|sec| {
+                    usize::from(sec.byte_range.start) <= pos
+                        && end <= usize::from(sec.byte_range.end)
+                })
+                .unwrap()
+                .format
+                .color
+        };
+
+        assert_eq!(color_of("// render comment"), s.comment);
+        assert_eq!(color_of("Varyings"), s.ty);
+        assert_eq!(color_of("Vertex"), s.ty);
+        assert_eq!(color_of("return"), s.keyword);
+        assert_eq!(color_of("// compute comment"), s.comment);
+        assert_eq!(color_of("vec3u"), s.ty);
     }
 }

@@ -11,8 +11,11 @@ use crate::diagnostics::{CompilerDiagnostic, DiagnosticSeverity};
 use crate::plugin::{CommandSpec, EditorPlugin, KeybindingSpec, PluginRegistry};
 use crate::theme::{thin_hrule, MonoPalette, FONT_SIZE, SMALL_FONT_SIZE};
 use eframe::egui::{self, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Vec2};
-use hipparchia_core::{validate_wgsl, Texture, UniformValue};
-use std::collections::HashSet;
+use hipparchia_core::{
+    validate_compute_wgsl_with_textures, validate_render_wgsl_with_buffers, validate_wgsl,
+    BufferElementKind, Texture, UniformValue,
+};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const MAX_COMPLETION_ITEMS: usize = 40;
@@ -92,9 +95,20 @@ impl CompletionItem {
     }
 }
 
-/// Extracted `PixelShader::new(...)` WGSL block inside a Rust sketch file.
+/// Which Hipparchia shader constructor owns a [`WgslShaderBlock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WgslShaderKind {
+    Pixel,
+    Render,
+    Compute,
+}
+
+/// Extracted `PixelShader::new(...)`, `RenderShader::new(...)`, or
+/// `ComputeShader::new(...)` WGSL block inside a Rust sketch file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WgslShaderBlock {
+    /// Shader kind (`Pixel`, `Render`, or `Compute`).
+    pub kind: WgslShaderKind,
     /// Byte offset where the WGSL string content begins (immediately after opening `"`).
     pub content_start: usize,
     /// Byte offset where the WGSL string content ends (at closing `"`).
@@ -103,9 +117,9 @@ pub struct WgslShaderBlock {
     pub start_line: usize,
     /// 1-based char column in the Rust file where `content_start` lives.
     pub start_col: usize,
-    /// 1-based line of `PixelShader::new`.
+    /// 1-based line of `PixelShader::new` / `RenderShader::new` / `ComputeShader::new`.
     pub call_line: usize,
-    /// 1-based char column of `PixelShader::new`.
+    /// 1-based char column of `PixelShader::new` / `RenderShader::new` / `ComputeShader::new`.
     pub call_col: usize,
     /// Whether this block came from a raw string (`r#*"..."#*`).
     pub is_raw: bool,
@@ -115,6 +129,12 @@ pub struct WgslShaderBlock {
     /// `wgsl_type` is `"f32"`, `"vec2f"`, `"vec3f"`, `"vec4f"`, `"mat2x2f"`,
     /// `"mat3x3f"`, `"mat4x4f"`, or `"texture_2d<f32>"`.
     pub uniforms: Vec<(String, String)>,
+    /// Storage buffers declared with `.buffer(...)` / `.buffer_read(...)`:
+    /// `(name, wgsl_elem_type, writable)`.
+    pub buffers: Vec<(String, String, bool)>,
+    /// Textures declared with `ComputeShader::texture(...)` / `.texture_read(...)`:
+    /// `(name, writable)`.
+    pub textures: Vec<(String, bool)>,
 }
 
 /// Field declared on a user `struct`.
@@ -174,6 +194,9 @@ pub struct BufferScan {
     pub enums: Vec<UserEnumInfo>,
     pub fns: Vec<UserFnInfo>,
     pub locals: Vec<LocalBindingInfo>,
+    /// Inferred WGSL element type (`"f32"`, `"vec4f"`, etc.) for `Buffer` bindings,
+    /// keyed by `"self.<field>"`, `"<field>"`, or `"<local>"`.
+    pub buffer_elem_types: HashMap<String, String>,
 }
 
 /// Completion query result anchored to `[replace_start_char..replace_end_char]`.
@@ -297,7 +320,9 @@ impl AutocompleteState {
         if !self.is_open() {
             return None;
         }
-        let idx = index_override.unwrap_or(self.selected).min(self.items.len() - 1);
+        let idx = index_override
+            .unwrap_or(self.selected)
+            .min(self.items.len() - 1);
         let item = self.items[idx].clone();
         let start_byte = char_to_byte_index(code, self.replace_start_char);
         let end_byte = char_to_byte_index(code, self.replace_end_char);
@@ -330,9 +355,18 @@ impl AutocompleteState {
     }
 }
 
-type CachedWgslBlock = (String, Vec<(String, String)>, Option<CompilerDiagnostic>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedWgslKey {
+    kind: WgslShaderKind,
+    wgsl_source: String,
+    uniforms: Vec<(String, String)>,
+    buffers: Vec<(String, String, bool)>,
+    textures: Vec<(String, bool)>,
+}
 
-/// Debounced, cached live WGSL shader checker backed by `hipparchia_core::validate_wgsl`.
+type CachedWgslBlock = (CachedWgslKey, Option<CompilerDiagnostic>);
+
+/// Debounced, cached live WGSL shader checker backed by `hipparchia_core` validators.
 #[derive(Debug, Default)]
 pub struct LiveWgslChecker {
     dirty_since: Option<Instant>,
@@ -416,15 +450,23 @@ fn validate_wgsl_in_rust_source(
     let mut diags = Vec::new();
 
     for (idx, block) in blocks.iter().enumerate() {
+        let key = CachedWgslKey {
+            kind: block.kind,
+            wgsl_source: block.wgsl_source.clone(),
+            uniforms: block.uniforms.clone(),
+            buffers: block.buffers.clone(),
+            textures: block.textures.clone(),
+        };
+
         // Skip empty placeholder strings while user is just opening r#""#
         if block.wgsl_source.trim().is_empty() {
-            next_cache.push((block.wgsl_source.clone(), block.uniforms.clone(), None));
+            next_cache.push((key, None));
             continue;
         }
 
-        // Reuse cached validation result if WGSL text + uniforms + start position are unchanged
-        let cached_hit = cache.get(idx).and_then(|(prev_src, prev_unif, prev_diag)| {
-            if prev_src == &block.wgsl_source && prev_unif == &block.uniforms {
+        // Reuse cached validation result if WGSL text + bindings are unchanged
+        let cached_hit = cache.get(idx).and_then(|(prev_key, prev_diag)| {
+            if prev_key == &key {
                 Some(prev_diag.clone())
             } else {
                 None
@@ -432,10 +474,6 @@ fn validate_wgsl_in_rust_source(
         });
 
         let diag = if let Some(prev) = cached_hit {
-            // Re-map line offset only if lines shifted above this block — simplest to just
-            // validate when source changed, or re-check if line shifted. Because `check_now`
-            // already compares whole `code`, if a line shifted above we can just validate cleanly
-            // when `prev` is Some, and skip naga completely when `prev` is None (valid shader!).
             if prev.is_none() {
                 None
             } else {
@@ -448,14 +486,29 @@ fn validate_wgsl_in_rust_source(
         if let Some(d) = &diag {
             diags.push(d.clone());
         }
-        next_cache.push((block.wgsl_source.clone(), block.uniforms.clone(), diag));
+        next_cache.push((key, diag));
     }
 
     *cache = next_cache;
     diags
 }
 
-fn validate_single_block(block: &WgslShaderBlock, rust_lines: &[&str]) -> Option<CompilerDiagnostic> {
+fn wgsl_elem_type_to_buffer_kind(ty: &str) -> BufferElementKind {
+    match ty {
+        "vec2f" => BufferElementKind::Float2,
+        "vec3f" => BufferElementKind::Float3,
+        "vec4f" => BufferElementKind::Float4,
+        "mat2x2f" => BufferElementKind::Matrix2,
+        "mat3x3f" => BufferElementKind::Matrix3,
+        "mat4x4f" => BufferElementKind::Matrix4,
+        _ => BufferElementKind::Float,
+    }
+}
+
+fn validate_single_block(
+    block: &WgslShaderBlock,
+    rust_lines: &[&str],
+) -> Option<CompilerDiagnostic> {
     let uniforms: Vec<(String, UniformValue)> = block
         .uniforms
         .iter()
@@ -474,10 +527,38 @@ fn validate_single_block(block: &WgslShaderBlock, rust_lines: &[&str]) -> Option
         })
         .collect();
 
-    match validate_wgsl(&block.wgsl_source, &uniforms) {
+    let result = match block.kind {
+        WgslShaderKind::Pixel => validate_wgsl(&block.wgsl_source, &uniforms),
+        WgslShaderKind::Render => {
+            let buffers: Vec<(String, BufferElementKind)> = block
+                .buffers
+                .iter()
+                .map(|(name, ty, _)| (name.clone(), wgsl_elem_type_to_buffer_kind(ty)))
+                .collect();
+            validate_render_wgsl_with_buffers(&block.wgsl_source, &uniforms, &buffers)
+        }
+        WgslShaderKind::Compute => {
+            let buffers: Vec<(String, BufferElementKind, bool)> = block
+                .buffers
+                .iter()
+                .map(|(name, ty, writable)| {
+                    (name.clone(), wgsl_elem_type_to_buffer_kind(ty), *writable)
+                })
+                .collect();
+            validate_compute_wgsl_with_textures(
+                &block.wgsl_source,
+                &uniforms,
+                &buffers,
+                &block.textures,
+            )
+        }
+    };
+
+    match result {
         Ok(()) => None,
         Err(err) => {
-            let (rust_line, rust_col) = map_wgsl_error_to_rust_line_col(block, err.line, err.column);
+            let (rust_line, rust_col) =
+                map_wgsl_error_to_rust_line_col(block, err.line, err.column);
             let col_end = compute_token_span_end(rust_lines, rust_line, rust_col);
             Some(CompilerDiagnostic {
                 severity: DiagnosticSeverity::Error,
@@ -763,8 +844,8 @@ pub fn scan_buffer(source: &str) -> BufferScan {
 
     let tok_text = |idx: usize| -> &str { &source[toks[idx].start..toks[idx].end] };
 
-    // Pass 2: Scan structs, enums, impl blocks, fns, and local bindings first so
-    // WGSL `.uniform(...)` type inference can resolve struct fields and locals.
+    // Pass 2: Scan structs, enums, impl blocks, fns, local bindings, and Buffer element types
+    // first so WGSL `.uniform(...)` / `.buffer(...)` type inference can resolve fields and locals.
     let mut brace_depth = 0usize;
     let mut impl_stack: Vec<(usize, String)> = Vec::new();
     let mut seen_locals: HashSet<String> = HashSet::new();
@@ -866,8 +947,7 @@ pub fn scan_buffer(source: &str) -> BufferScan {
                             te += 1;
                         }
                         if te > f + 2 {
-                            let ty_str =
-                                compact_ws(&source[ty_start..toks[te - 1].end]);
+                            let ty_str = compact_ws(&source[ty_start..toks[te - 1].end]);
                             let receiver_kind = classify_receiver_type(&ty_str);
                             fields.push(StructFieldInfo {
                                 name: fname,
@@ -1116,7 +1196,7 @@ pub fn scan_buffer(source: &str) -> BufferScan {
                         }
                     }
                 }
-                if ty_str.is_empty() && k < toks.len() && toks[k].kind == TokKind::Eq {
+                if k < toks.len() && toks[k].kind == TokKind::Eq {
                     let rhs_start = toks.get(k + 1).map(|t| t.start);
                     let mut r = k + 1;
                     while r < toks.len() && toks[r].kind != TokKind::Semi {
@@ -1125,7 +1205,15 @@ pub fn scan_buffer(source: &str) -> BufferScan {
                     if let Some(rs) = rhs_start {
                         if r > k + 1 {
                             let rhs = &source[rs..toks[r - 1].end];
-                            ty_str = infer_rust_expr_type(rhs, &scan.fns).unwrap_or_default();
+                            if ty_str.is_empty() {
+                                ty_str = infer_rust_expr_type(rhs, &scan.fns).unwrap_or_default();
+                            }
+                            if let Some(elem_ty) =
+                                infer_buffer_constructor_elem_type(rhs, &scan.locals)
+                            {
+                                scan.buffer_elem_types
+                                    .insert(vname.clone(), elem_ty.to_string());
+                            }
                         }
                     }
                 }
@@ -1140,6 +1228,44 @@ pub fn scan_buffer(source: &str) -> BufferScan {
             }
             idx += 1;
             continue;
+        }
+
+        // `self.<field> = Buffer::new::<T>(...)` / `Buffer::from_slice(...)`
+        if word == "self"
+            && idx + 4 < toks.len()
+            && toks[idx + 1].kind == TokKind::Dot
+            && toks[idx + 2].kind == TokKind::Ident
+            && toks[idx + 3].kind == TokKind::Eq
+        {
+            let fname = tok_text(idx + 2);
+            let rhs_start = toks[idx + 4].start;
+            let mut r = idx + 4;
+            while r < toks.len() && toks[r].kind != TokKind::Semi {
+                r += 1;
+            }
+            if r > idx + 4 {
+                let rhs = &source[rhs_start..toks[r - 1].end];
+                if let Some(elem_ty) = infer_buffer_constructor_elem_type(rhs, &scan.locals) {
+                    scan.buffer_elem_types
+                        .insert(format!("self.{fname}"), elem_ty.to_string());
+                    scan.buffer_elem_types
+                        .entry(fname.to_string())
+                        .or_insert_with(|| elem_ty.to_string());
+                }
+            }
+        } else if idx + 2 < toks.len() && toks[idx + 1].kind == TokKind::Eq {
+            let rhs_start = toks[idx + 2].start;
+            let mut r = idx + 2;
+            while r < toks.len() && toks[r].kind != TokKind::Semi {
+                r += 1;
+            }
+            if r > idx + 2 {
+                let rhs = &source[rhs_start..toks[r - 1].end];
+                if let Some(elem_ty) = infer_buffer_constructor_elem_type(rhs, &scan.locals) {
+                    scan.buffer_elem_types
+                        .insert(word.to_string(), elem_ty.to_string());
+                }
+            }
         }
 
         // `for ident in ...`
@@ -1157,169 +1283,318 @@ pub fn scan_buffer(source: &str) -> BufferScan {
         idx += 1;
     }
 
-    // Pass 3: Extract PixelShader::new(<string>) + chained .uniform("name", expr)
+    // Pass 3: Extract `PixelShader::new`, `RenderShader::new`, and `ComputeShader::new`
+    // blocks along with chained `.uniform` / `.buffer` / `.buffer_read` / `.texture` /
+    // `.texture_read` / `.highlight` calls.
+    let mut block_owners: Vec<Option<String>> = Vec::new();
     let mut t = 0usize;
     while t < toks.len() {
-        if toks[t].kind == TokKind::Ident
-            && tok_text(t) == "PixelShader"
-            && t + 4 < toks.len()
-            && toks[t + 1].kind == TokKind::ColonColon
-            && toks[t + 2].kind == TokKind::Ident
-            && tok_text(t + 2) == "new"
-            && toks[t + 3].kind == TokKind::LParen
-            && toks[t + 4].kind == TokKind::StringLit
-        {
-            let str_tok = &toks[t + 4];
-            if let Some((content_start, content_end, is_raw, wgsl_source)) =
-                extract_string_literal_contents(source, str_tok.start, str_tok.end)
+        let shader_kind = if toks[t].kind == TokKind::Ident {
+            match tok_text(t) {
+                "PixelShader" => Some(WgslShaderKind::Pixel),
+                "RenderShader" => Some(WgslShaderKind::Render),
+                "ComputeShader" => Some(WgslShaderKind::Compute),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(shader_kind) = shader_kind {
+            if t + 4 < toks.len()
+                && toks[t + 1].kind == TokKind::ColonColon
+                && toks[t + 2].kind == TokKind::Ident
+                && tok_text(t + 2) == "new"
+                && toks[t + 3].kind == TokKind::LParen
+                && toks[t + 4].kind == TokKind::StringLit
             {
-                let (call_line, call_col) = byte_to_line_col(toks[t].start);
-                let (start_line, start_col) = byte_to_line_col(content_start);
-
-                // Find matching `)` for PixelShader::new(...)
-                let mut after = t + 5;
-                while after < toks.len() && toks[after].kind != TokKind::RParen {
-                    after += 1;
-                }
-                if after < toks.len() {
-                    after += 1; // step past `)`
-                }
-
-                // Collect chained `.uniform("name", value_expr)` calls
-                let mut uniforms = Vec::new();
-                while after + 3 < toks.len()
-                    && toks[after].kind == TokKind::Dot
-                    && toks[after + 1].kind == TokKind::Ident
-                    && tok_text(after + 1) == "uniform"
-                    && toks[after + 2].kind == TokKind::LParen
+                let str_tok = &toks[t + 4];
+                if let Some((content_start, content_end, is_raw, wgsl_source)) =
+                    extract_string_literal_contents(source, str_tok.start, str_tok.end)
                 {
-                    let call_byte = toks[after].start;
-                    let mut p = after + 3;
-                    let mut depth = 1usize;
-                    let arg_start = p;
-                    let mut comma_pos = None;
-                    let mut call_end = toks.len();
-                    while p < toks.len() && depth > 0 {
-                        match toks[p].kind {
-                            TokKind::LParen => depth += 1,
-                            TokKind::RParen => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    call_end = p;
-                                    break;
-                                }
-                            }
-                            TokKind::Comma if depth == 1 && comma_pos.is_none() => {
-                                comma_pos = Some(p);
-                            }
+                    let (call_line, call_col) = byte_to_line_col(toks[t].start);
+                    let (start_line, start_col) = byte_to_line_col(content_start);
+
+                    // Record optional assignment target (`self.shader = ...` or `let s = ...`)
+                    // so imperative `.add_uniform` / `.add_buffer` / `.add_texture` calls can
+                    // attach to the exact shader even when a sketch has multiple shaders.
+                    let owner = if t >= 2 && toks[t - 1].kind == TokKind::Eq {
+                        if t >= 4
+                            && toks[t - 4].kind == TokKind::Ident
+                            && tok_text(t - 4) == "self"
+                            && toks[t - 3].kind == TokKind::Dot
+                            && toks[t - 2].kind == TokKind::Ident
+                        {
+                            Some(format!("self.{}", tok_text(t - 2)))
+                        } else if toks[t - 2].kind == TokKind::Ident {
+                            Some(tok_text(t - 2).to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    // Find matching `)` for `<Shader>::new(...)`
+                    let mut after = t + 4;
+                    let mut new_depth = 1usize;
+                    while after < toks.len() && new_depth > 0 {
+                        match toks[after].kind {
+                            TokKind::LParen => new_depth += 1,
+                            TokKind::RParen => new_depth -= 1,
                             _ => {}
                         }
-                        p += 1;
+                        after += 1;
                     }
-                    if arg_start < call_end && toks[arg_start].kind == TokKind::StringLit {
-                        if let Some((_, _, _, u_name)) = extract_string_literal_contents(
-                            source,
-                            toks[arg_start].start,
-                            toks[arg_start].end,
+
+                    // Collect chained `.uniform`, `.buffer`, `.buffer_read`, `.texture`,
+                    // `.texture_read`, `.highlight` calls in any order.
+                    let mut uniforms = Vec::new();
+                    let mut buffers = Vec::new();
+                    let mut textures = Vec::new();
+                    while after + 2 < toks.len()
+                        && toks[after].kind == TokKind::Dot
+                        && toks[after + 1].kind == TokKind::Ident
+                        && toks[after + 2].kind == TokKind::LParen
+                    {
+                        let method = tok_text(after + 1);
+                        if !matches!(
+                            method,
+                            "uniform"
+                                | "buffer"
+                                | "buffer_read"
+                                | "texture"
+                                | "texture_read"
+                                | "highlight"
                         ) {
-                            let wgsl_ty = if let Some(c) = comma_pos {
-                                if c + 1 < call_end {
-                                    let expr = &source[toks[c + 1].start..toks[call_end - 1].end];
-                                    infer_uniform_wgsl_type(expr, call_byte, &scan)
-                                } else {
-                                    "f32"
+                            break;
+                        }
+                        let call_byte = toks[after].start;
+                        let mut p = after + 3;
+                        let mut depth = 1usize;
+                        let arg_start = p;
+                        let mut comma_pos = None;
+                        let mut call_end = toks.len();
+                        while p < toks.len() && depth > 0 {
+                            match toks[p].kind {
+                                TokKind::LParen => depth += 1,
+                                TokKind::RParen => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        call_end = p;
+                                        break;
+                                    }
                                 }
-                            } else {
-                                "f32"
-                            };
-                            if !u_name.is_empty() && !uniforms.iter().any(|(n, _)| n == &u_name) {
-                                uniforms.push((u_name, wgsl_ty.to_string()));
+                                TokKind::Comma if depth == 1 && comma_pos.is_none() => {
+                                    comma_pos = Some(p);
+                                }
+                                _ => {}
+                            }
+                            p += 1;
+                        }
+                        if method != "highlight"
+                            && arg_start < call_end
+                            && toks[arg_start].kind == TokKind::StringLit
+                        {
+                            if let Some((_, _, _, b_name)) = extract_string_literal_contents(
+                                source,
+                                toks[arg_start].start,
+                                toks[arg_start].end,
+                            ) {
+                                let expr = if let Some(c) = comma_pos {
+                                    if c + 1 < call_end {
+                                        &source[toks[c + 1].start..toks[call_end - 1].end]
+                                    } else {
+                                        ""
+                                    }
+                                } else {
+                                    ""
+                                };
+                                if !b_name.is_empty() {
+                                    match method {
+                                        "uniform" => {
+                                            let wgsl_ty =
+                                                infer_uniform_wgsl_type(expr, call_byte, &scan);
+                                            if !uniforms.iter().any(|(n, _)| n == &b_name) {
+                                                uniforms.push((b_name, wgsl_ty.to_string()));
+                                            }
+                                        }
+                                        "buffer" | "buffer_read" => {
+                                            let writable = shader_kind == WgslShaderKind::Compute
+                                                && method == "buffer";
+                                            let elem_ty = infer_buffer_elem_wgsl_type(expr, &scan);
+                                            if !buffers.iter().any(|(n, _, _)| n == &b_name) {
+                                                buffers.push((
+                                                    b_name,
+                                                    elem_ty.to_string(),
+                                                    writable,
+                                                ));
+                                            }
+                                        }
+                                        "texture" | "texture_read" => {
+                                            let writable = method == "texture";
+                                            if !textures.iter().any(|(n, _)| n == &b_name) {
+                                                textures.push((b_name, writable));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
                         }
+                        after = if call_end < toks.len() {
+                            call_end + 1
+                        } else {
+                            toks.len()
+                        };
                     }
-                    after = if call_end < toks.len() {
-                        call_end + 1
-                    } else {
-                        toks.len()
-                    };
-                }
 
-                scan.wgsl_blocks.push(WgslShaderBlock {
-                    content_start,
-                    content_end,
-                    start_line,
-                    start_col,
-                    call_line,
-                    call_col,
-                    is_raw,
-                    wgsl_source,
-                    uniforms,
-                });
+                    scan.wgsl_blocks.push(WgslShaderBlock {
+                        kind: shader_kind,
+                        content_start,
+                        content_end,
+                        start_line,
+                        start_col,
+                        call_line,
+                        call_col,
+                        is_raw,
+                        wgsl_source,
+                        uniforms,
+                        buffers,
+                        textures,
+                    });
+                    block_owners.push(owner);
+                }
             }
         }
         t += 1;
     }
 
-    // Also attach `.add_uniform("name", expr)` calls if there is a single shader block
-    if scan.wgsl_blocks.len() == 1 {
-        let mut extra_uniforms: Vec<(String, String)> = Vec::new();
+    // Attach imperative `.add_uniform` / `.add_buffer` / `.add_buffer_read` /
+    // `.add_texture` / `.add_texture_read` calls to matching shader blocks.
+    if !scan.wgsl_blocks.is_empty() {
+        let mut extra_uniforms: Vec<(usize, String, String)> = Vec::new();
+        let mut extra_buffers: Vec<(usize, String, String, bool)> = Vec::new();
+        let mut extra_textures: Vec<(usize, String, bool)> = Vec::new();
+
         let mut k = 0usize;
         while k + 4 < toks.len() {
             if toks[k].kind == TokKind::Dot
                 && toks[k + 1].kind == TokKind::Ident
-                && tok_text(k + 1) == "add_uniform"
                 && toks[k + 2].kind == TokKind::LParen
                 && toks[k + 3].kind == TokKind::StringLit
             {
-                let call_byte = toks[k].start;
-                let mut p = k + 3;
-                let mut depth = 1usize;
-                let mut comma_pos = None;
-                let mut call_end = toks.len();
-                while p < toks.len() && depth > 0 {
-                    match toks[p].kind {
-                        TokKind::LParen => depth += 1,
-                        TokKind::RParen => {
-                            depth -= 1;
-                            if depth == 0 {
-                                call_end = p;
-                                break;
+                let method = tok_text(k + 1);
+                if matches!(
+                    method,
+                    "add_uniform"
+                        | "add_buffer"
+                        | "add_buffer_read"
+                        | "add_texture"
+                        | "add_texture_read"
+                ) {
+                    let receiver = if k >= 3
+                        && toks[k - 3].kind == TokKind::Ident
+                        && tok_text(k - 3) == "self"
+                        && toks[k - 2].kind == TokKind::Dot
+                        && toks[k - 1].kind == TokKind::Ident
+                    {
+                        Some(format!("self.{}", tok_text(k - 1)))
+                    } else if k >= 1 && toks[k - 1].kind == TokKind::Ident {
+                        Some(tok_text(k - 1).to_string())
+                    } else {
+                        None
+                    };
+                    let target_idx = receiver
+                        .as_deref()
+                        .and_then(|r| block_owners.iter().position(|o| o.as_deref() == Some(r)))
+                        .or_else(|| (scan.wgsl_blocks.len() == 1).then_some(0));
+
+                    if let Some(b_idx) = target_idx {
+                        let call_byte = toks[k].start;
+                        let mut p = k + 3;
+                        let mut depth = 1usize;
+                        let mut comma_pos = None;
+                        let mut call_end = toks.len();
+                        while p < toks.len() && depth > 0 {
+                            match toks[p].kind {
+                                TokKind::LParen => depth += 1,
+                                TokKind::RParen => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        call_end = p;
+                                        break;
+                                    }
+                                }
+                                TokKind::Comma if depth == 1 && comma_pos.is_none() => {
+                                    comma_pos = Some(p);
+                                }
+                                _ => {}
+                            }
+                            p += 1;
+                        }
+                        if let Some((_, _, _, b_name)) = extract_string_literal_contents(
+                            source,
+                            toks[k + 3].start,
+                            toks[k + 3].end,
+                        ) {
+                            let expr = if let Some(c) = comma_pos {
+                                if c + 1 < call_end {
+                                    &source[toks[c + 1].start..toks[call_end - 1].end]
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            };
+                            if !b_name.is_empty() {
+                                match method {
+                                    "add_uniform" => {
+                                        let wgsl_ty =
+                                            infer_uniform_wgsl_type(expr, call_byte, &scan);
+                                        extra_uniforms.push((b_idx, b_name, wgsl_ty.to_string()));
+                                    }
+                                    "add_buffer" | "add_buffer_read" => {
+                                        let writable = scan.wgsl_blocks[b_idx].kind
+                                            == WgslShaderKind::Compute
+                                            && method == "add_buffer";
+                                        let elem_ty = infer_buffer_elem_wgsl_type(expr, &scan);
+                                        extra_buffers.push((
+                                            b_idx,
+                                            b_name,
+                                            elem_ty.to_string(),
+                                            writable,
+                                        ));
+                                    }
+                                    "add_texture" | "add_texture_read" => {
+                                        let writable = method == "add_texture";
+                                        extra_textures.push((b_idx, b_name, writable));
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
-                        TokKind::Comma if depth == 1 && comma_pos.is_none() => {
-                            comma_pos = Some(p);
-                        }
-                        _ => {}
-                    }
-                    p += 1;
-                }
-                if let Some((_, _, _, u_name)) =
-                    extract_string_literal_contents(source, toks[k + 3].start, toks[k + 3].end)
-                {
-                    let wgsl_ty = if let Some(c) = comma_pos {
-                        if c + 1 < call_end {
-                            infer_uniform_wgsl_type(
-                                &source[toks[c + 1].start..toks[call_end - 1].end],
-                                call_byte,
-                                &scan,
-                            )
-                        } else {
-                            "f32"
-                        }
-                    } else {
-                        "f32"
-                    };
-                    if !u_name.is_empty() {
-                        extra_uniforms.push((u_name, wgsl_ty.to_string()));
                     }
                 }
             }
             k += 1;
         }
-        let ulist = &mut scan.wgsl_blocks[0].uniforms;
-        for (u_name, wgsl_ty) in extra_uniforms {
+
+        for (b_idx, u_name, wgsl_ty) in extra_uniforms {
+            let ulist = &mut scan.wgsl_blocks[b_idx].uniforms;
             if !ulist.iter().any(|(n, _)| n == &u_name) {
                 ulist.push((u_name, wgsl_ty));
+            }
+        }
+        for (b_idx, b_name, elem_ty, writable) in extra_buffers {
+            let blist = &mut scan.wgsl_blocks[b_idx].buffers;
+            if !blist.iter().any(|(n, _, _)| n == &b_name) {
+                blist.push((b_name, elem_ty, writable));
+            }
+        }
+        for (b_idx, t_name, writable) in extra_textures {
+            let tlist = &mut scan.wgsl_blocks[b_idx].textures;
+            if !tlist.iter().any(|(n, _)| n == &t_name) {
+                tlist.push((t_name, writable));
             }
         }
     }
@@ -1459,6 +1734,33 @@ fn strip_balanced_parens(s: &str) -> Option<&str> {
     (depth == 0).then(|| &s[1..s.len() - 1])
 }
 
+fn strip_expr_wrappers(expr: &str) -> &str {
+    let mut trimmed = expr.trim().trim_end_matches(',').trim();
+    for _ in 0..8 {
+        let prev = trimmed;
+        if let Some(rest) = trimmed.strip_prefix('&') {
+            trimmed = rest.trim_start();
+            if let Some(after_mut) = trimmed.strip_prefix("mut") {
+                if after_mut.starts_with(|c: char| c.is_whitespace() || c == '(') {
+                    trimmed = after_mut.trim_start();
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix('*') {
+            trimmed = rest.trim_start();
+        } else if let Some(inner) = strip_balanced_parens(trimmed) {
+            trimmed = inner.trim();
+        } else if let Some(rest) = trimmed.strip_prefix("UniformValue::from") {
+            if let Some(inner) = strip_balanced_parens(rest.trim()) {
+                trimmed = inner.trim();
+            }
+        }
+        if trimmed == prev {
+            break;
+        }
+    }
+    trimmed
+}
+
 fn rust_type_to_wgsl_uniform_type(ty: &str) -> Option<&'static str> {
     let clean = ty
         .trim()
@@ -1490,6 +1792,132 @@ fn rust_type_to_wgsl_uniform_type(ty: &str) -> Option<&'static str> {
         "f32" | "Float" => Some("f32"),
         _ => None,
     }
+}
+
+fn rust_buffer_elem_to_wgsl(ty: &str) -> Option<&'static str> {
+    match rust_type_to_wgsl_uniform_type(ty) {
+        Some("texture_2d<f32>") | None => None,
+        other => other,
+    }
+}
+
+fn extract_turbofish_type<'a>(expr: &'a str, prefix: &str) -> Option<&'a str> {
+    let pos = expr.find(prefix)?;
+    let rest = &expr[pos + prefix.len()..];
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix("::<")?;
+    let mut depth = 1usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(rest[..idx].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn infer_buffer_constructor_elem_type(
+    rhs: &str,
+    locals: &[LocalBindingInfo],
+) -> Option<&'static str> {
+    let trimmed = strip_expr_wrappers(rhs);
+    let trimmed = trimmed
+        .strip_suffix(".clone()")
+        .map_or(trimmed, str::trim_end);
+    if !trimmed.contains("Buffer::") {
+        return None;
+    }
+    if let Some(ty) = extract_turbofish_type(trimmed, "Buffer::new")
+        .or_else(|| extract_turbofish_type(trimmed, "Buffer::from_slice"))
+    {
+        if let Some(wgsl_ty) = rust_buffer_elem_to_wgsl(ty) {
+            return Some(wgsl_ty);
+        }
+    }
+    // Check `Buffer::from_slice(&[Float4::new(...), ...])` or `&local_slice`
+    if let Some(pos) = trimmed.find("Buffer::from_slice") {
+        let rest = &trimmed[pos + "Buffer::from_slice".len()..];
+        if let Some(open) = rest.find('(') {
+            let args = rest[open + 1..].trim().trim_end_matches(')').trim();
+            for (needle, wgsl_ty) in [
+                ("Matrix4::", "mat4x4f"),
+                ("Float4x4::", "mat4x4f"),
+                ("Matrix3::", "mat3x3f"),
+                ("Float3x3::", "mat3x3f"),
+                ("Matrix2::", "mat2x2f"),
+                ("Float2x2::", "mat2x2f"),
+                ("Float4::", "vec4f"),
+                ("Vec4::", "vec4f"),
+                ("Float3::", "vec3f"),
+                ("Vec3::", "vec3f"),
+                ("Float2::", "vec2f"),
+                ("Vec2::", "vec2f"),
+                ("Float::", "f32"),
+            ] {
+                if args.contains(needle) {
+                    return Some(wgsl_ty);
+                }
+            }
+            let arg_base = strip_expr_wrappers(args);
+            if is_simple_ident(arg_base) {
+                if let Some(loc) = locals.iter().find(|l| l.name == arg_base) {
+                    if let Some(inner) = loc
+                        .ty
+                        .split_once('<')
+                        .and_then(|(_, after)| after.rsplit_once('>').map(|(i, _)| i))
+                        .or_else(|| loc.ty.strip_prefix('[').and_then(|s| s.split(';').next()))
+                    {
+                        if let Some(wgsl_ty) = rust_buffer_elem_to_wgsl(inner) {
+                            return Some(wgsl_ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn infer_buffer_elem_wgsl_type(expr: &str, scan: &BufferScan) -> &'static str {
+    if let Some(ty) = infer_buffer_constructor_elem_type(expr, &scan.locals) {
+        return ty;
+    }
+    let trimmed = strip_expr_wrappers(expr);
+    let base = trimmed
+        .strip_suffix(".clone()")
+        .map_or(trimmed, str::trim_end);
+    let normalized: String = base.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(found) = scan.buffer_elem_types.get(&normalized) {
+        return match found.as_str() {
+            "vec2f" => "vec2f",
+            "vec3f" => "vec3f",
+            "vec4f" => "vec4f",
+            "mat2x2f" => "mat2x2f",
+            "mat3x3f" => "mat3x3f",
+            "mat4x4f" => "mat4x4f",
+            _ => "f32",
+        };
+    }
+    if let Some((_, field)) = normalized.rsplit_once('.') {
+        if let Some(found) = scan.buffer_elem_types.get(field) {
+            return match found.as_str() {
+                "vec2f" => "vec2f",
+                "vec3f" => "vec3f",
+                "vec4f" => "vec4f",
+                "mat2x2f" => "mat2x2f",
+                "mat3x3f" => "mat3x3f",
+                "mat4x4f" => "mat4x4f",
+                _ => "f32",
+            };
+        }
+    }
+    "f32"
 }
 
 fn infer_array_literal_wgsl_type(trimmed: &str) -> Option<&'static str> {
@@ -1578,30 +2006,7 @@ fn infer_constructor_wgsl_type(trimmed: &str) -> Option<&'static str> {
 }
 
 fn infer_uniform_wgsl_type(expr: &str, call_byte: usize, scan: &BufferScan) -> &'static str {
-    let mut trimmed = expr.trim().trim_end_matches(',').trim();
-
-    for _ in 0..8 {
-        let prev = trimmed;
-        if let Some(rest) = trimmed.strip_prefix('&') {
-            trimmed = rest.trim_start();
-            if let Some(after_mut) = trimmed.strip_prefix("mut") {
-                if after_mut.starts_with(|c: char| c.is_whitespace() || c == '(') {
-                    trimmed = after_mut.trim_start();
-                }
-            }
-        } else if let Some(rest) = trimmed.strip_prefix('*') {
-            trimmed = rest.trim_start();
-        } else if let Some(inner) = strip_balanced_parens(trimmed) {
-            trimmed = inner.trim();
-        } else if let Some(rest) = trimmed.strip_prefix("UniformValue::from") {
-            if let Some(inner) = strip_balanced_parens(rest.trim()) {
-                trimmed = inner.trim();
-            }
-        }
-        if trimmed == prev {
-            break;
-        }
-    }
+    let trimmed = strip_expr_wrappers(expr);
 
     if let Some(wgsl_ty) = infer_constructor_wgsl_type(trimmed) {
         return wgsl_ty;
@@ -1721,29 +2126,39 @@ fn classify_receiver_type(ty: &str) -> Option<String> {
     let clean = ty
         .trim()
         .trim_start_matches('&')
+        .trim()
         .trim_start_matches("mut ")
         .trim();
     if clean.is_empty() {
         return None;
     }
-    if (clean.starts_with("List<") || clean.starts_with("Vec<"))
-        && clean.contains("dyn Thing")
-    {
+    if (clean.starts_with("List<") || clean.starts_with("Vec<")) && clean.contains("dyn Thing") {
         return Some("ThingList".to_string());
     }
     if clean.starts_with("List<") || clean.starts_with("Vec<") || clean == "List" || clean == "Vec"
     {
         return Some("List".to_string());
     }
-    if clean == "PixelShader" || clean.ends_with("::PixelShader") {
-        return Some("PixelShader".to_string());
-    }
+    let last_seg = clean.rsplit("::").next().unwrap_or(clean).trim();
+    let canonical = match last_seg {
+        "PixelShader" => return Some("PixelShader".to_string()),
+        "RenderShader" => return Some("RenderShader".to_string()),
+        "ComputeShader" => return Some("ComputeShader".to_string()),
+        "Buffer" => return Some("Buffer".to_string()),
+        "Texture" => return Some("Texture".to_string()),
+        "Float" => return Some("Float".to_string()),
+        "Float2" | "Vec2" => return Some("Float2".to_string()),
+        "Float3" | "Vec3" => return Some("Float3".to_string()),
+        "Float4" | "Vec4" => return Some("Float4".to_string()),
+        "Matrix2" | "Float2x2" => return Some("Matrix2".to_string()),
+        "Matrix3" | "Float3x3" => return Some("Matrix3".to_string()),
+        "Matrix4" | "Float4x4" => return Some("Matrix4".to_string()),
+        _ => last_seg,
+    };
     // User struct name (PascalCase)
-    let base = clean.split('<').next().unwrap_or(clean).trim();
+    let base = canonical.split('<').next().unwrap_or(canonical).trim();
     if base.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        && base
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
         return Some(base.to_string());
     }
@@ -1754,6 +2169,15 @@ fn infer_rust_expr_type(rhs: &str, fns: &[UserFnInfo]) -> Option<String> {
     let t = rhs.trim();
     if t.starts_with("PixelShader::") {
         return Some("PixelShader".to_string());
+    }
+    if t.starts_with("RenderShader::") {
+        return Some("RenderShader".to_string());
+    }
+    if t.starts_with("ComputeShader::") {
+        return Some("ComputeShader".to_string());
+    }
+    if t.starts_with("Buffer::") {
+        return Some("Buffer".to_string());
     }
     if t.starts_with("list!") || t.starts_with("Vec::") || t.starts_with("vec!") {
         return Some("List<_>".to_string());
@@ -1845,6 +2269,15 @@ pub fn query_completions(code: &str, cursor_char: usize, manual: bool) -> Option
     query_rust_completions(code, cursor_byte, cursor_char, &scan, manual)
 }
 
+fn wgsl_static_item_applies_to_kind(item: &StaticCompletion, kind: WgslShaderKind) -> bool {
+    match item.label {
+        "canvas" | "shade" => kind == WgslShaderKind::Pixel,
+        "vertex" | "fragment" | "Varyings" | "Vertex" => kind == WgslShaderKind::Render,
+        "main" => kind == WgslShaderKind::Compute,
+        _ => true,
+    }
+}
+
 fn query_wgsl_completions(
     cursor_byte: usize,
     cursor_char: usize,
@@ -1867,8 +2300,10 @@ fn query_wgsl_completions(
         let (owner_start, owner) = trailing_ident(before_dot);
         let preceded_by_dot = before_dot[..owner_start].ends_with('.');
         if owner == "u" && !preceded_by_dot {
-            let mut candidates: Vec<CompletionItem> =
-                WGSL_UNIFORMS.iter().map(CompletionItem::from_static).collect();
+            let mut candidates: Vec<CompletionItem> = WGSL_UNIFORMS
+                .iter()
+                .map(CompletionItem::from_static)
+                .collect();
             for (uname, uty) in &block.uniforms {
                 if uty == "texture_2d<f32>" {
                     continue;
@@ -1880,7 +2315,9 @@ fn query_wgsl_completions(
                         kind: CompletionKind::Uniform,
                         signature: format!("u.{uname}: {uty}"),
                         doc: format!("Custom uniform declared with .uniform(\"{uname}\", ...)."),
-                        details: format!("Custom uniform declared with .uniform(\"{uname}\", ...)."),
+                        details: format!(
+                            "Custom uniform declared with .uniform(\"{uname}\", ...)."
+                        ),
                         category: "Custom uniform".to_string(),
                     });
                 }
@@ -1901,8 +2338,29 @@ fn query_wgsl_completions(
         return None;
     }
 
-    let mut candidates: Vec<CompletionItem> =
-        WGSL_ITEMS.iter().map(CompletionItem::from_static).collect();
+    let mut candidates: Vec<CompletionItem> = WGSL_ITEMS
+        .iter()
+        .filter(|item| wgsl_static_item_applies_to_kind(item, block.kind))
+        .map(CompletionItem::from_static)
+        .collect();
+
+    // Add bound storage buffers declared via `.buffer(name, &buf)` / `.buffer_read(name, &buf)`
+    for (bname, elem_ty, writable) in &block.buffers {
+        if !candidates.iter().any(|c| c.label == *bname) {
+            let access = if *writable { "read_write" } else { "read" };
+            let decl = if *writable { "buffer" } else { "buffer_read" };
+            candidates.push(CompletionItem {
+                label: bname.clone(),
+                insert: bname.clone(),
+                kind: CompletionKind::Uniform,
+                signature: format!("var<storage, {access}> {bname}: array<{elem_ty}>"),
+                doc: format!("Bound storage buffer declared with .{decl}(\"{bname}\", &buf)."),
+                details: format!("Bound storage buffer declared with .{decl}(\"{bname}\", &buf)."),
+                category: "Bound buffer".to_string(),
+            });
+        }
+    }
+
     // Add bound texture & sampler bindings declared via `.uniform(name, &texture)`
     for (uname, uty) in &block.uniforms {
         if uty != "texture_2d<f32>" {
@@ -1932,6 +2390,53 @@ fn query_wgsl_completions(
             });
         }
     }
+
+    // Add bound compute textures declared via `.texture(name, &tex)` / `.texture_read(name, &tex)`
+    for (tname, writable) in &block.textures {
+        let method = if *writable { "texture" } else { "texture_read" };
+        if !candidates.iter().any(|c| c.label == *tname) {
+            candidates.push(CompletionItem {
+                label: tname.clone(),
+                insert: tname.clone(),
+                kind: CompletionKind::Uniform,
+                signature: format!("var {tname}: texture_2d<f32>"),
+                doc: format!("Bound texture declared with .{method}(\"{tname}\", &texture)."),
+                details: format!("Bound texture declared with .{method}(\"{tname}\", &texture)."),
+                category: "Bound texture".to_string(),
+            });
+        }
+        let sampler = format!("{tname}_sampler");
+        if !candidates.iter().any(|c| c.label == sampler) {
+            candidates.push(CompletionItem {
+                label: sampler.clone(),
+                insert: sampler.clone(),
+                kind: CompletionKind::Uniform,
+                signature: format!("var {sampler}: sampler"),
+                doc: format!("Sampler automatically created for texture \"{tname}\"."),
+                details: format!("Sampler automatically created for texture \"{tname}\"."),
+                category: "Bound texture".to_string(),
+            });
+        }
+        if *writable {
+            let writer = format!("write_{tname}");
+            if !candidates.iter().any(|c| c.label == writer) {
+                candidates.push(CompletionItem {
+                    label: writer.clone(),
+                    insert: writer.clone(),
+                    kind: CompletionKind::WgslFn,
+                    signature: format!("fn {writer}(coord: vec2u, gray: f32, highlighted: bool)"),
+                    doc: format!(
+                        "Write a quantized 128-level grey + highlight pixel to \"{tname}\"."
+                    ),
+                    details: format!(
+                        "Automatically generated for ComputeShader .texture(\"{tname}\", &tex)."
+                    ),
+                    category: "Bound texture".to_string(),
+                });
+            }
+        }
+    }
+
     // Add local WGSL `let` / `var` / `fn` names declared in this shader block
     for item in scan_wgsl_locals(&block.wgsl_source) {
         if !candidates.iter().any(|c| c.label == item.label) {
@@ -2098,9 +2603,46 @@ fn resolve_dot_members(
 ) -> Vec<CompletionItem> {
     let trimmed = before_dot.trim_end();
 
-    // Builder chaining right after `PixelShader::new(...)` or `.uniform(...)`
+    // Builder chaining right after `<Shader>::new(...)`, `Texture::...`, or builder methods
     if trimmed.ends_with(')') {
-        if trimmed.contains("PixelShader::new") || trimmed.contains(".uniform(") {
+        let stmt_start = trimmed.rfind([';', '{']).map_or(0, |p| p + 1);
+        let stmt = &trimmed[stmt_start..];
+        let mut best: Option<(usize, &str)> = None;
+        for (needle, recv) in [
+            ("ComputeShader::new", "ComputeShader"),
+            ("RenderShader::new", "RenderShader"),
+            ("PixelShader::new", "PixelShader"),
+            ("Texture::new", "Texture"),
+            ("Texture::from_image", "Texture"),
+            ("canvas_to_texture", "Texture"),
+            ("Buffer::new", "Buffer"),
+            ("Buffer::from_slice", "Buffer"),
+        ] {
+            if let Some(pos) = stmt.rfind(needle) {
+                if best.is_none_or(|(bpos, _)| pos > bpos) {
+                    best = Some((pos, recv));
+                }
+            }
+        }
+        if let Some((_, recv)) = best {
+            return methods_for_receiver(recv, scan);
+        }
+        if stmt.contains(".buffer_read(")
+            || stmt.contains(".texture(")
+            || stmt.contains(".texture_read(")
+        {
+            return methods_for_receiver("ComputeShader", scan);
+        }
+        if stmt.contains(".highlight(") {
+            return methods_for_receiver("RenderShader", scan);
+        }
+        if [".linear()", ".nearest()", ".repeat()", ".clamp()"]
+            .iter()
+            .any(|s| stmt.ends_with(s))
+        {
+            return methods_for_receiver("Texture", scan);
+        }
+        if stmt.contains(".uniform(") {
             return methods_for_receiver("PixelShader", scan);
         }
         return Vec::new();
@@ -2224,7 +2766,11 @@ fn methods_for_receiver(receiver: &str, scan: &BufferScan) -> Vec<CompletionItem
     };
     for owner in owners {
         for sc in RUST_METHOD_ITEMS {
-            if sc.owner == owner && !out.iter().any(|c: &CompletionItem| c.label == sc.item.label) {
+            if sc.owner == owner
+                && !out
+                    .iter()
+                    .any(|c: &CompletionItem| c.label == sc.item.label)
+            {
                 out.push(CompletionItem::from_static(&sc.item));
             }
         }
@@ -2314,6 +2860,23 @@ pub fn lookup_doc_at_cursor(code: &str, cursor_char: usize) -> Option<Completion
                 }
             }
         }
+        for (bname, elem_ty, writable) in &block.buffers {
+            if bname == word {
+                let access = if *writable { "read_write" } else { "read" };
+                let decl = if *writable { "buffer" } else { "buffer_read" };
+                return Some(CompletionItem {
+                    label: bname.clone(),
+                    insert: bname.clone(),
+                    kind: CompletionKind::Uniform,
+                    signature: format!("var<storage, {access}> {bname}: array<{elem_ty}>"),
+                    doc: format!("Bound storage buffer declared with .{decl}(\"{bname}\", &buf)."),
+                    details: format!(
+                        "Bound storage buffer declared with .{decl}(\"{bname}\", &buf)."
+                    ),
+                    category: "Bound buffer".to_string(),
+                });
+            }
+        }
         for (uname, uty) in &block.uniforms {
             if uty != "texture_2d<f32>" {
                 continue;
@@ -2325,7 +2888,9 @@ pub fn lookup_doc_at_cursor(code: &str, cursor_char: usize) -> Option<Completion
                     kind: CompletionKind::Uniform,
                     signature: format!("var {uname}: texture_2d<f32>"),
                     doc: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
-                    details: format!("Bound texture declared with .uniform(\"{uname}\", &texture)."),
+                    details: format!(
+                        "Bound texture declared with .uniform(\"{uname}\", &texture)."
+                    ),
                     category: "Bound texture".to_string(),
                 });
             }
@@ -2338,6 +2903,50 @@ pub fn lookup_doc_at_cursor(code: &str, cursor_char: usize) -> Option<Completion
                     signature: format!("var {sampler}: sampler"),
                     doc: format!("Sampler automatically created for texture \"{uname}\"."),
                     details: format!("Sampler automatically created for texture \"{uname}\"."),
+                    category: "Bound texture".to_string(),
+                });
+            }
+        }
+        for (tname, writable) in &block.textures {
+            let method = if *writable { "texture" } else { "texture_read" };
+            if tname == word {
+                return Some(CompletionItem {
+                    label: tname.clone(),
+                    insert: tname.clone(),
+                    kind: CompletionKind::Uniform,
+                    signature: format!("var {tname}: texture_2d<f32>"),
+                    doc: format!("Bound texture declared with .{method}(\"{tname}\", &texture)."),
+                    details: format!(
+                        "Bound texture declared with .{method}(\"{tname}\", &texture)."
+                    ),
+                    category: "Bound texture".to_string(),
+                });
+            }
+            let sampler = format!("{tname}_sampler");
+            if sampler == word {
+                return Some(CompletionItem {
+                    label: sampler.clone(),
+                    insert: sampler.clone(),
+                    kind: CompletionKind::Uniform,
+                    signature: format!("var {sampler}: sampler"),
+                    doc: format!("Sampler automatically created for texture \"{tname}\"."),
+                    details: format!("Sampler automatically created for texture \"{tname}\"."),
+                    category: "Bound texture".to_string(),
+                });
+            }
+            if *writable && format!("write_{tname}") == word {
+                let writer = format!("write_{tname}");
+                return Some(CompletionItem {
+                    label: writer.clone(),
+                    insert: writer.clone(),
+                    kind: CompletionKind::WgslFn,
+                    signature: format!("fn {writer}(coord: vec2u, gray: f32, highlighted: bool)"),
+                    doc: format!(
+                        "Write a quantized 128-level grey + highlight pixel to \"{tname}\"."
+                    ),
+                    details: format!(
+                        "Automatically generated for ComputeShader .texture(\"{tname}\", &tex)."
+                    ),
                     category: "Bound texture".to_string(),
                 });
             }
@@ -2520,7 +3129,10 @@ fn scan_wgsl_locals(wgsl: &str) -> Vec<CompletionItem> {
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
-            if !name.is_empty() && name != "shade" && seen.insert(name.clone()) {
+            if !name.is_empty()
+                && !matches!(name.as_str(), "shade" | "vertex" | "fragment" | "main")
+                && seen.insert(name.clone())
+            {
                 let sig = t.trim_end_matches('{').trim().to_string();
                 out.push(CompletionItem {
                     label: name.clone(),
@@ -2558,8 +3170,16 @@ fn filter_and_rank(candidates: Vec<CompletionItem>, prefix: &str) -> Vec<Complet
 
         let kind_tier = match item.kind {
             CompletionKind::Field | CompletionKind::Uniform | CompletionKind::Variant => 0,
-            CompletionKind::Snippet | CompletionKind::Fn | CompletionKind::Method | CompletionKind::WgslFn => 1,
-            CompletionKind::Enum | CompletionKind::Struct | CompletionKind::Trait | CompletionKind::Type | CompletionKind::Macro | CompletionKind::Const => 2,
+            CompletionKind::Snippet
+            | CompletionKind::Fn
+            | CompletionKind::Method
+            | CompletionKind::WgslFn => 1,
+            CompletionKind::Enum
+            | CompletionKind::Struct
+            | CompletionKind::Trait
+            | CompletionKind::Type
+            | CompletionKind::Macro
+            | CompletionKind::Const => 2,
             CompletionKind::Var => 3,
             CompletionKind::WgslType | CompletionKind::WgslBuiltin => 4,
             CompletionKind::Keyword => 5,
@@ -2667,9 +3287,7 @@ pub fn show_completion_popup(
                                                 .color(sig_fg),
                                         );
                                         ui.label(
-                                            RichText::new(&item.label)
-                                                .size(FONT_SIZE)
-                                                .color(fg),
+                                            RichText::new(&item.label).size(FONT_SIZE).color(fg),
                                         );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -2807,10 +3425,19 @@ mod tests {
                 "WGSL catalogue missing built-in helper `{helper}`"
             );
         }
-        assert!(WGSL_ITEMS.iter().any(|w| w.label == "shade" && w.kind == CompletionKind::Snippet));
+        assert!(WGSL_ITEMS
+            .iter()
+            .any(|w| w.label == "shade" && w.kind == CompletionKind::Snippet));
 
         // All 6 built-in u.* uniforms
-        for u in ["resolution", "mouse", "time", "frame", "mouse_pressed", "progress"] {
+        for u in [
+            "resolution",
+            "mouse",
+            "time",
+            "frame",
+            "mouse_pressed",
+            "progress",
+        ] {
             assert!(
                 WGSL_UNIFORMS.iter().any(|item| item.label == u),
                 "WGSL uniform catalogue missing `u.{u}`"
@@ -2818,20 +3445,46 @@ mod tests {
         }
 
         // Spot-check Rust prelude functions, enums, variants, macros, methods
-        for sym in ["rect", "fill", "background", "draw_shader", "PixelShader", "List", "list!", "sketch!", "MAX_SIZE"] {
+        for sym in [
+            "rect",
+            "fill",
+            "background",
+            "draw_shader",
+            "PixelShader",
+            "List",
+            "list!",
+            "sketch!",
+            "MAX_SIZE",
+        ] {
             assert!(
                 RUST_ITEMS.iter().any(|r| r.label == sym),
                 "Rust catalogue missing `{sym}`"
             );
         }
-        assert!(RUST_PATH_ITEMS.iter().any(|p| p.owner == "HighlightColor" && p.item.label == "Red"));
-        assert!(RUST_PATH_ITEMS.iter().any(|p| p.owner == "DitherAlgorithm" && p.item.label == "Floyd"));
-        assert!(RUST_PATH_ITEMS.iter().any(|p| p.owner == "PixelShader" && p.item.label == "new"));
-        assert!(RUST_METHOD_ITEMS.iter().any(|m| m.owner == "List" && m.item.label == "add"));
-        assert!(RUST_METHOD_ITEMS.iter().any(|m| m.owner == "List" && m.item.label == "remove_where"));
-        assert!(RUST_METHOD_ITEMS.iter().any(|m| m.owner == "ThingList" && m.item.label == "add_thing"));
-        assert!(RUST_METHOD_ITEMS.iter().any(|m| m.owner == "PixelShader" && m.item.label == "uniform"));
-        assert!(RUST_METHOD_ITEMS.iter().any(|m| m.owner == "PixelShader" && m.item.label == "set"));
+        assert!(RUST_PATH_ITEMS
+            .iter()
+            .any(|p| p.owner == "HighlightColor" && p.item.label == "Red"));
+        assert!(RUST_PATH_ITEMS
+            .iter()
+            .any(|p| p.owner == "DitherAlgorithm" && p.item.label == "Floyd"));
+        assert!(RUST_PATH_ITEMS
+            .iter()
+            .any(|p| p.owner == "PixelShader" && p.item.label == "new"));
+        assert!(RUST_METHOD_ITEMS
+            .iter()
+            .any(|m| m.owner == "List" && m.item.label == "add"));
+        assert!(RUST_METHOD_ITEMS
+            .iter()
+            .any(|m| m.owner == "List" && m.item.label == "remove_where"));
+        assert!(RUST_METHOD_ITEMS
+            .iter()
+            .any(|m| m.owner == "ThingList" && m.item.label == "add_thing"));
+        assert!(RUST_METHOD_ITEMS
+            .iter()
+            .any(|m| m.owner == "PixelShader" && m.item.label == "uniform"));
+        assert!(RUST_METHOD_ITEMS
+            .iter()
+            .any(|m| m.owner == "PixelShader" && m.item.label == "set"));
     }
 
     #[test]
@@ -3006,20 +3659,23 @@ fn setup() {
         assert!(validate_wgsl_blocks(valid).is_empty());
 
         let broken = concat!(
-            "use hipparchia::prelude::*;\n",                  // line 1
-            "fn setup() {\n",                                  // line 2
-            "    let _s = PixelShader::new(r#\"\n",            // line 3
+            "use hipparchia::prelude::*;\n",                          // line 1
+            "fn setup() {\n",                                         // line 2
+            "    let _s = PixelShader::new(r#\"\n",                   // line 3
             "        fn shade(uv: vec2f, color: vec4f) -> vec4f {\n", // line 4
-            "            return unknown_ident;\n",             // line 5
-            "        }\n",                                     // line 6
-            "    \"#);\n",                                     // line 7
-            "}\n",                                             // line 8
+            "            return unknown_ident;\n",                    // line 5
+            "        }\n",                                            // line 6
+            "    \"#);\n",                                            // line 7
+            "}\n",                                                    // line 8
         );
         let diags = validate_wgsl_blocks(broken);
         assert_eq!(diags.len(), 1, "expected 1 WGSL diagnostic, got {diags:?}");
         assert_eq!(diags[0].code.as_deref(), Some("WGSL"));
         assert_eq!(diags[0].line_start, 5, "error should map to Rust line 5");
-        assert_eq!(diags[0].column_start, 20, "error should point at `unknown_ident`");
+        assert_eq!(
+            diags[0].column_start, 20,
+            "error should point at `unknown_ident`"
+        );
         assert!(diags[0].column_end > diags[0].column_start);
 
         // Single-line raw string error column offset
@@ -3172,5 +3828,257 @@ impl Sketch for S {
         let q_tex = query_completions(comp_code, prev_char, false).expect("texture completions");
         assert!(q_tex.items.iter().any(|i| i.label == "prev"));
         assert!(q_tex.items.iter().any(|i| i.label == "prev_sampler"));
+    }
+
+    #[test]
+    fn live_wgsl_validation_supports_pixel_render_and_compute_shaders_with_bindings() {
+        // 1. All bundled shader examples must produce zero false positives
+        for (name, src) in [
+            (
+                "pixel_shader.rs",
+                include_str!("../../../examples/pixel_shader.rs"),
+            ),
+            (
+                "render_shader.rs",
+                include_str!("../../../examples/render_shader.rs"),
+            ),
+            (
+                "compute_particles.rs",
+                include_str!("../../../examples/compute_particles.rs"),
+            ),
+            (
+                "spinning_cube.rs",
+                include_str!("../../../examples/spinning_cube.rs"),
+            ),
+            (
+                "feedback_trails.rs",
+                include_str!("../../../examples/feedback_trails.rs"),
+            ),
+        ] {
+            let diags = validate_wgsl_blocks(src);
+            assert!(
+                diags.is_empty(),
+                "{name} must produce zero WGSL diagnostics, got: {diags:#?}"
+            );
+        }
+
+        // 2. Valid RenderShader with Varyings, .highlight, .buffer, .uniform(Matrix4 & Texture)
+        let valid_render = r##"
+use hipparchia::prelude::*;
+#[derive(Default)]
+struct S {
+    pts: Buffer,
+    tex: Texture,
+    proj: Matrix4,
+    rs: RenderShader,
+}
+impl Sketch for S {
+    fn setup(&mut self) {
+        self.pts = Buffer::new::<Float4>(32);
+        self.tex = Texture::new(32, 32);
+        self.rs = RenderShader::new(r#"
+            struct Varyings { uv: vec2f }
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                let p = pts[index];
+                let clip = u.proj * vec4f(p.xyz, 1.0);
+                return Vertex(clip, Varyings(p.xy));
+            }
+            fn fragment(v: Varyings) -> vec4f {
+                return tex_sample(albedo, albedo_sampler, v.uv);
+            }
+        "#)
+        .highlight(HighlightColor::Cyan)
+        .buffer("pts", &self.pts)
+        .uniform("proj", self.proj)
+        .uniform("albedo", &self.tex);
+    }
+}
+"##;
+        assert!(
+            validate_wgsl_blocks(valid_render).is_empty(),
+            "valid RenderShader must produce zero diagnostics, got: {:?}",
+            validate_wgsl_blocks(valid_render)
+        );
+
+        // 3. Invalid RenderShader maps error to exact Rust line and column
+        let invalid_render = concat!(
+            "use hipparchia::prelude::*;\n",         // line 1
+            "fn setup() {\n",                        // line 2
+            "    let _r = RenderShader::new(r#\"\n", // line 3
+            "        fn vertex(index: u32, instance: u32) -> Vertex {\n", // line 4
+            "            return Vertex(bad_pos);\n", // line 5
+            "        }\n",                           // line 6
+            "        fn fragment() -> vec4f { return vec4f(1.0); }\n", // line 7
+            "    \"#);\n",                           // line 8
+            "}\n",                                   // line 9
+        );
+        let r_diags = validate_wgsl_blocks(invalid_render);
+        assert_eq!(
+            r_diags.len(),
+            1,
+            "expected 1 RenderShader diagnostic, got: {r_diags:#?}"
+        );
+        assert_eq!(r_diags[0].code.as_deref(), Some("WGSL"));
+        assert_eq!(r_diags[0].line_start, 5);
+        assert_eq!(
+            r_diags[0].column_start,
+            invalid_render
+                .lines()
+                .nth(4)
+                .unwrap()
+                .find("bad_pos")
+                .unwrap()
+                + 1
+        );
+
+        // 4. Valid ComputeShader with .buffer, .buffer_read, .texture, .texture_read, hash helpers
+        let valid_compute = r##"
+use hipparchia::prelude::*;
+#[derive(Default)]
+struct C {
+    src_buf: Buffer,
+    dst_buf: Buffer,
+    out_tex: Texture,
+    in_tex: Texture,
+    cs: ComputeShader,
+}
+impl Sketch for C {
+    fn setup(&mut self) {
+        self.src_buf = Buffer::from_slice(&[Float2::new(1.0, 2.0)]);
+        self.dst_buf = Buffer::new::<Float4>(16);
+        self.out_tex = Texture::new(32, 32);
+        self.in_tex = canvas_to_texture();
+        self.cs = ComputeShader::new(r#"
+            fn main(id: vec3u) {
+                let seed = hash21(vec2f(id.xy));
+                let s = src_buf[0u];
+                dst_buf[id.x] = vec4f(s, seed, u.gain);
+                let prev = tex_load(in_tex, id.xy);
+                write_out_tex(id.xy, clamp(tex_gray(prev) + seed * 0.1, 0.0, 1.0), false);
+            }
+        "#)
+        .uniform("gain", 0.5)
+        .buffer_read("src_buf", &self.src_buf)
+        .buffer("dst_buf", &self.dst_buf)
+        .texture("out_tex", &self.out_tex)
+        .texture_read("in_tex", &self.in_tex);
+    }
+}
+"##;
+        assert!(
+            validate_wgsl_blocks(valid_compute).is_empty(),
+            "valid ComputeShader must produce zero diagnostics, got: {:?}",
+            validate_wgsl_blocks(valid_compute)
+        );
+
+        // 5. Invalid ComputeShader (unbound identifier & writing to read-only buffer)
+        let invalid_compute = concat!(
+            "use hipparchia::prelude::*;\n",                 // line 1
+            "fn setup() {\n",                                // line 2
+            "    let b = Buffer::new::<Float4>(8);\n",       // line 3
+            "    let _c = ComputeShader::new(r#\"\n",        // line 4
+            "        fn main(id: vec3u) {\n",                // line 5
+            "            missing_buf[id.x] = vec4f(1.0);\n", // line 6
+            "        }\n",                                   // line 7
+            "    \"#).buffer(\"pts\", &b);\n",               // line 8
+            "}\n",                                           // line 9
+        );
+        let c_diags = validate_wgsl_blocks(invalid_compute);
+        assert_eq!(
+            c_diags.len(),
+            1,
+            "expected 1 ComputeShader diagnostic, got: {c_diags:#?}"
+        );
+        assert_eq!(c_diags[0].code.as_deref(), Some("WGSL"));
+        assert_eq!(c_diags[0].line_start, 6);
+        assert_eq!(
+            c_diags[0].column_start,
+            invalid_compute
+                .lines()
+                .nth(5)
+                .unwrap()
+                .find("missing_buf")
+                .unwrap()
+                + 1
+        );
+    }
+
+    #[test]
+    fn shader_stage_autocomplete_offers_stage_snippets_buffers_textures_and_builders() {
+        let code = r##"
+use hipparchia::prelude::*;
+#[derive(Default)]
+struct StageDemo {
+    pts: Buffer,
+    trail: Texture,
+    rs: RenderShader,
+    cs: ComputeShader,
+}
+impl Sketch for StageDemo {
+    fn setup(&mut self) {
+        self.pts = Buffer::new::<Float4>(64);
+        self.trail = Texture::new(64, 64);
+        self.rs = RenderShader::new(r#"
+            ver
+            pts
+            canv
+        "#)
+        .buffer("pts", &self.pts);
+        self.cs = ComputeShader::new(r#"
+            mai
+            write_
+            hash1
+            canv
+        "#)
+        .buffer("pts", &self.pts)
+        .texture("trail", &self.trail);
+        let _ch = RenderShader::new("").
+        let _cc = ComputeShader::new("").
+    }
+}
+"##;
+        let query_after = |needle: &str| {
+            let pos = code.find(needle).unwrap() + needle.len();
+            query_completions(code, code[..pos].chars().count(), false)
+        };
+
+        // RenderShader WGSL: vertex snippet + bound buffer, no `canvas`
+        let q_ver = query_after("            ver").expect("vertex snippet");
+        assert!(q_ver
+            .items
+            .iter()
+            .any(|i| i.label == "vertex" && i.kind == CompletionKind::Snippet));
+        let q_pts = query_after("            pts").expect("bound buffer");
+        assert!(q_pts
+            .items
+            .iter()
+            .any(|i| i.label == "pts" && i.signature.contains("array<vec4f>")));
+        let q_rcanv = query_after("            canv");
+        assert!(
+            q_rcanv.is_none() || !q_rcanv.unwrap().items.iter().any(|i| i.label == "canvas"),
+            "canvas(uv) must not be offered inside RenderShader"
+        );
+
+        // ComputeShader WGSL: main snippet + write_trail + hash helpers, no `canvas`
+        let q_main = query_after("            mai").expect("main snippet");
+        assert!(q_main
+            .items
+            .iter()
+            .any(|i| i.label == "main" && i.kind == CompletionKind::Snippet));
+        let q_wr = query_after("            write_").expect("write_trail helper");
+        assert!(q_wr.items.iter().any(|i| i.label == "write_trail"));
+        let q_hash = query_after("            hash1").expect("hash helpers in compute");
+        assert!(q_hash.items.iter().any(|i| i.label == "hash12"));
+
+        // Rust builder chaining distinguishes RenderShader vs ComputeShader
+        let q_rs_chain = query_after("RenderShader::new(\"\").").expect("RenderShader chain");
+        assert!(q_rs_chain.items.iter().any(|i| i.label == "highlight"));
+        assert!(q_rs_chain.items.iter().any(|i| i.label == "buffer"));
+        assert!(!q_rs_chain.items.iter().any(|i| i.label == "texture_read"));
+
+        let q_cs_chain = query_after("ComputeShader::new(\"\").").expect("ComputeShader chain");
+        assert!(q_cs_chain.items.iter().any(|i| i.label == "buffer_read"));
+        assert!(q_cs_chain.items.iter().any(|i| i.label == "texture"));
+        assert!(!q_cs_chain.items.iter().any(|i| i.label == "highlight"));
     }
 }

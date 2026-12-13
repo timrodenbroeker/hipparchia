@@ -4,9 +4,7 @@
 
 use crate::coach_catalogue::{CoachRefDoc, COACH_API_CARD, COACH_REFERENCE_DOCS};
 use crate::coach_format::{is_thinking_capable_model, split_thinking_output};
-use crate::coach_models::{
-    download_model_with_progress, CoachBuiltinModel, ModelDownloadError,
-};
+use crate::coach_models::{download_model_with_progress, CoachBuiltinModel, ModelDownloadError};
 use crate::coach_sidecar::{
     start_sidecar, SidecarExitReport, SidecarStartConfig, SidecarStartOutcome,
 };
@@ -79,7 +77,11 @@ impl CoachMode {
 
     /// Returns the mode-specific system instruction tailored to whether the sketch
     /// currently has errors and whether the user asked a specific question.
-    pub const fn system_instruction_for(self, has_errors: bool, has_question: bool) -> &'static str {
+    pub const fn system_instruction_for(
+        self,
+        has_errors: bool,
+        has_question: bool,
+    ) -> &'static str {
         match (self, has_errors, has_question) {
             (Self::Hint, true, _) => {
                 "Mode: HINT. Give one short hint so they can fix it themselves: say what is wrong, where to look, and name the right Hipparchia function, enum variant, or Rust term inline (for example `sketch!`, `add_thing`, or `RectMode::Center`), in 1-3 sentences. Cover every error in the diagnostics. Do not write the fixed line or a code block. End with the reference link for the function involved from the Hipparchia Reference pages below."
@@ -447,7 +449,9 @@ pub enum EndpointAccessCheck {
 
 /// Returns the one-time notice shown before sending sketch code to a non-loopback host.
 pub fn remote_host_notice(host_key: &str) -> String {
-    format!("Your sketch code and questions will be sent to {host_key}. Only use servers you trust.")
+    format!(
+        "Your sketch code and questions will be sent to {host_key}. Only use servers you trust."
+    )
 }
 
 /// Validates any `http://` or `https://` OpenAI-compatible server endpoint URL.
@@ -492,7 +496,9 @@ pub fn validate_server_endpoint(endpoint: &str) -> Result<ValidatedEndpoint, Str
             return Err("Invalid IPv6 address in server endpoint URL.".to_string());
         };
         if addr.is_empty() || addr.parse::<std::net::Ipv6Addr>().is_err() {
-            return Err(format!("Invalid IPv6 host '[{addr}]' in server endpoint URL."));
+            return Err(format!(
+                "Invalid IPv6 host '[{addr}]' in server endpoint URL."
+            ));
         }
         let port = if after_close.is_empty() {
             None
@@ -537,9 +543,7 @@ pub fn validate_server_endpoint(endpoint: &str) -> Result<ValidatedEndpoint, Str
             || host_lower.starts_with('-')
             || host_lower.contains("..")
         {
-            return Err(format!(
-                "Invalid host '{raw_host}' in server endpoint URL."
-            ));
+            return Err(format!("Invalid host '{raw_host}' in server endpoint URL."));
         }
         (host_lower, port, false)
     };
@@ -584,9 +588,7 @@ pub fn is_loopback_host(host: &str) -> bool {
     if clean == "localhost" || clean.ends_with(".localhost") {
         return true;
     }
-    clean
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Returns `true` when `endpoint` parses cleanly as a loopback endpoint.
@@ -1114,10 +1116,7 @@ pub fn format_code_rationale_with_state(raw: &str, finished: bool) -> String {
     if stripped.is_empty() {
         return String::new();
     }
-    let lines: Vec<&str> = stripped
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let lines: Vec<&str> = stripped.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() <= 3 {
         stripped
     } else {
@@ -1592,8 +1591,56 @@ pub fn retrieve_reference_docs_with_priority(
         extra_priority.insert("sketch".to_string());
     }
     if lower_q.contains("wgsl") || lower_q.contains("fn shade") || lower_q.contains("shader") {
-        expanded_query.push_str(" pixel_shader draw_shader uniform");
-        extra_priority.insert("pixel_shader".to_string());
+        expanded_query.push_str(" uniform");
+        if lower_q.contains("wgsl") || lower_q.contains("contract") || lower_q.contains("binding") {
+            expanded_query.push_str(" wgsl_contract");
+        }
+        if !lower_q.contains("render_shader")
+            && !lower_q.contains("rendershader")
+            && !lower_q.contains("compute_shader")
+            && !lower_q.contains("computeshader")
+        {
+            expanded_query.push_str(" shaders pixel_shader draw_shader");
+            extra_priority.insert("pixel_shader".to_string());
+        }
+    }
+    if lower_q.contains("render_shader")
+        || lower_q.contains("rendershader")
+        || lower_q.contains("fn vertex")
+        || lower_q.contains("fn fragment")
+        || lower_q.contains("varyings")
+        || lower_q.contains("draw_points")
+        || lower_q.contains("draw_lines")
+        || lower_q.contains("draw_triangles")
+        || lower_q.contains("draw_quads")
+        || lower_q.contains("clear_depth")
+        || lower_q.contains("clip space")
+        || lower_q.contains("clip-space")
+        || lower_q.contains("depth buffer")
+    {
+        expanded_query.push_str(" render_shader draw_triangles draw_quads clear_depth");
+        extra_priority.insert("render_shader".to_string());
+    }
+    if lower_q.contains("compute_shader")
+        || lower_q.contains("computeshader")
+        || lower_q.contains("fn main(id")
+        || lower_q.contains("dispatch")
+        || lower_q.contains("storage buffer")
+        || lower_q.contains("buffer::")
+    {
+        expanded_query.push_str(" compute_shader buffer dispatch");
+        extra_priority.insert("compute_shader".to_string());
+        extra_priority.insert("buffer".to_string());
+    }
+    if lower_q.contains("texture")
+        || lower_q.contains("tex_sample")
+        || lower_q.contains("tex_load")
+        || lower_q.contains("canvas_to_texture")
+        || lower_q.contains("texture_to_canvas")
+        || lower_q.contains("write_")
+    {
+        expanded_query.push_str(" texture canvas_to_texture texture_to_canvas");
+        extra_priority.insert("texture".to_string());
     }
 
     let raw_query_tokens = tokenize_bm25(&expanded_query);
@@ -1878,14 +1925,16 @@ pub fn assemble_prompt_with_budget(
     // Priority 2: Diagnostics or explicit clean-build status
     let mut diagnostics_text = String::new();
     if ctx.focused_diagnostic.is_none() && ctx.diagnostics.is_empty() && remaining > 16 {
-        let clean_status = "Sketch status: The sketch compiles and runs with no errors or warnings.\n\n";
+        let clean_status =
+            "Sketch status: The sketch compiles and runs with no errors or warnings.\n\n";
         let cost = estimate_tokens(clean_status);
         if cost <= remaining {
             diagnostics_text.push_str(clean_status);
             remaining -= cost;
         }
     } else if ctx.focused_diagnostic.is_none() && !has_errors && remaining > 16 {
-        let warn_status = "Sketch status: The sketch compiles and runs with no errors (only warnings below).\n";
+        let warn_status =
+            "Sketch status: The sketch compiles and runs with no errors (only warnings below).\n";
         let cost = estimate_tokens(warn_status);
         if cost <= remaining {
             diagnostics_text.push_str(warn_status);
@@ -2077,10 +2126,16 @@ pub fn assemble_prompt_with_budget(
             collect_identifiers(&msg.content, &mut idents);
         }
         if let Some(diag) = &ctx.focused_diagnostic {
-            collect_identifiers(&format_diagnostic_for_prompt(diag, &sketch_lines), &mut idents);
+            collect_identifiers(
+                &format_diagnostic_for_prompt(diag, &sketch_lines),
+                &mut idents,
+            );
         }
         for diag in ctx.diagnostics.iter().take(8) {
-            collect_identifiers(&format_diagnostic_for_prompt(diag, &sketch_lines), &mut idents);
+            collect_identifiers(
+                &format_diagnostic_for_prompt(diag, &sketch_lines),
+                &mut idents,
+            );
         }
         let trimmed_card = build_trimmed_api_card(&idents, api_card_budget.saturating_sub(2));
         if !trimmed_card.is_empty() {
@@ -2311,7 +2366,10 @@ fn render_numbered_lines(
                     let mid = p + 1;
                     out.push_str(&format!("{:>num_width$} | {}\n", mid + 1, lines[mid]));
                 } else {
-                    out.push_str(&format!("{pad_gap} | // ... (lines {}-{idx} omitted)\n", p + 2));
+                    out.push_str(&format!(
+                        "{pad_gap} | // ... (lines {}-{idx} omitted)\n",
+                        p + 2
+                    ));
                 }
             }
             None if idx > 0 => {
@@ -2378,7 +2436,9 @@ fn format_sketch_within_budget(
             let lower = line.to_ascii_lowercase();
             if lower.contains("fn draw")
                 || lower.contains("fn setup")
-                || q_idents.iter().any(|id| id.len() >= 3 && lower.contains(id))
+                || q_idents
+                    .iter()
+                    .any(|id| id.len() >= 3 && lower.contains(id))
             {
                 anchors.push(i);
             }
@@ -2484,7 +2544,15 @@ fn format_sketch_within_budget(
 fn is_core_prelude_symbol(sym: &str) -> bool {
     matches!(
         sym,
-        "size" | "background" | "fill" | "stroke" | "no_fill" | "no_stroke" | "rect" | "circle" | "sketch"
+        "size"
+            | "background"
+            | "fill"
+            | "stroke"
+            | "no_fill"
+            | "no_stroke"
+            | "rect"
+            | "circle"
+            | "sketch"
     )
 }
 
@@ -2493,16 +2561,65 @@ fn is_shader_hint_ident(sym: &str) -> bool {
         sym,
         "pixelshader"
             | "pixel_shader"
+            | "rendershader"
+            | "render_shader"
+            | "computeshader"
+            | "compute_shader"
             | "draw_shader"
+            | "draw_points"
+            | "draw_points_instanced"
+            | "draw_lines"
+            | "draw_lines_instanced"
+            | "draw_triangles"
+            | "draw_triangles_instanced"
+            | "draw_quads"
+            | "draw_quads_instanced"
+            | "dispatch"
+            | "dispatch_2d"
+            | "dispatch_3d"
+            | "buffer"
+            | "buffer_read"
+            | "set_buffer"
+            | "texture"
+            | "texture_read"
+            | "set_texture"
+            | "canvas_to_texture"
+            | "canvas_to_texture_new"
+            | "texture_to_canvas"
+            | "clear_depth"
             | "shade"
+            | "vertex"
+            | "fragment"
+            | "varyings"
             | "wgsl"
             | "uniform"
             | "uniformvalue"
             | "vec2f"
             | "vec3f"
             | "vec4f"
+            | "vec2u"
+            | "vec3u"
+            | "vec4u"
+            | "mat2x2f"
+            | "mat3x3f"
+            | "mat4x4f"
+            | "float"
+            | "float2"
+            | "float3"
+            | "float4"
+            | "matrix2"
+            | "matrix3"
+            | "matrix4"
+            | "tex_sample"
+            | "tex_load"
+            | "tex_gray"
+            | "tex_is_highlight"
+            | "tex_alpha"
+            | "tex_size"
+            | "tex_pixel"
             | "canvas"
             | "shader"
+            | "shaders"
     )
 }
 
@@ -2729,7 +2846,8 @@ fn format_ref_doc_compact(doc: &CoachRefDoc, max_tokens: usize) -> String {
                 .saturating_sub(estimate_tokens(&with_args))
                 .saturating_sub(8);
             if body_budget >= 24 {
-                let excerpt = close_unclosed_fence(&truncate_to_token_budget(doc.body, body_budget));
+                let excerpt =
+                    close_unclosed_fence(&truncate_to_token_budget(doc.body, body_budget));
                 let combined = format!("{with_args}\n{excerpt}");
                 if !excerpt.is_empty() && estimate_tokens(&combined) <= max_tokens {
                     return combined;
@@ -2744,11 +2862,7 @@ fn format_ref_doc_compact(doc: &CoachRefDoc, max_tokens: usize) -> String {
     truncate_to_token_budget(&header, max_tokens)
 }
 
-fn append_diagnostic_query_text(
-    diag: &CompilerDiagnostic,
-    sketch_source: &str,
-    out: &mut String,
-) {
+fn append_diagnostic_query_text(diag: &CompilerDiagnostic, sketch_source: &str, out: &mut String) {
     if let Some(code) = &diag.code {
         out.push_str(code);
         out.push(' ');
@@ -3072,7 +3186,9 @@ fn dedupe_adjacent_splice_snippet<S: AsRef<str>>(
         let stmts = split_top_level_statements(&first_line);
         if stmts.len() > 1 {
             let reserve = usize::from(lines.len() == 1);
-            let max_k = prev_non_empty.len().min(stmts.len().saturating_sub(reserve));
+            let max_k = prev_non_empty
+                .len()
+                .min(stmts.len().saturating_sub(reserve));
             let mut drop_stmts = 0usize;
             for k in (1..=max_k).rev() {
                 let matches = (0..k).all(|j| {
@@ -3100,7 +3216,8 @@ fn dedupe_adjacent_splice_snippet<S: AsRef<str>>(
         let mut drop_trail = 0usize;
         for k in (1..=max_k).rev() {
             let start = lines.len() - k;
-            let matches = (0..k).all(|j| normalize_whitespace(&lines[start + j]) == next_non_empty[j]);
+            let matches =
+                (0..k).all(|j| normalize_whitespace(&lines[start + j]) == next_non_empty[j]);
             if matches {
                 drop_trail = k;
                 break;
@@ -3118,7 +3235,9 @@ fn dedupe_adjacent_splice_snippet<S: AsRef<str>>(
         let stmts = split_top_level_statements(&last_line);
         if stmts.len() > 1 {
             let reserve = usize::from(lines.len() == 1);
-            let max_k = next_non_empty.len().min(stmts.len().saturating_sub(reserve));
+            let max_k = next_non_empty
+                .len()
+                .min(stmts.len().saturating_sub(reserve));
             let mut drop_stmts = 0usize;
             for k in (1..=max_k).rev() {
                 let start = stmts.len() - k;
@@ -3202,10 +3321,7 @@ fn extract_fn_name(line: &str) -> Option<&str> {
 }
 
 fn splice_numbered_lines_into_sketch(original_source: &str, raw_block: &str) -> Option<String> {
-    let raw_lines: Vec<&str> = raw_block
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let raw_lines: Vec<&str> = raw_block.lines().filter(|l| !l.trim().is_empty()).collect();
     if raw_lines.is_empty() || raw_lines.len() > 12 {
         return None;
     }
@@ -3520,7 +3636,11 @@ pub fn build_code_fix_candidates(
                 }
                 push_unique(
                     &mut candidates,
-                    splice_matching_lines_into_sketch(ctx.original_source, &cleaned, ctx.error_line),
+                    splice_matching_lines_into_sketch(
+                        ctx.original_source,
+                        &cleaned,
+                        ctx.error_line,
+                    ),
                 );
             }
         }
@@ -3722,10 +3842,7 @@ fn strip_list_item_prefix(line: &str) -> Option<&str> {
             }
         }
         if first.is_ascii_digit() {
-            let digit_len = trimmed
-                .bytes()
-                .take_while(|b| b.is_ascii_digit())
-                .count();
+            let digit_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
             let after_digits = &trimmed[digit_len..];
             if let Some(rest) = after_digits
                 .strip_prefix('.')
@@ -3826,15 +3943,33 @@ pub fn detect_streaming_repeat(text: &str) -> Option<usize> {
 
         if !in_fence {
             if trimmed.starts_with("```") {
-                flush_para(&mut blocks, &mut para_start, para_end, &mut para_lines, true);
+                flush_para(
+                    &mut blocks,
+                    &mut para_start,
+                    para_end,
+                    &mut para_lines,
+                    true,
+                );
                 in_fence = true;
                 fence_start = pos;
                 fence_body.clear();
             } else if trimmed.is_empty() {
-                flush_para(&mut blocks, &mut para_start, para_end, &mut para_lines, true);
+                flush_para(
+                    &mut blocks,
+                    &mut para_start,
+                    para_end,
+                    &mut para_lines,
+                    true,
+                );
             } else {
                 if !para_lines.is_empty() && strip_list_item_prefix(line).is_some() {
-                    flush_para(&mut blocks, &mut para_start, para_end, &mut para_lines, true);
+                    flush_para(
+                        &mut blocks,
+                        &mut para_start,
+                        para_end,
+                        &mut para_lines,
+                        true,
+                    );
                 }
                 if para_start.is_none() {
                     para_start = Some(pos);
@@ -3871,7 +4006,13 @@ pub fn detect_streaming_repeat(text: &str) -> Option<usize> {
             closed: false,
         });
     } else {
-        flush_para(&mut blocks, &mut para_start, para_end, &mut para_lines, false);
+        flush_para(
+            &mut blocks,
+            &mut para_start,
+            para_end,
+            &mut para_lines,
+            false,
+        );
     }
 
     let mut seen_paras: Vec<String> = Vec::new();
@@ -4196,13 +4337,9 @@ pub fn fetch_server_models(
 
     if status_code >= 300 {
         let body = resp.body_mut().read_to_string().unwrap_or_default();
-        if let Some(err) = check_redirect_or_http_error(
-            &validated,
-            status_code,
-            location.as_deref(),
-            None,
-            &body,
-        ) {
+        if let Some(err) =
+            check_redirect_or_http_error(&validated, status_code, location.as_deref(), None, &body)
+        {
             return Err(err);
         }
     }
@@ -4252,7 +4389,15 @@ where
     F: FnMut(&str),
 {
     let base = validate_local_endpoint(endpoint)?;
-    stream_server_chat(&base, &HashSet::new(), None, model, prompt, cancel_flag, on_delta)
+    stream_server_chat(
+        &base,
+        &HashSet::new(),
+        None,
+        model,
+        prompt,
+        cancel_flag,
+        on_delta,
+    )
 }
 
 /// Streams a chat completion from `POST <endpoint>/chat/completions` on a local or confirmed
@@ -4322,8 +4467,7 @@ where
     } else {
         None
     };
-    let mut messages: Vec<ChatMessage<'_>> =
-        Vec::with_capacity(2 + prompt.history_messages.len());
+    let mut messages: Vec<ChatMessage<'_>> = Vec::with_capacity(2 + prompt.history_messages.len());
     messages.push(ChatMessage {
         role: "system",
         content: &prompt.system_prompt,
@@ -4745,7 +4889,9 @@ mod tests {
                 "API card must be present in system prompt"
             );
             assert!(
-                assembled.system_prompt.contains("fn rect(x: f32, y: f32, w: f32, h: f32)"),
+                assembled
+                    .system_prompt
+                    .contains("fn rect(x: f32, y: f32, w: f32, h: f32)"),
                 "API card must contain prelude signatures"
             );
             assert!(
@@ -4793,8 +4939,7 @@ mod tests {
         );
 
         // 2. E0601 missing main -> sketch! reference page
-        let sketch_docs =
-            retrieve_reference_docs("E0601 `main` function not found in crate", 3);
+        let sketch_docs = retrieve_reference_docs("E0601 `main` function not found in crate", 3);
         assert!(
             sketch_docs.iter().any(|d| d.slug == "sketch"),
             "expected sketch.md for E0601, got: {:?}",
@@ -4925,7 +5070,8 @@ mod tests {
 
     #[test]
     fn strip_line_number_prefixes_cleans_echoed_numbers() {
-        let echoed = "  1 | use hipparchia::prelude::*;\n  2 | fn draw() {}\n  3 | sketch!(fn draw);";
+        let echoed =
+            "  1 | use hipparchia::prelude::*;\n  2 | fn draw() {}\n  3 | sketch!(fn draw);";
         assert_eq!(
             strip_line_number_prefixes(echoed),
             "use hipparchia::prelude::*;\nfn draw() {}\nsketch!(fn draw);"
@@ -5015,7 +5161,8 @@ mod tests {
         while lines.len() < total_lines.saturating_sub(3) {
             let line_num = lines.len() + 1;
             if line_num == error_line {
-                lines.push("        rect(10, 20, 30, 40); // intentional type mismatch".to_string());
+                lines
+                    .push("        rect(10, 20, 30, 40); // intentional type mismatch".to_string());
             } else {
                 lines.push(format!(
                     "        let step_{line_num} = ({line_num} as f32 * 0.25 + self.phase).sin();"
@@ -5194,7 +5341,10 @@ mod tests {
         );
 
         let mapped = format_coach_error(&err, CoachEngine::External);
-        assert!(mapped.summary.to_ascii_lowercase().contains("context window"));
+        assert!(mapped
+            .summary
+            .to_ascii_lowercase()
+            .contains("context window"));
         assert!(mapped
             .details
             .as_deref()
@@ -5220,8 +5370,14 @@ mod tests {
             ),
             CoachEngine::External,
         );
-        assert!(offline.summary.contains("Cannot reach the local model server"));
-        assert!(offline.details.as_deref().unwrap_or("").contains("ollama serve"));
+        assert!(offline
+            .summary
+            .contains("Cannot reach the local model server"));
+        assert!(offline
+            .details
+            .as_deref()
+            .unwrap_or("")
+            .contains("ollama serve"));
 
         let oom = format_coach_error(
             "server returned out of memory while allocating kv cache",
@@ -5307,9 +5463,9 @@ mod tests {
 
         let single_line = "Use floats:\n```rust\ncircle(64.0, 64.0, 40.0);\n```";
         let cands = build_code_fix_candidates(single_line, Some(&splice));
-        assert!(cands
-            .iter()
-            .any(|c| c.contains("    circle(64.0, 64.0, 40.0);") && c.contains("sketch!(fn draw);")));
+        assert!(cands.iter().any(
+            |c| c.contains("    circle(64.0, 64.0, 40.0);") && c.contains("sketch!(fn draw);")
+        ));
 
         let backtick_reply = "The fixed line is `circle(64.0, 64.0, 40.0);`.";
         let bt_cands = build_code_fix_candidates(backtick_reply, Some(&splice));
@@ -5352,7 +5508,9 @@ mod tests {
         );
         assert_eq!(summary.prose, "Changed `rect()` args to floats.");
         assert!(summary.diff_text.contains("-    rect(10, 20, 30, 40);"));
-        assert!(summary.diff_text.contains("+    rect(10.0, 20.0, 30.0, 40.0);"));
+        assert!(summary
+            .diff_text
+            .contains("+    rect(10.0, 20.0, 30.0, 40.0);"));
         assert!(summary.diff_text.contains("     fill(127);"));
         assert!(summary.diff_text.contains("     circle(64.0, 64.0, 20.0);"));
         assert!(!summary.diff_text.contains("sketch!(fn draw);"));
@@ -5470,7 +5628,8 @@ mod tests {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().expect("accept");
                 captured.push(read_http_request(&mut stream));
-                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                let sse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     sse.len(),
@@ -5649,9 +5808,14 @@ mod tests {
             },
             4096,
         );
-        assert!(prompt.api_card_trimmed, "expected trimmed API card at 4K CODE");
         assert!(
-            prompt.system_prompt.contains("fn rect_mode(mode: RectMode)"),
+            prompt.api_card_trimmed,
+            "expected trimmed API card at 4K CODE"
+        );
+        assert!(
+            prompt
+                .system_prompt
+                .contains("fn rect_mode(mode: RectMode)"),
             "trimmed API card must keep rect_mode for rectMode"
         );
         assert!(
@@ -5899,8 +6063,16 @@ mod tests {
 
         let reqs = server.join().expect("server thread");
         assert!(reqs[0].contains("\"num_ctx\":8192"), "got: {}", reqs[0]);
-        assert!(reqs[0].contains("\"enable_thinking\":false"), "got: {}", reqs[0]);
-        assert!(reqs[0].contains("\"reasoning_effort\":\"none\""), "got: {}", reqs[0]);
+        assert!(
+            reqs[0].contains("\"enable_thinking\":false"),
+            "got: {}",
+            reqs[0]
+        );
+        assert!(
+            reqs[0].contains("\"reasoning_effort\":\"none\""),
+            "got: {}",
+            reqs[0]
+        );
     }
 
     #[test]
@@ -5997,11 +6169,13 @@ mod tests {
         assert!(ip6.is_loopback);
         assert_eq!(ip6.host_key, "[::1]:1234");
 
-        let sub_lh = validate_server_endpoint("https://ollama.localhost/v1").expect("sub.localhost");
+        let sub_lh =
+            validate_server_endpoint("https://ollama.localhost/v1").expect("sub.localhost");
         assert!(sub_lh.is_loopback);
 
         // Non-loopback remote URLs (http and https)
-        let https_bare = validate_server_endpoint("https://Ollama.Example.COM").expect("bare https");
+        let https_bare =
+            validate_server_endpoint("https://Ollama.Example.COM").expect("bare https");
         assert!(!https_bare.is_loopback);
         assert_eq!(https_bare.scheme, EndpointScheme::Https);
         assert_eq!(https_bare.host_key, "ollama.example.com");
@@ -6017,8 +6191,8 @@ mod tests {
         assert_eq!(lan.host_key, "192.168.1.50:11434");
         assert_eq!(lan.base_url, "http://192.168.1.50:11434/v1");
 
-        let custom_path =
-            validate_server_endpoint("https://proxy.example.com:8443/openai/v1/").expect("custom path");
+        let custom_path = validate_server_endpoint("https://proxy.example.com:8443/openai/v1/")
+            .expect("custom path");
         assert!(!custom_path.is_loopback);
         assert_eq!(custom_path.host_key, "proxy.example.com:8443");
         assert_eq!(
@@ -6137,8 +6311,8 @@ mod tests {
         assert_eq!(loaded.context_windows.get("llama-ctx"), Some(&12_288));
         assert_eq!(loaded.context_windows.get("plain-model"), None);
 
-        let err403 = fetch_server_models(&endpoint, &HashSet::new(), None)
-            .expect_err("expected 403 error");
+        let err403 =
+            fetch_server_models(&endpoint, &HashSet::new(), None).expect_err("expected 403 error");
         let mapped403 = format_coach_error(&err403, CoachEngine::External);
         assert!(
             mapped403.summary.contains("Cloudflare Access")
@@ -6175,7 +6349,9 @@ mod tests {
         assert!(!remote_unreach.contains("ollama serve"));
         let mapped_remote = format_coach_error(&remote_unreach, CoachEngine::External);
         assert!(
-            mapped_remote.summary.contains("Cannot reach the remote model server"),
+            mapped_remote
+                .summary
+                .contains("Cannot reach the remote model server"),
             "unexpected remote unreachable summary: {}",
             mapped_remote.summary
         );
@@ -6193,10 +6369,11 @@ mod tests {
         let addr = listener.local_addr().expect("local addr");
         let host_key = format!("127.0.0.1:{}", addr.port());
 
-        let matching_auth =
-            CfAccessAuth::new(&host_key, "cf-id-secret-123", "cf-secret-token-999").expect("valid auth");
+        let matching_auth = CfAccessAuth::new(&host_key, "cf-id-secret-123", "cf-secret-token-999")
+            .expect("valid auth");
         let other_host_auth =
-            CfAccessAuth::new("other.example.com", "cf-id-other", "cf-secret-other").expect("other auth");
+            CfAccessAuth::new("other.example.com", "cf-id-other", "cf-secret-other")
+                .expect("other auth");
 
         // Debug output must never leak credentials
         let debug_text = format!("{matching_auth:?}");
@@ -6246,7 +6423,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
 
         // 0: GET /v1/models with matching host -> headers present
-        fetch_server_models(&endpoint, &HashSet::new(), Some(&matching_auth)).expect("models matching");
+        fetch_server_models(&endpoint, &HashSet::new(), Some(&matching_auth))
+            .expect("models matching");
         // 1: POST /v1/chat/completions with matching host -> headers present
         stream_server_chat(
             &endpoint,
@@ -6259,17 +6437,16 @@ mod tests {
         )
         .expect("chat matching");
         // 2: GET /v1/models with credentials bound to a DIFFERENT host -> headers absent
-        fetch_server_models(&endpoint, &HashSet::new(), Some(&other_host_auth)).expect("models other host");
+        fetch_server_models(&endpoint, &HashSet::new(), Some(&other_host_auth))
+            .expect("models other host");
         // 3: 302 redirect to Cloudflare Access login -> stops without following, maps to CF error, never leaks secrets
         let redir_err = fetch_server_models(&endpoint, &HashSet::new(), Some(&matching_auth))
             .expect_err("redirect must error");
         assert!(!redir_err.contains("cf-id-secret-123"));
         assert!(!redir_err.contains("cf-secret-token-999"));
-        assert!(
-            format_coach_error(&redir_err, CoachEngine::External)
-                .summary
-                .contains("Cloudflare Access")
-        );
+        assert!(format_coach_error(&redir_err, CoachEngine::External)
+            .summary
+            .contains("Cloudflare Access"));
 
         let reqs = server.join().expect("server thread");
         let req0_lower = reqs[0].to_ascii_lowercase();
@@ -6402,7 +6579,8 @@ mod tests {
     #[test]
     fn enhanced_code_splicer_handles_macro_append_signature_multiline_and_matching_lines() {
         // 1. Standalone sketch!(fn draw); append
-        let no_macro = "use hipparchia::prelude::*;\n\nfn draw() {\n    circle(64.0, 64.0, 40.0);\n}\n";
+        let no_macro =
+            "use hipparchia::prelude::*;\n\nfn draw() {\n    circle(64.0, 64.0, 40.0);\n}\n";
         let cands = build_code_fix_candidates(
             "Add sketch macro:\n```rust\nsketch!(fn draw);\n```",
             Some(&CodeSpliceContext {
@@ -6428,7 +6606,8 @@ mod tests {
             .any(|c| c.contains("    fn draw(&mut self) {") && c.contains("self.x += 1.0;")));
 
         // 3. Matching-line splice when error is reported inside loop body
-        let iter_src = "fn draw(&mut self) {\n    for b in &self.balls {\n        b.x += 1.0;\n    }\n}\n";
+        let iter_src =
+            "fn draw(&mut self) {\n    for b in &self.balls {\n        b.x += 1.0;\n    }\n}\n";
         let iter_cands = build_code_fix_candidates(
             "Iterate mutably:\n```rust\nfor b in self.balls.iter_mut() {\n```",
             Some(&CodeSpliceContext {
@@ -6436,12 +6615,13 @@ mod tests {
                 error_line: Some(3),
             }),
         );
-        assert!(iter_cands
-            .iter()
-            .any(|c| c.contains("    for b in self.balls.iter_mut() {") && c.contains("b.x += 1.0;")));
+        assert!(iter_cands.iter().any(
+            |c| c.contains("    for b in self.balls.iter_mut() {") && c.contains("b.x += 1.0;")
+        ));
 
         // 4. Numbered-line snippet on clean sketch (error_line = None)
-        let rot_src = "fn draw() {\n    let angle = frame_count() as f32 * 0.05;\n    rotate(angle);\n}\n";
+        let rot_src =
+            "fn draw() {\n    let angle = frame_count() as f32 * 0.05;\n    rotate(angle);\n}\n";
         let num_cands = build_code_fix_candidates(
             "Increase speed:\n```rust\n  2 |     let angle = frame_count() as f32 * 2.0;\n```",
             Some(&CodeSpliceContext {
@@ -6449,9 +6629,9 @@ mod tests {
                 error_line: None,
             }),
         );
-        assert!(num_cands
-            .iter()
-            .any(|c| c.contains("    let angle = frame_count() as f32 * 2.0;") && c.contains("rotate(angle);")));
+        assert!(num_cands.iter().any(|c| c
+            .contains("    let angle = frame_count() as f32 * 2.0;")
+            && c.contains("rotate(angle);")));
     }
 
     #[test]
@@ -6578,7 +6758,8 @@ mod tests {
             status_summary: "signal 9 (SIGKILL)".to_string(),
             stderr_tail: "ggml_backend_alloc: out of memory".to_string(),
         };
-        let raw_crash = format_builtin_sidecar_exit_error(&report, Some("connection reset by peer"));
+        let raw_crash =
+            format_builtin_sidecar_exit_error(&report, Some("connection reset by peer"));
         let mapped_crash = format_coach_error(&raw_crash, CoachEngine::BuiltIn);
         let summary_lower = mapped_crash.summary.to_ascii_lowercase();
         assert!(
@@ -6639,8 +6820,16 @@ mod tests {
             let mapped = format_coach_error(&raw, CoachEngine::BuiltIn);
             let low = mapped.summary.to_ascii_lowercase();
             assert!(!low.contains("ollama"), "leaked ollama: {}", mapped.summary);
-            assert!(!low.contains("lm studio"), "leaked lm studio: {}", mapped.summary);
-            assert!(mapped.summary.contains("[RETRY ENGINE]"), "got: {}", mapped.summary);
+            assert!(
+                !low.contains("lm studio"),
+                "leaked lm studio: {}",
+                mapped.summary
+            );
+            assert!(
+                mapped.summary.contains("[RETRY ENGINE]"),
+                "got: {}",
+                mapped.summary
+            );
         }
 
         // 3. External local server down -> preserves existing Ollama / LM Studio / llama-server message.
@@ -6690,5 +6879,53 @@ mod tests {
         let no_redir = chat_stream_agent_config(false);
         assert_eq!(no_redir.max_redirects(), 0);
         assert_eq!(no_redir.timeouts().global, None);
+    }
+
+    #[test]
+    fn coach_retrieval_and_api_card_cover_multi_stage_shaders_buffers_and_textures() {
+        assert!(COACH_API_CARD.contains("RenderShader"));
+        assert!(COACH_API_CARD.contains("ComputeShader"));
+        assert!(COACH_API_CARD.contains("draw_quads"));
+        assert!(COACH_API_CARD.contains("clear_depth"));
+        assert!(COACH_API_CARD.contains("canvas_to_texture"));
+        assert!(COACH_API_CARD.contains("texture_to_canvas"));
+        assert!(COACH_API_CARD.contains("write_<name>"));
+
+        let render_hits = retrieve_reference_docs(
+            "how do I draw 3D triangles with RenderShader Varyings and clear_depth",
+            3,
+        );
+        assert!(
+            render_hits.iter().any(|d| d.slug == "render_shader"),
+            "expected render_shader doc, got: {:?}",
+            render_hits.iter().map(|d| d.slug).collect::<Vec<_>>()
+        );
+
+        let compute_hits = retrieve_reference_docs(
+            "how do I update a Buffer in a ComputeShader with dispatch",
+            3,
+        );
+        assert!(
+            compute_hits.iter().any(|d| d.slug == "compute_shader"),
+            "expected compute_shader doc, got: {:?}",
+            compute_hits.iter().map(|d| d.slug).collect::<Vec<_>>()
+        );
+        assert!(
+            compute_hits.iter().any(|d| d.slug == "buffer"),
+            "expected buffer doc, got: {:?}",
+            compute_hits.iter().map(|d| d.slug).collect::<Vec<_>>()
+        );
+
+        let tex_hits = retrieve_reference_docs(
+            "how do I copy canvas_to_texture and sample with tex_sample",
+            3,
+        );
+        assert!(
+            tex_hits
+                .iter()
+                .any(|d| d.slug == "texture" || d.slug == "canvas_to_texture"),
+            "expected texture/canvas_to_texture doc, got: {:?}",
+            tex_hits.iter().map(|d| d.slug).collect::<Vec<_>>()
+        );
     }
 }

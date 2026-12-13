@@ -1,6 +1,8 @@
 import {
   initHipparchia,
   loadSketch,
+  validate_compute_wgsl_shader_with_bindings,
+  validate_render_wgsl_shader_with_bindings,
   validate_wgsl_shader,
   type PreloadedImage,
   type RenderedFrame,
@@ -15,6 +17,7 @@ import {
   mergeDiagnostics,
   queryCompletions,
   type CompletionItem,
+  type WgslBlockBindings,
 } from "./autocomplete.js";
 import {
   assembleCoachPrompt,
@@ -1576,8 +1579,19 @@ function toggleCoachButton(): void {
 function validateWgslViaWasm(
   wgslSrc: string,
   uniformsSpec: string,
+  bindings?: WgslBlockBindings,
 ): { message: string; line?: number; column?: number } | null {
-  const err = validate_wgsl_shader(wgslSrc, uniformsSpec);
+  const err =
+    bindings?.kind === "render"
+      ? validate_render_wgsl_shader_with_bindings(wgslSrc, uniformsSpec, bindings.buffersSpec)
+      : bindings?.kind === "compute"
+        ? validate_compute_wgsl_shader_with_bindings(
+            wgslSrc,
+            uniformsSpec,
+            bindings.buffersSpec,
+            bindings.texturesSpec,
+          )
+        : validate_wgsl_shader(wgslSrc, uniformsSpec);
   if (!err) return null;
   try {
     return {

@@ -639,12 +639,17 @@ const WGSL_TYPES = [
   ["bool", "bool", "Boolean scalar (true or false)."],
   ["vec2f", "vec2f(x: f32, y: f32)", "2-component f32 vector."],
   ["vec3f", "vec3f(x: f32, y: f32, z: f32)", "3-component f32 vector."],
-  ["vec4f", "vec4f(x: f32, y: f32, z: f32, w: f32)", "4-component f32 vector (RGBA color)."],
+  ["vec4f", "vec4f(x: f32, y: f32, z: f32, w: f32)", "4-component f32 vector (RGBA color or 3D clip-space position)."],
   ["vec2i", "vec2i(x: i32, y: i32)", "2-component i32 vector."],
+  ["vec3i", "vec3i(x: i32, y: i32, z: i32)", "3-component i32 vector."],
+  ["vec4i", "vec4i(x: i32, y: i32, z: i32, w: i32)", "4-component i32 vector."],
   ["vec2u", "vec2u(x: u32, y: u32)", "2-component u32 vector."],
+  ["vec3u", "vec3u(x: u32, y: u32, z: u32)", "3-component u32 vector (used for ComputeShader `id: vec3u`)."],
+  ["vec4u", "vec4u(x: u32, y: u32, z: u32, w: u32)", "4-component u32 vector."],
   ["mat2x2f", "mat2x2f", "2x2 f32 matrix."],
   ["mat3x3f", "mat3x3f", "3x3 f32 matrix."],
   ["mat4x4f", "mat4x4f", "4x4 f32 matrix."],
+  ["Vertex", "Vertex(pos[, Varyings(...)])", "Return type of RenderShader `fn vertex(index: u32, instance: u32) -> Vertex` (`vec2f` canvas pixels or `vec4f` 3D clip space)."],
 ];
 
 const WGSL_BUILTINS = [
@@ -829,7 +834,7 @@ export function buildCatalogue() {
   }
   rustMethodItems.sort((a, b) => a.owner.localeCompare(b.owner) || a.label.localeCompare(b.label));
 
-  // 4. WGSL items (shade snippet + 69 built-in helpers + WGSL types + WGSL builtins + keywords)
+  // 4. WGSL items (entry-point snippets + built-in helpers + WGSL types + WGSL builtins + keywords)
   const wgslItems = [
     {
       label: "shade",
@@ -839,6 +844,46 @@ export function buildCatalogue() {
       doc: "Entry-point fragment function required by every PixelShader.",
       details:
         "Entry-point fragment function called for every pixel. `uv` is normalized (0..1), `color` is the current canvas pixel.",
+      category: "WGSL entry",
+    },
+    {
+      label: "vertex",
+      insert: "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(vec2f(64.0, 64.0));\n}",
+      kind: "snippet",
+      signature: "fn vertex(index: u32, instance: u32) -> Vertex",
+      doc: "Vertex entry-point function required by every RenderShader.",
+      details:
+        "Return `Vertex(vec2f)` for 2D canvas pixels or `Vertex(vec4f)` for 3D clip space with automatic depth testing; pass `Varyings(...)` as a second argument when `struct Varyings` is declared.",
+      category: "WGSL entry",
+    },
+    {
+      label: "fragment",
+      insert: "fn fragment(v: Varyings) -> vec4f {\n    return vec4f(1.0);\n}",
+      kind: "snippet",
+      signature: "fn fragment(v: Varyings) -> vec4f",
+      doc: "Fragment entry-point function required by every RenderShader.",
+      details:
+        "Takes `v: Varyings` when `struct Varyings` is declared, or zero arguments (`fn fragment() -> vec4f`) otherwise. Output RGB is quantized to 128-level greyscale.",
+      category: "WGSL entry",
+    },
+    {
+      label: "Varyings",
+      insert: "struct Varyings {\n    bright: f32,\n}",
+      kind: "snippet",
+      signature: "struct Varyings { ... }",
+      doc: "Optional inter-stage struct passed from `vertex` to `fragment` in a RenderShader.",
+      details:
+        "Supports up to 8 scalar/vector fields (`f32`, `i32`, `u32`, `vec2f/3f/4f`, `vec2i/3i/4i`, `vec2u/3u/4u`); integer fields automatically receive `@interpolate(flat)`.",
+      category: "WGSL entry",
+    },
+    {
+      label: "main",
+      insert: "fn main(id: vec3u) {\n    \n}",
+      kind: "snippet",
+      signature: "fn main(id: vec3u)",
+      doc: "Entry-point compute function required by every ComputeShader.",
+      details:
+        "Called for every dispatched invocation (`id.x`, `id.y`, `id.z` within the counts passed to `dispatch` / `dispatch_2d` / `dispatch_3d`). Hipparchia supplies `@compute`, workgroup size, and bounds checks automatically.",
       category: "WGSL entry",
     },
   ];
@@ -899,7 +944,7 @@ export function buildCatalogue() {
   const wgslUniforms = uniformNames.map((name) => {
     const ty = uniformTypes.get(name);
     const info = uniformDocs.get(name);
-    const fullDetails = cleanDocText(info?.doc || `Built-in PixelShader uniform \`u.${name}\`.`);
+    const fullDetails = cleanDocText(info?.doc || `Built-in shader uniform \`u.${name}\`.`);
     const doc = firstSentence(fullDetails);
     return {
       label: name,
@@ -925,7 +970,7 @@ export function buildCatalogue() {
 export function buildCoachApiCard(cat) {
   const lines = [
     "Hipparchia API Card (Rust + WGSL, offline creative coding framework):",
-    "Rules: canvas max 128x128; gray 0..=127 (u8) + 1 HighlightColor (`highlight()` sets the fill to the spot color, and calling `fill()` afterward overrides it back to gray); 128 KB GIF budget; `use hipparchia::prelude::*;`; stateful sketches use `#[derive(Default)] struct Name { ... } impl Sketch for Name { fn setup(&mut self) {} fn draw(&mut self) {} } sketch!(Name);` or stateless `fn draw() {} sketch!(fn draw);`; coordinates/sizes are `f32`; trig (`sin`/`cos`/`tan`/`rotate`) uses degrees; shaders use WGSL (not GLSL) with `fn shade(uv: vec2f, color: vec4f) -> vec4f`.",
+    "Rules: canvas max 128x128; gray 0..=127 (u8) + 1 HighlightColor (`highlight()` sets the fill to the spot color, and calling `fill()` afterward overrides it back to gray); 128 KB GIF budget; `use hipparchia::prelude::*;`; stateful sketches use `#[derive(Default)] struct Name { ... } impl Sketch for Name { fn setup(&mut self) {} fn draw(&mut self) {} } sketch!(Name);` or stateless `fn draw() {} sketch!(fn draw);`; coordinates/sizes are `f32`; trig (`sin`/`cos`/`tan`/`rotate`) uses degrees; shaders use WGSL (not GLSL): `PixelShader` (`fn shade`), `RenderShader` (`fn vertex`/`fn fragment`), `ComputeShader` (`fn main`).",
     "",
     "Rust prelude:",
   ];
@@ -955,7 +1000,7 @@ export function buildCoachApiCard(cat) {
     lines.push(`- ${owner}: ${entries.join(", ")}`);
   }
 
-  lines.push("", "Methods (List<T>, Thing, PixelShader, RenderShader):");
+  lines.push("", "Methods (List<T>, Thing, shaders, Buffer, Texture, values):");
   const methodGroups = new Map();
   for (const m of cat.rustMethodItems) {
     if (!methodGroups.has(m.owner)) methodGroups.set(m.owner, []);
@@ -965,10 +1010,21 @@ export function buildCoachApiCard(cat) {
     lines.push(`- ${owner}: ${entries.join("; ")}`);
   }
 
+  lines.push(
+    "",
+    "WGSL shader contract (no `@vertex`/`@fragment`/`@compute`/`@group`/`@binding` attributes):",
+    "- PixelShader: `fn shade(uv: vec2f, color: vec4f) -> vec4f`; `canvas(uv)` is PixelShader-only; `.uniform(name, val)` adds `u.<name>` or top-level `<name>` + `<name>_sampler` for `&Texture`.",
+    "- RenderShader: optional `struct Varyings { ... }` (<=8 fields, ints auto-flat); `fn vertex(index: u32, instance: u32) -> Vertex` returning `Vertex(vec2f[, Varyings(...)])` for 2D canvas pixels or `Vertex(vec4f[, Varyings(...)])` for 3D clip space (Z in `[0, 1]`, auto depth buffer, `clear_depth()`); `fn fragment([v: Varyings]) -> vec4f`; `.buffer(name, &buf)` binds `var<storage, read> name: array<T>`; `.highlight(HighlightColor::X)` outputs spot color; draw via `draw_points`/`draw_lines`/`draw_triangles`/`draw_quads` (+ `_instanced`).",
+    "- ComputeShader: `fn main(id: vec3u)` (invocation count via `dispatch`/`dispatch_2d`/`dispatch_3d`, no barriers/atomics/`var<workgroup>`); `.buffer(name, &buf)` (`read_write`) / `.buffer_read(name, &buf)` (`read`); `.texture(name, &tex)` exposes `name`, `name_sampler`, and `write_<name>(coord: vec2u, gray: f32, highlighted: bool)`; copy result with `texture_to_canvas(&tex)`.",
+  );
+
   lines.push("", "WGSL uniforms (`u`):");
   lines.push(`- ${cat.wgslUniforms.map((u) => u.signature).join(", ")}`);
 
-  lines.push("", "WGSL helpers (auto-available in PixelShader):");
+  lines.push(
+    "",
+    "WGSL helpers (auto-available in all shaders; `canvas(uv)` is PixelShader-only; `write_<name>(coord: vec2u, gray: f32, highlighted: bool)` is generated for ComputeShader `.texture(name, &tex)`):",
+  );
   const wgslGroups = new Map();
   for (const h of cat.wgslItems.filter((item) => item.kind === "wgsl_fn")) {
     const grp = h.category || "WGSL";
