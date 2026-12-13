@@ -1,12 +1,15 @@
 //! Monochrome `egui` UI for the opt-in AI Coach panel and first-time opt-in dialog.
 //!
-//! Supports two engines:
-//! - **Built-in** (default when the bundled `llama-server` binary is present): downloads
+//! Supports three desktop engines:
+//! - **Built-in local** (default when the bundled `llama-server` binary is present): downloads
 //!   verified GGUF models into the local app data directory and manages `llama-server`
 //!   automatically in the background on `127.0.0.1`.
-//! - **My own server**: connects to a user-managed local or remote OpenAI-compatible
+//! - **My Server**: connects to a user-managed local or remote OpenAI-compatible
 //!   endpoint (Ollama, LM Studio, or `llama-server`), with a one-time per-host notice
 //!   for non-loopback servers and optional Cloudflare Access service-token headers.
+//! - **CLI Agent**: runs the user's own unmodified installed CLI coding agent
+//!   (`claude`, `opencode`, or `vibe`) in read-only mode behind an explicit one-time
+//!   cloud/external opt-in notice.
 //!
 //! Hidden and inert when the Coach is turned off or disabled via `--no-ai` / `ai=off`.
 
@@ -14,13 +17,14 @@ use crate::coach::{
     check_server_endpoint_access, format_coach_error, format_code_rationale_with_state,
     format_explain_response, format_hint_response, is_loopback_endpoint, remote_host_notice,
     CfAccessAuth, CoachHistoryTurn, CoachMode, CodeDiffSummary, CodeVerifyResult, DiffLineKind,
-    EndpointAccessCheck, DEFAULT_COACH_CONTEXT_WINDOW, DEFAULT_COACH_ENDPOINT,
-    DEFAULT_COACH_MODEL,
+    EndpointAccessCheck, DEFAULT_COACH_CONTEXT_WINDOW, DEFAULT_COACH_ENDPOINT, DEFAULT_COACH_MODEL,
 };
 use crate::coach_catalogue::CoachRefDoc;
-use crate::coach_format::{
-    parse_coach_markdown, split_thinking_output, MdBlock, MdInline,
+use crate::coach_cli::{
+    cli_cloud_opt_in_notice, cli_install_hint, cli_tool_help_note, is_opencode_free_model,
+    CliProbeOutcome, CliProbeState, CLI_COACH_CONTEXT_WINDOW,
 };
+use crate::coach_format::{parse_coach_markdown, split_thinking_output, MdBlock, MdInline};
 use crate::coach_models::{
     check_disk_space_for_model, default_builtin_model, default_builtin_model_for_ram,
     default_models_dir, format_bytes_compact, is_model_downloaded, model_ram_warning,
@@ -28,8 +32,10 @@ use crate::coach_models::{
     COACH_BUILTIN_MODELS, RETIRED_BUILTIN_MODELS,
 };
 use crate::diagnostics::CompilerDiagnostic;
-use crate::plugin::{CommandSpec, EditorPlugin, KeybindingSpec, PaneSlot, PaneSpec, PluginRegistry};
-use crate::settings::CoachEngine;
+use crate::plugin::{
+    CommandSpec, EditorPlugin, KeybindingSpec, PaneSlot, PaneSpec, PluginRegistry,
+};
+use crate::settings::{CliAgentTool, CoachEngine};
 use crate::syntax::build_code_block_layout_job;
 use crate::theme::{
     clamp_progress_fraction, mono_progress_bar, pane_toolbar, thin_hrule, MonoPalette, FONT_SIZE,
@@ -118,6 +124,23 @@ pub enum CoachAction {
         cf_client_id: String,
         cf_client_secret: String,
     },
+    ConfirmOptInCli {
+        tool: CliAgentTool,
+        model: String,
+        binary_path: Option<PathBuf>,
+    },
+    ConfirmCliCloudOptIn,
+    RevokeCliCloudOptIn,
+    SaveCliConfig {
+        tool: CliAgentTool,
+        model: String,
+        binary_path: Option<PathBuf>,
+    },
+    SelectCliTool(CliAgentTool),
+    SelectCliModel(String),
+    BrowseCliBinary,
+    ClearCliBinaryPath,
+    RefreshCliProbe,
     ConfirmRemoteHost {
         host_key: String,
         endpoint: String,
@@ -167,6 +190,33 @@ impl std::fmt::Debug for CoachAction {
                 .field("cf_client_id", &"[REDACTED]")
                 .field("cf_client_secret", &"[REDACTED]")
                 .finish(),
+            Self::ConfirmOptInCli {
+                tool,
+                model,
+                binary_path,
+            } => f
+                .debug_struct("ConfirmOptInCli")
+                .field("tool", tool)
+                .field("model", model)
+                .field("binary_path", binary_path)
+                .finish(),
+            Self::ConfirmCliCloudOptIn => write!(f, "ConfirmCliCloudOptIn"),
+            Self::RevokeCliCloudOptIn => write!(f, "RevokeCliCloudOptIn"),
+            Self::SaveCliConfig {
+                tool,
+                model,
+                binary_path,
+            } => f
+                .debug_struct("SaveCliConfig")
+                .field("tool", tool)
+                .field("model", model)
+                .field("binary_path", binary_path)
+                .finish(),
+            Self::SelectCliTool(t) => f.debug_tuple("SelectCliTool").field(t).finish(),
+            Self::SelectCliModel(m) => f.debug_tuple("SelectCliModel").field(m).finish(),
+            Self::BrowseCliBinary => write!(f, "BrowseCliBinary"),
+            Self::ClearCliBinaryPath => write!(f, "ClearCliBinaryPath"),
+            Self::RefreshCliProbe => write!(f, "RefreshCliProbe"),
             Self::ConfirmRemoteHost {
                 host_key,
                 endpoint,
@@ -371,6 +421,18 @@ pub struct CoachPaneState {
     pub models_loading: bool,
     pub server_error: Option<String>,
 
+    // CLI Agent ("CLI Agent") state (desktop only)
+    pub cli_tool: CliAgentTool,
+    pub draft_cli_tool: CliAgentTool,
+    pub cli_model: String,
+    pub draft_cli_model: String,
+    pub cli_binary_override: Option<PathBuf>,
+    pub draft_cli_binary_override: String,
+    pub cli_cloud_opted_in: bool,
+    pub cli_probe_id: u64,
+    pub cli_probing: bool,
+    pub cli_probe: Option<CliProbeOutcome>,
+
     // Chat thread state (per-sketch session history)
     pub question_input: String,
     pub streaming: bool,
@@ -453,6 +515,16 @@ impl Default for CoachPaneState {
             external_model_contexts: HashMap::new(),
             models_loading: false,
             server_error: None,
+            cli_tool: CliAgentTool::default(),
+            draft_cli_tool: CliAgentTool::default(),
+            cli_model: String::new(),
+            draft_cli_model: String::new(),
+            cli_binary_override: None,
+            draft_cli_binary_override: String::new(),
+            cli_cloud_opted_in: false,
+            cli_probe_id: 0,
+            cli_probing: false,
+            cli_probe: None,
             question_input: String::new(),
             streaming: false,
             verifying_code: false,
@@ -559,14 +631,16 @@ impl CoachPaneState {
         match self.engine {
             CoachEngine::BuiltIn => self.sidecar_endpoint.as_deref(),
             CoachEngine::External => Some(self.endpoint.as_str()),
+            CoachEngine::CliAgent => None,
         }
     }
 
-    /// Returns the model identifier to pass in `/v1/chat/completions`.
+    /// Returns the model identifier to pass in chat requests.
     pub fn active_chat_model(&self) -> &str {
         match self.engine {
             CoachEngine::BuiltIn => &self.builtin_model_id,
             CoachEngine::External => &self.model,
+            CoachEngine::CliAgent => &self.cli_model,
         }
     }
 
@@ -576,7 +650,11 @@ impl CoachPaneState {
             return None;
         }
         let host = self.cf_access_host.as_deref()?;
-        CfAccessAuth::new(host, &self.cf_access_client_id, &self.cf_access_client_secret)
+        CfAccessAuth::new(
+            host,
+            &self.cf_access_client_id,
+            &self.cf_access_client_secret,
+        )
     }
 
     /// Returns the active context window size in tokens for the selected engine.
@@ -593,6 +671,7 @@ impl CoachPaneState {
                 .get(&self.model)
                 .copied()
                 .unwrap_or(DEFAULT_COACH_CONTEXT_WINDOW),
+            CoachEngine::CliAgent => CLI_COACH_CONTEXT_WINDOW,
         }
     }
 
@@ -609,6 +688,14 @@ impl CoachPaneState {
                     && matches!(
                         check_server_endpoint_access(&self.endpoint, &self.trusted_remote_hosts),
                         Ok(EndpointAccessCheck::Allowed(_))
+                    )
+            }
+            CoachEngine::CliAgent => {
+                self.cli_cloud_opted_in
+                    && !self.cli_probing
+                    && !matches!(
+                        self.cli_probe.as_ref().map(|p| &p.state),
+                        Some(CliProbeState::NotInstalled | CliProbeState::NotLoggedIn { .. })
                     )
             }
         }
@@ -823,9 +910,30 @@ pub(crate) fn download_progress_fraction(downloaded: u64, total: u64) -> f32 {
     }
 }
 
-fn coach_intro_copy(engine: CoachEngine, has_bundled: bool, endpoint: &str) -> String {
+fn coach_intro_copy(
+    engine: CoachEngine,
+    has_bundled: bool,
+    endpoint: &str,
+    cli_tool: CliAgentTool,
+) -> String {
     if engine == CoachEngine::BuiltIn && has_bundled {
         return "Runs on this device. Your code stays here.".to_string();
+    }
+    if engine == CoachEngine::CliAgent {
+        return match cli_tool {
+            CliAgentTool::Claude => {
+                "Runs your installed `claude` CLI. Your sketch is sent to Anthropic (or your configured endpoint)."
+                    .to_string()
+            }
+            CliAgentTool::OpenCode => {
+                "Runs your installed `opencode` CLI. Data destination depends on your configured OpenCode provider."
+                    .to_string()
+            }
+            CliAgentTool::MistralVibe => {
+                "Runs your installed `vibe` CLI (untested). Your sketch is sent to Mistral AI or your configured `~/.vibe` model."
+                    .to_string()
+            }
+        };
     }
     match crate::coach::validate_server_endpoint(endpoint) {
         Ok(ep) if ep.is_loopback => "Runs on this device. Your code stays here.".to_string(),
@@ -847,7 +955,7 @@ pub fn show_coach_opt_in_dialog(
     let mut action: Option<CoachAction> = None;
     let mut close_clicked = false;
     let has_bundled = state.has_bundled_llama();
-    if !has_bundled {
+    if !has_bundled && state.draft_engine == CoachEngine::BuiltIn {
         state.draft_engine = CoachEngine::External;
     }
 
@@ -889,8 +997,12 @@ pub fn show_coach_opt_in_dialog(
                 });
 
             ui.add_space(6.0);
-            let intro_copy =
-                coach_intro_copy(state.draft_engine, has_bundled, &state.draft_endpoint);
+            let intro_copy = coach_intro_copy(
+                state.draft_engine,
+                has_bundled,
+                &state.draft_endpoint,
+                state.draft_cli_tool,
+            );
             ui.label(RichText::new(intro_copy).color(palette.fg));
             ui.add_space(4.0);
             ui.label(
@@ -902,20 +1014,15 @@ pub fn show_coach_opt_in_dialog(
             thin_hrule(ui, palette);
             ui.add_space(6.0);
 
-            // Engine picker
-            ui.horizontal(|ui| {
+            // Engine picker (explicit data flow labels)
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Engine:").color(palette.muted).small());
                 if has_bundled {
                     let builtin_active = state.draft_engine == CoachEngine::BuiltIn;
                     let builtin_lbl = if builtin_active {
-                        "[Built-in*]"
+                        "[Built-in local*]"
                     } else {
-                        "[Built-in]"
-                    };
-                    let own_lbl = if !builtin_active {
-                        "[My own server*]"
-                    } else {
-                        "[My own server]"
+                        "[Built-in local]"
                     };
                     if ui
                         .add(
@@ -935,25 +1042,53 @@ pub fn show_coach_opt_in_dialog(
                         state.draft_engine = CoachEngine::BuiltIn;
                         state.refresh_disk_space_check(&state.draft_builtin_model_id.clone());
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(own_lbl)
-                                    .color(if !builtin_active {
-                                        palette.fg
-                                    } else {
-                                        palette.muted
-                                    })
-                                    .small(),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        state.draft_engine = CoachEngine::External;
-                    }
+                }
+                let server_active = state.draft_engine == CoachEngine::External;
+                let server_lbl = if server_active {
+                    "[My Server*]"
                 } else {
-                    ui.label(RichText::new("My own server").color(palette.fg).small());
+                    "[My Server]"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(server_lbl)
+                                .color(if server_active {
+                                    palette.fg
+                                } else {
+                                    palette.muted
+                                })
+                                .small(),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    state.draft_engine = CoachEngine::External;
+                }
+                let cli_active = state.draft_engine == CoachEngine::CliAgent;
+                let cli_lbl = if cli_active {
+                    "[CLI Agent*]"
+                } else {
+                    "[CLI Agent]"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(cli_lbl)
+                                .color(if cli_active {
+                                    palette.fg
+                                } else {
+                                    palette.muted
+                                })
+                                .small(),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Use an installed CLI agent (Claude Code, OpenCode, Mistral Vibe)")
+                    .clicked()
+                {
+                    state.draft_engine = CoachEngine::CliAgent;
                 }
             });
 
@@ -1183,6 +1318,136 @@ pub fn show_coach_opt_in_dialog(
                         }
                     });
                 });
+            } else if state.draft_engine == CoachEngine::CliAgent {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Tool:").color(palette.muted).small());
+                    for tool in CliAgentTool::ALL {
+                        let selected = state.draft_cli_tool == *tool;
+                        let lbl = if selected {
+                            format!("[{}*]", tool.display_name())
+                        } else {
+                            format!("[{}]", tool.display_name())
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .color(if selected {
+                                            palette.fg
+                                        } else {
+                                            palette.muted
+                                        })
+                                        .small(),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            state.draft_cli_tool = *tool;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Model:   ").color(palette.muted).small());
+                    ui.add(
+                        TextEdit::singleline(&mut state.draft_cli_model)
+                            .hint_text("optional (leave blank for tool default)")
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Binary:  ").color(palette.muted).small());
+                    if ui.small_button("[BROWSE]").clicked() {
+                        action = Some(CoachAction::BrowseCliBinary);
+                    }
+                    ui.add(
+                        TextEdit::singleline(&mut state.draft_cli_binary_override)
+                            .hint_text("auto-discover")
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.add_space(6.0);
+
+                let notice = cli_cloud_opt_in_notice(
+                    state.draft_cli_tool,
+                    (!state.draft_cli_model.trim().is_empty())
+                        .then_some(state.draft_cli_model.as_str()),
+                );
+                egui::Frame::NONE
+                    .fill(palette.surface)
+                    .stroke(palette.strong_rule())
+                    .inner_margin(Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&notice.title)
+                                    .color(palette.fg)
+                                    .strong()
+                                    .small(),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&notice.intro).color(palette.muted).small(),
+                            )
+                            .wrap(),
+                        );
+                        for bullet in &notice.bullets {
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("- {bullet}"))
+                                        .color(palette.muted)
+                                        .small(),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if let Some(untested) = notice.untested_note {
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(untested).color(palette.fg).small(),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+
+                ui.add_space(8.0);
+                thin_hrule(ui, palette);
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    if ui.button("[CANCEL]").clicked() {
+                        close_clicked = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("[I UNDERSTAND -- ENABLE CLI AGENT]").strong(),
+                                )
+                                .stroke(palette.strong_rule()),
+                            )
+                            .clicked()
+                        {
+                            let override_path = {
+                                let t = state.draft_cli_binary_override.trim();
+                                (!t.is_empty()).then(|| PathBuf::from(t))
+                            };
+                            action = Some(CoachAction::ConfirmOptInCli {
+                                tool: state.draft_cli_tool,
+                                model: state.draft_cli_model.trim().to_string(),
+                                binary_path: override_path,
+                            });
+                        }
+                    });
+                });
             } else {
                 let ep_changed = ui
                     .horizontal(|ui| {
@@ -1409,6 +1674,13 @@ pub fn show_coach_panel(
                         state.draft_cf_access_client_id = state.cf_access_client_id.clone();
                         state.draft_cf_access_client_secret = state.cf_access_client_secret.clone();
                         state.draft_builtin_model_id = state.builtin_model_id.clone();
+                        state.draft_cli_tool = state.cli_tool;
+                        state.draft_cli_model = state.cli_model.clone();
+                        state.draft_cli_binary_override = state
+                            .cli_binary_override
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
                         state.refresh_downloaded_models();
                         state.refresh_disk_space_check(&state.builtin_model_id.clone());
                     }
@@ -1452,7 +1724,16 @@ pub fn show_coach_panel(
                 .inner_margin(Margin::symmetric(6, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("model:").color(palette.muted).small());
+                        if state.engine == CoachEngine::CliAgent {
+                            ui.label(
+                                RichText::new(format!("[CLI: {}]", state.cli_tool.badge_label()))
+                                    .color(palette.fg)
+                                    .strong()
+                                    .small(),
+                            );
+                        } else {
+                            ui.label(RichText::new("model:").color(palette.muted).small());
+                        }
                         match state.engine {
                             CoachEngine::BuiltIn => {
                                 let current = resolve_builtin_model(Some(&state.builtin_model_id));
@@ -1600,6 +1881,93 @@ pub fn show_coach_panel(
                                     },
                                 );
                             }
+                            CoachEngine::CliAgent => {
+                                let probed_models = state
+                                    .cli_probe
+                                    .as_ref()
+                                    .filter(|p| p.tool == state.cli_tool)
+                                    .map(|p| p.available_models.as_slice())
+                                    .unwrap_or(&[]);
+                                if !probed_models.is_empty() {
+                                    let mut selected = if state.cli_model.trim().is_empty() {
+                                        "default".to_string()
+                                    } else {
+                                        state.cli_model.clone()
+                                    };
+                                    let combo_w =
+                                        (ui.available_width() - 125.0).clamp(72.0, 135.0);
+                                    egui::ComboBox::from_id_salt("coach_cli_model_combo")
+                                        .selected_text(RichText::new(&selected).small())
+                                        .width(combo_w)
+                                        .show_ui(ui, |ui| {
+                                            for m in probed_models {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut selected,
+                                                        m.clone(),
+                                                        RichText::new(m).small(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    let stored = if m == "default" {
+                                                        String::new()
+                                                    } else {
+                                                        m.clone()
+                                                    };
+                                                    action = Some(CoachAction::SelectCliModel(stored));
+                                                }
+                                            }
+                                        });
+                                } else {
+                                    let model_lbl = if state.cli_model.trim().is_empty() {
+                                        "default"
+                                    } else {
+                                        state.cli_model.as_str()
+                                    };
+                                    ui.label(RichText::new(model_lbl).color(palette.muted).small());
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("[REFRESH]")
+                                                        .color(palette.muted)
+                                                        .small(),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("Re-check CLI binary, version, and login status")
+                                            .clicked()
+                                        {
+                                            action = Some(CoachAction::RefreshCliProbe);
+                                        }
+
+                                        let status = if state.streaming {
+                                            "STREAMING..."
+                                        } else if state.verifying_code {
+                                            "VERIFYING..."
+                                        } else if !state.cli_cloud_opted_in {
+                                            "OPT-IN"
+                                        } else if state.cli_probing {
+                                            "PROBING..."
+                                        } else {
+                                            match state.cli_probe.as_ref().map(|p| &p.state) {
+                                                Some(CliProbeState::Ready) => "READY",
+                                                Some(CliProbeState::NotInstalled) => "NOT FOUND",
+                                                Some(CliProbeState::NotLoggedIn { .. }) => "SIGN IN",
+                                                Some(CliProbeState::Failed { .. }) => "ERROR",
+                                                None => "READY",
+                                            }
+                                        };
+                                        ui.label(
+                                            RichText::new(status).color(palette.muted).small(),
+                                        );
+                                    },
+                                );
+                            }
                         }
                     });
                 });
@@ -1611,7 +1979,7 @@ pub fn show_coach_panel(
                     .fill(palette.bg)
                     .inner_margin(Margin::symmetric(6, 5))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("engine:").color(palette.muted).small());
                             if has_bundled {
                                 let is_builtin = state.engine == CoachEngine::BuiltIn;
@@ -1619,9 +1987,9 @@ pub fn show_coach_panel(
                                     .add(
                                         egui::Button::new(
                                             RichText::new(if is_builtin {
-                                                "[Built-in*]"
+                                                "[Built-in local*]"
                                             } else {
-                                                "[Built-in]"
+                                                "[Built-in local]"
                                             })
                                             .color(if is_builtin {
                                                 palette.fg
@@ -1637,32 +2005,52 @@ pub fn show_coach_panel(
                                 {
                                     action = Some(CoachAction::SwitchEngine(CoachEngine::BuiltIn));
                                 }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(if !is_builtin {
-                                                "[My own server*]"
-                                            } else {
-                                                "[My own server]"
-                                            })
-                                            .color(if !is_builtin {
-                                                palette.fg
-                                            } else {
-                                                palette.muted
-                                            })
-                                            .small(),
-                                        )
-                                        .frame(false),
+                            }
+                            let is_external = state.engine == CoachEngine::External;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if is_external {
+                                            "[My Server*]"
+                                        } else {
+                                            "[My Server]"
+                                        })
+                                        .color(if is_external {
+                                            palette.fg
+                                        } else {
+                                            palette.muted
+                                        })
+                                        .small(),
                                     )
-                                    .clicked()
-                                    && is_builtin
-                                {
-                                    action = Some(CoachAction::SwitchEngine(CoachEngine::External));
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new("My own server").color(palette.fg).small(),
-                                );
+                                    .frame(false),
+                                )
+                                .clicked()
+                                && !is_external
+                            {
+                                action = Some(CoachAction::SwitchEngine(CoachEngine::External));
+                            }
+                            let is_cli = state.engine == CoachEngine::CliAgent;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if is_cli {
+                                            "[CLI Agent*]"
+                                        } else {
+                                            "[CLI Agent]"
+                                        })
+                                        .color(if is_cli {
+                                            palette.fg
+                                        } else {
+                                            palette.muted
+                                        })
+                                        .small(),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                                && !is_cli
+                            {
+                                action = Some(CoachAction::SwitchEngine(CoachEngine::CliAgent));
                             }
                         });
 
@@ -1908,6 +2296,123 @@ pub fn show_coach_panel(
                                             .color(palette.muted)
                                             .small(),
                                     );
+                                });
+                            }
+                            CoachEngine::CliAgent => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("tool: ").color(palette.muted).small());
+                                    for tool in CliAgentTool::ALL {
+                                        let active = state.cli_tool == *tool;
+                                        let lbl = if active {
+                                            format!("[{}*]", tool.display_name())
+                                        } else {
+                                            format!("[{}]", tool.display_name())
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(lbl)
+                                                        .color(if active {
+                                                            palette.fg
+                                                        } else {
+                                                            palette.muted
+                                                        })
+                                                        .small(),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                            && !active
+                                        {
+                                            action = Some(CoachAction::SelectCliTool(*tool));
+                                        }
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("model:").color(palette.muted).small());
+                                    ui.add(
+                                        TextEdit::singleline(&mut state.draft_cli_model)
+                                            .hint_text("optional (tool default)")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("bin:  ").color(palette.muted).small());
+                                    if ui.small_button("[BROWSE]").clicked() {
+                                        action = Some(CoachAction::BrowseCliBinary);
+                                    }
+                                    if !state.draft_cli_binary_override.trim().is_empty()
+                                        && ui.small_button("[CLEAR]").clicked()
+                                    {
+                                        state.draft_cli_binary_override.clear();
+                                        action = Some(CoachAction::ClearCliBinaryPath);
+                                    }
+                                    ui.add(
+                                        TextEdit::singleline(&mut state.draft_cli_binary_override)
+                                            .hint_text("auto-discover")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                                if let Some(probe) = state
+                                    .cli_probe
+                                    .as_ref()
+                                    .filter(|p| p.tool == state.cli_tool)
+                                {
+                                    ui.add_space(2.0);
+                                    let summary = if let Some(path) = &probe.binary_path {
+                                        let mut parts = vec![path.display().to_string()];
+                                        if let Some(ver) = &probe.version {
+                                            parts.push(ver.clone());
+                                        }
+                                        if let Some(auth) = &probe.auth_summary {
+                                            parts.push(auth.clone());
+                                        }
+                                        parts.join(" -- ")
+                                    } else {
+                                        "not found".to_string()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(summary).color(palette.muted).small(),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(cli_tool_help_note(state.cli_tool))
+                                            .color(palette.muted)
+                                            .small(),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(3.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.small_button("[SAVE & CHECK]").clicked() {
+                                        let override_path = {
+                                            let t = state.draft_cli_binary_override.trim();
+                                            (!t.is_empty()).then(|| PathBuf::from(t))
+                                        };
+                                        state.config_open = false;
+                                        action = Some(CoachAction::SaveCliConfig {
+                                            tool: state.cli_tool,
+                                            model: state.draft_cli_model.trim().to_string(),
+                                            binary_path: override_path,
+                                        });
+                                    }
+                                    if state.cli_cloud_opted_in
+                                        && ui
+                                            .small_button("[REVOKE CLI OPT-IN]")
+                                            .on_hover_text(
+                                                "Revoke CLI cloud/external permission until re-confirmed",
+                                            )
+                                            .clicked()
+                                    {
+                                        action = Some(CoachAction::RevokeCliCloudOptIn);
+                                    }
                                 });
                             }
                         }
@@ -2229,6 +2734,247 @@ pub fn show_coach_panel(
                                 }
                             }
 
+                            if state.engine == CoachEngine::CliAgent {
+                                if !state.cli_cloud_opted_in {
+                                    let notice = cli_cloud_opt_in_notice(
+                                        state.cli_tool,
+                                        (!state.cli_model.trim().is_empty())
+                                            .then_some(state.cli_model.as_str()),
+                                    );
+                                    egui::Frame::NONE
+                                        .fill(palette.surface)
+                                        .stroke(palette.strong_rule())
+                                        .inner_margin(Margin::same(6))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&notice.title)
+                                                        .color(palette.fg)
+                                                        .strong()
+                                                        .small(),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&notice.intro)
+                                                        .color(palette.muted)
+                                                        .small(),
+                                                )
+                                                .wrap(),
+                                            );
+                                            for bullet in &notice.bullets {
+                                                ui.add_space(2.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("- {bullet}"))
+                                                            .color(palette.muted)
+                                                            .small(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            if let Some(untested) = notice.untested_note {
+                                                ui.add_space(3.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(untested)
+                                                            .color(palette.fg)
+                                                            .small(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            ui.add_space(5.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(
+                                                                "[I UNDERSTAND -- ENABLE CLI AGENT]",
+                                                            )
+                                                            .strong()
+                                                            .small(),
+                                                        )
+                                                        .stroke(palette.strong_rule()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action =
+                                                        Some(CoachAction::ConfirmCliCloudOptIn);
+                                                }
+                                                if ui.small_button("[CONFIGURE]").clicked() {
+                                                    state.config_open = true;
+                                                }
+                                            });
+                                        });
+                                    ui.add_space(6.0);
+                                } else if state.cli_probing {
+                                    egui::Frame::NONE
+                                        .fill(palette.surface)
+                                        .stroke(palette.rule())
+                                        .inner_margin(Margin::same(6))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Checking {} installation and sign-in...",
+                                                    state.cli_tool.display_name()
+                                                ))
+                                                .color(palette.fg)
+                                                .small(),
+                                            );
+                                        });
+                                    ui.add_space(6.0);
+                                } else if let Some(probe) = state
+                                    .cli_probe
+                                    .as_ref()
+                                    .filter(|p| p.tool == state.cli_tool)
+                                    .cloned()
+                                {
+                                    match probe.state {
+                                        CliProbeState::NotInstalled => {
+                                            egui::Frame::NONE
+                                                .fill(palette.surface)
+                                                .stroke(palette.strong_rule())
+                                                .inner_margin(Margin::same(6))
+                                                .show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "{} was not found on this computer. {}",
+                                                                state.cli_tool.display_name(),
+                                                                cli_install_hint(state.cli_tool)
+                                                            ))
+                                                            .color(palette.fg)
+                                                            .small(),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui.small_button("[BROWSE]").clicked() {
+                                                            action =
+                                                                Some(CoachAction::BrowseCliBinary);
+                                                        }
+                                                        if ui.small_button("[RETRY]").clicked() {
+                                                            action =
+                                                                Some(CoachAction::RefreshCliProbe);
+                                                        }
+                                                    });
+                                                });
+                                            ui.add_space(6.0);
+                                        }
+                                        CliProbeState::NotLoggedIn {
+                                            command_hint,
+                                            detail,
+                                        } => {
+                                            egui::Frame::NONE
+                                                .fill(palette.surface)
+                                                .stroke(palette.strong_rule())
+                                                .inner_margin(Margin::same(6))
+                                                .show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "{} is not signed in. {command_hint}",
+                                                                state.cli_tool.display_name()
+                                                            ))
+                                                            .color(palette.fg)
+                                                            .small(),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    if !detail.is_empty() {
+                                                        ui.add_space(2.0);
+                                                        egui::CollapsingHeader::new(
+                                                            RichText::new("[DETAILS]")
+                                                                .color(palette.muted)
+                                                                .small(),
+                                                        )
+                                                        .id_salt("coach_cli_auth_details")
+                                                        .default_open(false)
+                                                        .show(ui, |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&detail)
+                                                                        .color(palette.muted)
+                                                                        .small(),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                        });
+                                                    }
+                                                    ui.add_space(4.0);
+                                                    if ui.small_button("[RETRY]").clicked() {
+                                                        action = Some(CoachAction::RefreshCliProbe);
+                                                    }
+                                                });
+                                            ui.add_space(6.0);
+                                        }
+                                        CliProbeState::Failed { detail } => {
+                                            egui::Frame::NONE
+                                                .fill(palette.surface)
+                                                .stroke(palette.strong_rule())
+                                                .inner_margin(Margin::same(6))
+                                                .show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "Could not probe {}: {detail}",
+                                                                state.cli_tool.display_name()
+                                                            ))
+                                                            .color(palette.fg)
+                                                            .small(),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui.small_button("[RETRY]").clicked() {
+                                                            action =
+                                                                Some(CoachAction::RefreshCliProbe);
+                                                        }
+                                                        if ui.small_button("[BROWSE]").clicked() {
+                                                            action =
+                                                                Some(CoachAction::BrowseCliBinary);
+                                                        }
+                                                    });
+                                                });
+                                            ui.add_space(6.0);
+                                        }
+                                        CliProbeState::Ready => {}
+                                    }
+                                }
+                                if state.cli_tool == CliAgentTool::OpenCode
+                                    && is_opencode_free_model(&state.cli_model)
+                                {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                "Note: OpenCode Zen free models retain data (opencode.ai/docs/zen).",
+                                            )
+                                            .color(palette.muted)
+                                            .small(),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(4.0);
+                                } else if state.cli_tool == CliAgentTool::MistralVibe {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                "Note: Mistral Vibe adapter is untested against the real `vibe` binary.",
+                                            )
+                                            .color(palette.muted)
+                                            .small(),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(4.0);
+                                }
+                            }
+
                             if let Some(err) = &state.server_error {
                                 let formatted = format_coach_error(err, state.engine);
                                 egui::Frame::NONE
@@ -2271,6 +3017,10 @@ pub fn show_coach_panel(
                                                 if ui.small_button("[RETRY]").clicked() {
                                                     action =
                                                         Some(CoachAction::RefreshExternalModels);
+                                                }
+                                            } else if state.engine == CoachEngine::CliAgent {
+                                                if ui.small_button("[RETRY]").clicked() {
+                                                    action = Some(CoachAction::RefreshCliProbe);
                                                 }
                                             } else if ui.small_button("[RETRY ENGINE]").clicked() {
                                                 action = Some(CoachAction::RetryBuiltInSidecar);
@@ -2468,13 +3218,7 @@ fn render_coach_turn(
 
     // 4. Formatted Markdown body (cached blocks, zero per-frame re-parsing)
     if !turn.parsed_blocks.is_empty() {
-        render_markdown_blocks(
-            ui,
-            turn.id,
-            &turn.parsed_blocks,
-            syntax_enabled,
-            palette,
-        );
+        render_markdown_blocks(ui, turn.id, &turn.parsed_blocks, syntax_enabled, palette);
     }
 
     // 5. CODE mode monochrome unified diff hunks
@@ -2593,7 +3337,7 @@ fn render_coach_turn(
                             *action = Some(CoachAction::RetryTurn(turn.id));
                         }
                     }
-                    CoachEngine::External => {
+                    CoachEngine::External | CoachEngine::CliAgent => {
                         if ui
                             .add_enabled(
                                 !retry_disabled,
@@ -2823,7 +3567,12 @@ fn render_inline_nodes(
                     );
                 }
                 other => {
-                    append_inlines_to_job(&mut pending, std::slice::from_ref(other), style, palette);
+                    append_inlines_to_job(
+                        &mut pending,
+                        std::slice::from_ref(other),
+                        style,
+                        palette,
+                    );
                 }
             }
         }
@@ -2972,7 +3721,8 @@ mod tests {
         assert!(state.is_chat_ready());
 
         // Switching to BuiltIn when bundled binary is present:
-        state.bundled_llama_path = Some(PathBuf::from("/app/Contents/Resources/llama/llama-server"));
+        state.bundled_llama_path =
+            Some(PathBuf::from("/app/Contents/Resources/llama/llama-server"));
         state.engine = CoachEngine::BuiltIn;
         assert!(state.has_bundled_llama());
         assert_eq!(state.active_chat_endpoint(), None);
@@ -3012,16 +3762,27 @@ mod tests {
     fn experimental_models_hidden_by_default_and_require_download_confirmation() {
         let mut state = CoachPaneState::default();
         assert!(!state.experimental_models);
-        assert!(state.visible_models().iter().any(|m| m.id == "ministral-3-3b"));
-        assert!(!state.visible_models().iter().any(|m| m.id == "codestral-22b"));
+        assert!(state
+            .visible_models()
+            .iter()
+            .any(|m| m.id == "ministral-3-3b"));
+        assert!(!state
+            .visible_models()
+            .iter()
+            .any(|m| m.id == "codestral-22b"));
 
         state.experimental_models = true;
-        assert!(state.visible_models().iter().any(|m| m.id == "codestral-22b"));
+        assert!(state
+            .visible_models()
+            .iter()
+            .any(|m| m.id == "codestral-22b"));
 
         // Standard model starts download directly.
         assert_eq!(
             state.request_model_download("ministral-3-3b"),
-            Some(CoachAction::DownloadBuiltinModel("ministral-3-3b".to_string()))
+            Some(CoachAction::DownloadBuiltinModel(
+                "ministral-3-3b".to_string()
+            ))
         );
         assert_eq!(state.pending_download_confirm_model_id, None);
 
@@ -3066,7 +3827,10 @@ mod tests {
             ..CoachPaneState::default()
         };
         state.refresh_downloaded_models();
-        assert!(!state.visible_models().iter().any(|m| m.id == "qwen2.5-coder-1.5b"));
+        assert!(!state
+            .visible_models()
+            .iter()
+            .any(|m| m.id == "qwen2.5-coder-1.5b"));
         assert_eq!(state.request_model_download("qwen2.5-coder-1.5b"), None);
 
         // Once present on disk, the retired model appears with its "no longer offered" tag.
@@ -3109,14 +3873,21 @@ mod tests {
             Vec::new(),
         );
         if let Some(t) = state.active_turn_mut() {
-            t.raw_response = "<think>check circle</think>\nAnimated via `frame_count()`.".to_string();
+            t.raw_response =
+                "<think>check circle</think>\nAnimated via `frame_count()`.".to_string();
             t.streaming = false;
             t.sync_derived();
         }
 
         assert_eq!(state.current_turns().len(), 2);
-        assert_eq!(state.current_turns()[0].user_label, "[HINT] How does dithering work?");
-        assert_eq!(state.current_turns()[1].user_label, "[HINT] What about the circle?");
+        assert_eq!(
+            state.current_turns()[0].user_label,
+            "[HINT] How does dithering work?"
+        );
+        assert_eq!(
+            state.current_turns()[1].user_label,
+            "[HINT] What about the circle?"
+        );
         assert_eq!(state.current_turns()[0].thoughts, "");
         assert_eq!(state.current_turns()[1].thoughts, "check circle");
         let hist = state.recent_history_for_prompt();
@@ -3210,8 +3981,8 @@ mod tests {
             Vec::new(),
         );
         if let Some(t) = state.active_turn_mut() {
-            t.raw_response = "<think>Check circle signature</think>\nPass `f32` values like `30.0`."
-                .to_string();
+            t.raw_response =
+                "<think>Check circle signature</think>\nPass `f32` values like `30.0`.".to_string();
             t.streaming = false;
             t.sync_derived();
         }
@@ -3226,7 +3997,8 @@ mod tests {
         if let Some(t) = state.active_turn_mut() {
             let orig = "fn draw() {\n    circle(64, 64, 30);\n}\n";
             let fixed = "fn draw() {\n    circle(64.0, 64.0, 30.0);\n}\n";
-            t.raw_response = "Convert ints to `f32`.\n```rust\ncircle(64.0, 64.0, 30.0);\n```".to_string();
+            t.raw_response =
+                "Convert ints to `f32`.\n```rust\ncircle(64.0, 64.0, 30.0);\n```".to_string();
             t.streaming = false;
             t.code_verify = Some(CodeVerifyResult::Verified {
                 code: fixed.to_string(),
@@ -3277,12 +4049,18 @@ mod tests {
                 );
                 assert!(rendered.contains("Floyd-Steinberg"));
                 assert!(rendered.contains("dither(DitherAlgorithm::Floyd, 3)"));
-                assert!(rendered.contains("[THOUGHTS]"), "non-empty thoughts should show [THOUGHTS] toggle");
+                assert!(
+                    rendered.contains("[THOUGHTS]"),
+                    "non-empty thoughts should show [THOUGHTS] toggle"
+                );
                 assert!(
                     !rendered.contains("Check circle signature"),
                     "collapsed thoughts must stay hidden by default"
                 );
-                assert!(rendered.contains("[CLEAR]"), "[CLEAR] must be visible when thread is non-empty");
+                assert!(
+                    rendered.contains("[CLEAR]"),
+                    "[CLEAR] must be visible when thread is non-empty"
+                );
                 assert!(rendered.contains("[BUILDS OK]") && rendered.contains("[APPLY]"));
                 assert!(rendered.contains("Thinking..."));
                 assert!(
@@ -3310,17 +4088,35 @@ mod tests {
 
         // 1. Loopback connects immediately without any notice
         let local_act = state
-            .request_external_connect("http://localhost:11434/v1", "qwen2.5-coder:1.5b", "", "", false)
+            .request_external_connect(
+                "http://localhost:11434/v1",
+                "qwen2.5-coder:1.5b",
+                "",
+                "",
+                false,
+            )
             .expect("valid loopback");
-        assert!(matches!(local_act, Some(CoachAction::SaveExternalConfig { .. })));
+        assert!(matches!(
+            local_act,
+            Some(CoachAction::SaveExternalConfig { .. })
+        ));
         assert!(state.pending_remote_confirm.is_none());
         assert!(state.is_chat_ready());
 
         // 2. Non-loopback host arms confirmation and blocks chat until confirmed
         let remote_act = state
-            .request_external_connect("https://ollama.example.com", "qwen4:32b", "id1", "sec1", false)
+            .request_external_connect(
+                "https://ollama.example.com",
+                "qwen4:32b",
+                "id1",
+                "sec1",
+                false,
+            )
             .expect("valid remote");
-        assert!(remote_act.is_none(), "must not emit connect action before confirmation");
+        assert!(
+            remote_act.is_none(),
+            "must not emit connect action before confirmation"
+        );
         let pending = state
             .pending_remote_confirm
             .as_ref()
@@ -3347,7 +4143,10 @@ mod tests {
         full_output.textures_delta.clear();
         assert!(rendered.contains("Your sketch code and questions will be sent to ollama.example.com. Only use servers you trust."));
         assert!(rendered.contains("[CONFIRM & CONNECT]"));
-        assert!(!rendered.contains("sec1"), "secret must never be rendered in plain text");
+        assert!(
+            !rendered.contains("sec1"),
+            "secret must never be rendered in plain text"
+        );
 
         // 3. Trusting host remembers it and unlocks direct connect + chat readiness
         state
@@ -3385,32 +4184,74 @@ mod tests {
         use crate::theme::{apply_theme, install_embedded_font};
 
         assert_eq!(
-            coach_intro_copy(CoachEngine::BuiltIn, true, "https://ollama.example.com/v1"),
+            coach_intro_copy(
+                CoachEngine::BuiltIn,
+                true,
+                "https://ollama.example.com/v1",
+                CliAgentTool::Claude
+            ),
             "Runs on this device. Your code stays here."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, true, "http://localhost:11434/v1"),
+            coach_intro_copy(
+                CoachEngine::External,
+                true,
+                "http://localhost:11434/v1",
+                CliAgentTool::Claude
+            ),
             "Runs on this device. Your code stays here."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, false, "http://127.0.0.1:11434/v1"),
+            coach_intro_copy(
+                CoachEngine::External,
+                false,
+                "http://127.0.0.1:11434/v1",
+                CliAgentTool::Claude
+            ),
             "Runs on this device. Your code stays here."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, true, "http://[::1]:11434/v1"),
+            coach_intro_copy(
+                CoachEngine::External,
+                true,
+                "http://[::1]:11434/v1",
+                CliAgentTool::Claude
+            ),
             "Runs on this device. Your code stays here."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, true, "https://ollama.example.com/v1"),
+            coach_intro_copy(
+                CoachEngine::External,
+                true,
+                "https://ollama.example.com/v1",
+                CliAgentTool::Claude
+            ),
             "Uses ollama.example.com. Your code is sent there."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, true, "http://192.168.1.50:11434/v1"),
+            coach_intro_copy(
+                CoachEngine::External,
+                true,
+                "http://192.168.1.50:11434/v1",
+                CliAgentTool::Claude
+            ),
             "Uses 192.168.1.50:11434. Your code is sent there."
         );
         assert_eq!(
-            coach_intro_copy(CoachEngine::External, true, ""),
+            coach_intro_copy(CoachEngine::External, true, "", CliAgentTool::Claude),
             "Uses your server. Your code is sent there."
+        );
+        assert!(
+            coach_intro_copy(CoachEngine::CliAgent, true, "", CliAgentTool::Claude)
+                .contains("Anthropic")
+        );
+        assert!(
+            coach_intro_copy(CoachEngine::CliAgent, true, "", CliAgentTool::OpenCode)
+                .contains("OpenCode provider")
+        );
+        assert!(
+            coach_intro_copy(CoachEngine::CliAgent, true, "", CliAgentTool::MistralVibe)
+                .contains("untested")
         );
 
         let ctx = egui::Context::default();
@@ -3474,10 +4315,7 @@ mod tests {
         shapes: &[egui::epaint::ClippedShape],
         needle: &str,
     ) -> Option<(egui::Rect, egui::Color32)> {
-        fn visit(
-            shape: &egui::epaint::Shape,
-            needle: &str,
-        ) -> Option<(egui::Rect, egui::Color32)> {
+        fn visit(shape: &egui::epaint::Shape, needle: &str) -> Option<(egui::Rect, egui::Color32)> {
             match shape {
                 egui::epaint::Shape::Text(ts) => {
                     if ts.galley.text().contains(needle) {
@@ -3517,10 +4355,22 @@ mod tests {
 
     #[test]
     fn opt_in_primary_action_labels_and_download_fraction_cover_all_states() {
-        assert_eq!(builtin_opt_in_action_label(false, false), "[DOWNLOAD & ENABLE]");
-        assert_eq!(builtin_opt_in_action_label(false, true), "[CONFIRM & DOWNLOAD]");
-        assert_eq!(builtin_opt_in_action_label(true, false), "[ENABLE LOCAL COACH]");
-        assert_eq!(builtin_opt_in_action_label(true, true), "[ENABLE LOCAL COACH]");
+        assert_eq!(
+            builtin_opt_in_action_label(false, false),
+            "[DOWNLOAD & ENABLE]"
+        );
+        assert_eq!(
+            builtin_opt_in_action_label(false, true),
+            "[CONFIRM & DOWNLOAD]"
+        );
+        assert_eq!(
+            builtin_opt_in_action_label(true, false),
+            "[ENABLE LOCAL COACH]"
+        );
+        assert_eq!(
+            builtin_opt_in_action_label(true, true),
+            "[ENABLE LOCAL COACH]"
+        );
 
         assert_eq!(external_opt_in_action_label(false), "[ENABLE COACH]");
         assert_eq!(external_opt_in_action_label(true), "[CONFIRM & ENABLE]");
@@ -3695,8 +4545,14 @@ mod tests {
                 inspect_rects(&cs.shape, palette, &mut saw_slim_track, &mut saw_slim_fill);
             }
             out.textures_delta.clear();
-            assert!(saw_slim_track, "expected slim monochrome progress track (dark={dark_mode})");
-            assert!(saw_slim_fill, "expected slim monochrome progress fill (dark={dark_mode})");
+            assert!(
+                saw_slim_track,
+                "expected slim monochrome progress track (dark={dark_mode})"
+            );
+            assert!(
+                saw_slim_fill,
+                "expected slim monochrome progress fill (dark={dark_mode})"
+            );
         }
     }
 
@@ -3759,47 +4615,67 @@ mod tests {
 
         for ppp in [1.0_f32, 2.0_f32] {
             assert_stable_width("empty", ppp, &|_| {}, 30);
-            assert_stable_width("streaming with [STOP] button", ppp, &|s| {
-                s.streaming = true;
-            }, 40);
-            assert_stable_width("long user message with spaces", ppp, &|s| {
-                s.push_turn(
-                    CoachMode::Ask,
-                    "[ASK] can you teel me whats going on wiuth this sketch? ".repeat(5),
-                    "can you teel me whats going on wiuth this sketch?".into(),
-                    vec![],
-                );
-            }, 25);
-            assert_stable_width("long unbreakable user token", ppp, &|s| {
-                s.push_turn(
-                    CoachMode::Ask,
-                    format!("[ASK] {}", "x".repeat(120)),
-                    "q".into(),
-                    vec![],
-                );
-            }, 25);
-            let answer_shapes = assert_stable_width("markdown + link + code block + REF", ppp, &|s| {
-                let docs: Vec<_> = crate::coach_catalogue::COACH_REFERENCE_DOCS
-                    .iter()
-                    .take(3)
-                    .collect();
-                s.push_turn(
-                    CoachMode::Ask,
-                    "[ASK] can you teel me whats going on wiuth this sketch?".into(),
-                    "can you teel me whats going on wiuth this sketch?".into(),
-                    docs,
-                );
-                if let Some(t) = s.active_turn_mut() {
-                    t.raw_response = concat!(
+            assert_stable_width(
+                "streaming with [STOP] button",
+                ppp,
+                &|s| {
+                    s.streaming = true;
+                },
+                40,
+            );
+            assert_stable_width(
+                "long user message with spaces",
+                ppp,
+                &|s| {
+                    s.push_turn(
+                        CoachMode::Ask,
+                        "[ASK] can you teel me whats going on wiuth this sketch? ".repeat(5),
+                        "can you teel me whats going on wiuth this sketch?".into(),
+                        vec![],
+                    );
+                },
+                25,
+            );
+            assert_stable_width(
+                "long unbreakable user token",
+                ppp,
+                &|s| {
+                    s.push_turn(
+                        CoachMode::Ask,
+                        format!("[ASK] {}", "x".repeat(120)),
+                        "q".into(),
+                        vec![],
+                    );
+                },
+                25,
+            );
+            let answer_shapes = assert_stable_width(
+                "markdown + link + code block + REF",
+                ppp,
+                &|s| {
+                    let docs: Vec<_> = crate::coach_catalogue::COACH_REFERENCE_DOCS
+                        .iter()
+                        .take(3)
+                        .collect();
+                    s.push_turn(
+                        CoachMode::Ask,
+                        "[ASK] can you teel me whats going on wiuth this sketch?".into(),
+                        "can you teel me whats going on wiuth this sketch?".into(),
+                        docs,
+                    );
+                    if let Some(t) = s.active_turn_mut() {
+                        t.raw_response = concat!(
                         "This sketch draws a monochrome pattern using `fill(255)` and `circle(64.0, 64.0, 30.0)`.\n\n",
                         "- Bullet with `very_long_inline_code_identifier_that_must_wrap_cleanly()`.\n\n",
                         "Reference: [Hipparchia Reference](https://timrodenbroeker.github.io/hipparchia/reference/)\n\n",
                         "```rust\nfn super_long_function_name_exceeding_350_pixels_easily(a: f32, b: f32, c: f32) -> f32 { a + b + c }\n```"
                     ).into();
-                    t.streaming = false;
-                    t.sync_derived();
-                }
-            }, 25);
+                        t.streaming = false;
+                        t.sync_derived();
+                    }
+                },
+                25,
+            );
             // Toolbar [COACH] and [HINT*] must not overlap when [CLEAR] is shown.
             if let (Some((coach_rect, _)), Some((hint_rect, _))) = (
                 find_rendered_text_entry(&answer_shapes, "[COACH]"),
@@ -3811,18 +4687,24 @@ mod tests {
                 );
             }
 
-            let diff_shapes = assert_stable_width("CODE diff + verified [APPLY]", ppp, &|s| {
-                s.push_turn(CoachMode::Code, "[CODE] fix".into(), "fix".into(), vec![]);
-                if let Some(t) = s.active_turn_mut() {
-                    let orig = "fn draw() {\n    let a_very_long_variable_name = circle(64, 64, 30);\n}\n";
-                    let fixed = "fn draw() {\n    let a_very_long_variable_name = circle(64.0, 64.0, 30.0);\n}\n";
-                    t.raw_response = "Fixed".into();
-                    t.streaming = false;
-                    t.code_verify = Some(CodeVerifyResult::Verified { code: fixed.into() });
-                    t.code_diff = Some(format_code_diff_summary(&t.raw_response, orig, fixed, 1));
-                    t.sync_derived();
-                }
-            }, 25);
+            let diff_shapes = assert_stable_width(
+                "CODE diff + verified [APPLY]",
+                ppp,
+                &|s| {
+                    s.push_turn(CoachMode::Code, "[CODE] fix".into(), "fix".into(), vec![]);
+                    if let Some(t) = s.active_turn_mut() {
+                        let orig = "fn draw() {\n    let a_very_long_variable_name = circle(64, 64, 30);\n}\n";
+                        let fixed = "fn draw() {\n    let a_very_long_variable_name = circle(64.0, 64.0, 30.0);\n}\n";
+                        t.raw_response = "Fixed".into();
+                        t.streaming = false;
+                        t.code_verify = Some(CodeVerifyResult::Verified { code: fixed.into() });
+                        t.code_diff =
+                            Some(format_code_diff_summary(&t.raw_response, orig, fixed, 1));
+                        t.sync_derived();
+                    }
+                },
+                25,
+            );
             let (_, apply_color) = find_rendered_text_entry(&diff_shapes, "[APPLY]")
                 .expect("[APPLY] button must render");
             assert_eq!(
@@ -3831,18 +4713,28 @@ mod tests {
                 "[APPLY] button text must be high-contrast foreground color"
             );
 
-            assert_stable_width("CFG drawer open with experimental + confirm", ppp, &|s| {
-                s.config_open = true;
-                s.experimental_models = true;
-                s.pending_download_confirm_model_id = Some("codestral-22b".to_string());
-            }, 25);
-            assert_stable_width("long server error + question_input", ppp, &|s| {
-                s.server_error = Some(
+            assert_stable_width(
+                "CFG drawer open with experimental + confirm",
+                ppp,
+                &|s| {
+                    s.config_open = true;
+                    s.experimental_models = true;
+                    s.pending_download_confirm_model_id = Some("codestral-22b".to_string());
+                },
+                25,
+            );
+            assert_stable_width(
+                "long server error + question_input",
+                ppp,
+                &|s| {
+                    s.server_error = Some(
                     "Connection refused to http://very-long-hostname.internal.example.com:11434/v1/chat/completions"
                         .into(),
                 );
-                s.question_input = "a".repeat(200);
-            }, 25);
+                    s.question_input = "a".repeat(200);
+                },
+                25,
+            );
         }
     }
 
@@ -3940,7 +4832,10 @@ mod tests {
             t.error = Some("Stream interrupted: timed out".to_string());
         }
         let timeout_text = render_panel(&mut state);
-        assert!(timeout_text.contains("took too long"), "got: {timeout_text}");
+        assert!(
+            timeout_text.contains("took too long"),
+            "got: {timeout_text}"
+        );
         assert!(timeout_text.contains("[RETRY]"), "got: {timeout_text}");
         assert!(
             !timeout_text.to_ascii_lowercase().contains("ollama"),
@@ -4045,6 +4940,15 @@ mod tests {
                         "qwen3.5:4b".to_string(),
                         "ministral-3:3b".to_string(),
                     ],
+                    ..CoachPaneState::default()
+                },
+                CoachEngine::CliAgent => CoachPaneState {
+                    open: true,
+                    opted_in: true,
+                    cli_cloud_opted_in: true,
+                    engine: CoachEngine::CliAgent,
+                    cli_tool: CliAgentTool::Claude,
+                    cli_model: "sonnet".to_string(),
                     ..CoachPaneState::default()
                 },
             };

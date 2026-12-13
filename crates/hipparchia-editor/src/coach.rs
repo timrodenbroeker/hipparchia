@@ -3,6 +3,10 @@
 //! (`GET /v1/models`), and CODE compile-gate verification.
 
 use crate::coach_catalogue::{CoachRefDoc, COACH_API_CARD, COACH_REFERENCE_DOCS};
+use crate::coach_cli::{
+    backend_for_tool, discover_cli_binary, probe_cli_tool, run_cli_coach_turn_guarded,
+    CliAgentError, CliProbeOutcome, CliTimeouts, CliTurnRequest, SharedOpenCodeSession,
+};
 use crate::coach_format::{is_thinking_capable_model, split_thinking_output};
 use crate::coach_models::{download_model_with_progress, CoachBuiltinModel, ModelDownloadError};
 use crate::coach_sidecar::{
@@ -10,7 +14,7 @@ use crate::coach_sidecar::{
 };
 use crate::compiler::{compile_sketch, CompilerConfig};
 use crate::diagnostics::{CompilerDiagnostic, DiagnosticSeverity};
-use crate::settings::CoachEngine;
+use crate::settings::{CliAgentTool, CoachEngine};
 use crate::toolchain::Toolchain;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -283,13 +287,21 @@ pub enum CodeVerifyResult {
 /// Resolves the active Coach engine from saved settings and whether a bundled
 /// `llama-server` binary is available in this build.
 ///
-/// Defaults to [`CoachEngine::BuiltIn`] when the bundled binary is present, and
-/// always falls back to [`CoachEngine::External`] when it is absent (e.g. dev builds).
+/// Defaults to [`CoachEngine::BuiltIn`] when the bundled binary is present, falls back
+/// from [`CoachEngine::BuiltIn`] to [`CoachEngine::External`] when absent (e.g. dev builds),
+/// and preserves [`CoachEngine::External`] and [`CoachEngine::CliAgent`] regardless.
 pub fn resolve_coach_engine(saved: Option<CoachEngine>, has_bundled_llama: bool) -> CoachEngine {
-    if !has_bundled_llama {
-        return CoachEngine::External;
+    match saved {
+        Some(CoachEngine::CliAgent) => CoachEngine::CliAgent,
+        Some(CoachEngine::External) => CoachEngine::External,
+        Some(CoachEngine::BuiltIn) | None => {
+            if has_bundled_llama {
+                CoachEngine::BuiltIn
+            } else {
+                CoachEngine::External
+            }
+        }
     }
-    saved.unwrap_or(CoachEngine::BuiltIn)
 }
 
 /// Result of querying `GET <endpoint>/models` on an OpenAI-compatible server.
@@ -380,6 +392,10 @@ pub enum CoachEvent {
         start_id: u64,
         model_id: String,
         result: Result<SidecarStartOutcome, String>,
+    },
+    CliProbed {
+        probe_id: u64,
+        outcome: CliProbeOutcome,
     },
     Delta {
         request_id: u64,
@@ -678,7 +694,46 @@ pub fn format_coach_error(raw: &str, engine: CoachEngine) -> CoachErrorDisplay {
     let details_trimmed = raw.trim();
     let lower = details_trimmed.to_ascii_lowercase();
 
-    let summary = if engine == CoachEngine::BuiltIn {
+    let summary = if engine == CoachEngine::CliAgent {
+        if lower.contains("opt-in required") {
+            "Confirm the CLI Agent cloud/external notice before sending a request."
+        } else if lower.contains("was not found")
+            || lower.contains("not installed")
+            || lower.contains("no such file")
+        {
+            "The selected CLI agent binary was not found on this computer. Install it or click [BROWSE] in [CFG]."
+        } else if lower.contains("not signed in")
+            || lower.contains("not logged in")
+            || lower.contains("auth_required")
+            || lower.contains("unauthorized")
+            || lower.contains("invalid api key")
+            || lower.contains("http 401")
+        {
+            if lower.contains("claude") {
+                "Claude Code is not signed in. Run `claude auth login` in your terminal, then click [RETRY]."
+            } else if lower.contains("opencode") {
+                "OpenCode is not signed in or has no configured provider. Run `opencode auth login` (or configure ~/.config/opencode), then click [RETRY]."
+            } else if lower.contains("vibe") || lower.contains("mistral") {
+                "Mistral Vibe is not authenticated. Run `vibe --setup` or set MISTRAL_API_KEY, then click [RETRY]."
+            } else {
+                "The CLI agent is not signed in. Sign in from your terminal, then click [RETRY]."
+            }
+        } else if lower.contains("rate or usage limit")
+            || lower.contains("rate limit")
+            || lower.contains("rate_limit")
+            || lower.contains("usage limit")
+            || lower.contains("quota")
+            || lower.contains("429")
+        {
+            "The CLI agent reached a rate or usage limit. Wait a moment, switch models in [CFG], or try another engine."
+        } else if lower.contains("timed out") || lower.contains("timeout") {
+            "The CLI agent timed out before finishing its reply. Click [RETRY] or switch models in [CFG]."
+        } else if lower.contains("unexpected response format") {
+            "The CLI agent returned an unexpected output format. Check [DETAILS] or update the CLI tool."
+        } else {
+            "The CLI agent returned an error. Expand [DETAILS] for exit status and stderr output, or click [RETRY]."
+        }
+    } else if engine == CoachEngine::BuiltIn {
         if lower.contains("confirmation required before sending sketch code")
             || lower.contains("refusing to send sketch code")
             || lower.contains("only http:// and https://")
@@ -4115,7 +4170,7 @@ pub fn find_first_closed_code_block_end(text: &str, at_eof: bool) -> Option<usiz
     None
 }
 
-fn apply_stream_guard_chunk<F>(
+pub(crate) fn apply_stream_guard_chunk<F>(
     accumulated: &mut String,
     chunk: &str,
     mode: CoachMode,
@@ -4740,6 +4795,168 @@ pub fn spawn_start_sidecar<F>(
         });
 }
 
+/// Spawns a background thread to probe the selected CLI agent (discovery, version, auth/models).
+pub fn spawn_probe_cli_tool<F>(
+    probe_id: u64,
+    tool: CliAgentTool,
+    explicit_override: Option<PathBuf>,
+    tx: mpsc::Sender<CoachEvent>,
+    on_event: F,
+) where
+    F: Fn() + Send + 'static,
+{
+    let _ = thread::Builder::new()
+        .name("hipparchia-coach-cli-probe".into())
+        .spawn(move || {
+            let outcome = probe_cli_tool(tool, explicit_override.as_deref());
+            let _ = tx.send(CoachEvent::CliProbed { probe_id, outcome });
+            on_event();
+        });
+}
+
+/// Spawns a background streaming CLI Coach request (plus optional CODE compile gate).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_cli_coach_request<F>(
+    request_id: u64,
+    tool: CliAgentTool,
+    explicit_path: Option<PathBuf>,
+    cloud_opted_in: bool,
+    model: String,
+    conversation_key: String,
+    opencode_session: SharedOpenCodeSession,
+    mode: CoachMode,
+    prompt: AssembledPrompt,
+    toolchain: Option<Toolchain>,
+    compiler_config: CompilerConfig,
+    cancel_flag: Arc<AtomicBool>,
+    tx: mpsc::Sender<CoachEvent>,
+    on_event: F,
+) where
+    F: Fn() + Send + 'static,
+{
+    let _ = thread::Builder::new()
+        .name("hipparchia-coach-cli-stream".into())
+        .spawn(move || {
+            if !cloud_opted_in {
+                let _ = tx.send(CoachEvent::Failed {
+                    request_id,
+                    error: CliAgentError::OptInRequired.to_string(),
+                });
+                on_event();
+                return;
+            }
+
+            let Some(loc) = discover_cli_binary(tool, explicit_path.as_deref()) else {
+                let _ = tx.send(CoachEvent::Failed {
+                    request_id,
+                    error: CliAgentError::NotInstalled {
+                        tool,
+                        detail: format!("could not find `{}`", tool.binary_name()),
+                    }
+                    .to_string(),
+                });
+                on_event();
+                return;
+            };
+
+            const MIN_REPAINT_INTERVAL: Duration = Duration::from_millis(40);
+            let mut last_repaint: Option<Instant> = None;
+            let backend = backend_for_tool(tool, Some(opencode_session));
+            let model_opt = (!model.trim().is_empty()).then_some(model.as_str());
+            let req = CliTurnRequest {
+                binary: &loc.path,
+                model: model_opt,
+                prompt: &prompt,
+                conversation_key: &conversation_key,
+                timeouts: CliTimeouts::default(),
+                extra_path: None,
+            };
+
+            let stream_res = run_cli_coach_turn_guarded(
+                cloud_opted_in,
+                backend.as_ref(),
+                &req,
+                &cancel_flag,
+                &mut |chunk| {
+                    let _ = tx.send(CoachEvent::Delta {
+                        request_id,
+                        chunk: chunk.to_string(),
+                    });
+                    let now = Instant::now();
+                    let should_repaint = last_repaint
+                        .map(|prev| now.duration_since(prev) >= MIN_REPAINT_INTERVAL)
+                        .unwrap_or(true);
+                    if should_repaint {
+                        last_repaint = Some(now);
+                        on_event();
+                    }
+                },
+            );
+
+            if cancel_flag.load(Ordering::Relaxed)
+                || matches!(stream_res, Err(CliAgentError::Cancelled))
+            {
+                let _ = tx.send(CoachEvent::Cancelled { request_id });
+                on_event();
+                return;
+            }
+
+            match stream_res {
+                Ok(full_text) => {
+                    let code_verify = if mode == CoachMode::Code {
+                        let _ = tx.send(CoachEvent::VerifyingCode { request_id });
+                        on_event();
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            let _ = tx.send(CoachEvent::Cancelled { request_id });
+                            on_event();
+                            return;
+                        }
+                        let splice_ctx = CodeSpliceContext {
+                            original_source: &prompt.original_sketch,
+                            error_line: prompt.primary_error_line,
+                        };
+                        let verify = match toolchain.as_ref() {
+                            Some(tc) => verify_code_fix_with_context(
+                                &full_text,
+                                Some(&splice_ctx),
+                                |candidate| {
+                                    compile_candidate_sketch(tc, &compiler_config, candidate)
+                                },
+                            ),
+                            None => CodeVerifyResult::NoBuildingFix {
+                                reason: "Rust toolchain not ready; cannot verify suggested fix."
+                                    .to_string(),
+                            },
+                        };
+                        Some(verify)
+                    } else {
+                        None
+                    };
+
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        let _ = tx.send(CoachEvent::Cancelled { request_id });
+                        on_event();
+                        return;
+                    }
+
+                    let _ = tx.send(CoachEvent::Finished {
+                        request_id,
+                        full_text,
+                        code_verify,
+                    });
+                    on_event();
+                }
+                Err(err) => {
+                    let _ = tx.send(CoachEvent::Failed {
+                        request_id,
+                        error: err.to_string(),
+                    });
+                    on_event();
+                }
+            }
+        });
+}
+
 /// Spawns a background streaming Coach request (plus optional CODE compile gate).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_coach_request<F>(
@@ -5131,7 +5348,7 @@ mod tests {
             resolve_coach_engine(Some(CoachEngine::External), true),
             CoachEngine::External
         );
-        // Without a bundled llama-server, always fall back to External.
+        // Without a bundled llama-server, BuiltIn falls back to External while External and CliAgent are preserved.
         assert_eq!(resolve_coach_engine(None, false), CoachEngine::External);
         assert_eq!(
             resolve_coach_engine(Some(CoachEngine::BuiltIn), false),
@@ -5140,6 +5357,14 @@ mod tests {
         assert_eq!(
             resolve_coach_engine(Some(CoachEngine::External), false),
             CoachEngine::External
+        );
+        assert_eq!(
+            resolve_coach_engine(Some(CoachEngine::CliAgent), true),
+            CoachEngine::CliAgent
+        );
+        assert_eq!(
+            resolve_coach_engine(Some(CoachEngine::CliAgent), false),
+            CoachEngine::CliAgent
         );
     }
 

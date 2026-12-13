@@ -136,6 +136,7 @@ ollama pull qwen2.5-coder:1.5b
 ```
 
   You can also point `[CFG]` (or `ai_engine=external`, `ai_endpoint=`, `ai_model=` in `settings.txt`) at LM Studio (`http://localhost:1234/v1`), your own `llama-server` (`http://localhost:8080/v1`), or a remote server on your network or domain (see [Coach: using a remote server](#coach-using-a-remote-server) below).
+- **Using an installed CLI agent (desktop only, optional)**: Switch the engine to **CLI Agent** (`ai_engine=cli` in `settings.txt`) to run Claude Code (`claude`), OpenCode (`opencode`), or Mistral Vibe (`vibe`) already installed on your machine behind a one-time cloud/external opt-in notice (see [CLI Agent (cloud)](#cli-agent-cloud) below). Not available in the web editor.
 - **Web editor setup (in-browser WebGPU or remote server)**: Enabling `[AI:OFF]` opens an opt-in dialog where you can choose either **In-browser (WebGPU)** or **Remote server (OpenAI-compatible)**:
   - **In-browser (WebGPU)** lists local models (including `Qwen2.5-Coder 1.5B` default, `Qwen2.5-Coder 0.5B`, `Qwen3.5 2B`, `SmolLM2 1.7B`, and `Llama 3.2 1B`), their download sizes, and a browser storage check. WebLLM is loaded lazily only after opt-in, weights are cached by the browser (never precached by the PWA), and `[REMOVE]` deletes the downloaded model.
   - **Remote server (OpenAI-compatible)** connects directly to your own server without loading WebLLM at all, and works even in browsers without WebGPU.
@@ -187,6 +188,25 @@ If your remote server is protected by **Cloudflare Access**, you can authenticat
 - **HTTP 401 / 403 or login redirect**: Coach reports *"The server refused the connection (HTTP 401/403). If it is behind Cloudflare Access, allow your IP or add a service token."*
 - **TLS / certificate error**: Desktop reports *"TLS connection to the model server failed"* when the server's HTTPS certificate is expired, untrusted, or does not match the hostname.
 - **Mixed content (web editor)**: Entering an `http://` URL while the editor is served over `https://` is rejected before sending a request with a message explaining that browsers block mixed content.
+
+### CLI Agent (cloud)
+
+On desktop, you can set the Coach engine to **CLI Agent** (`ai_engine=cli` in `settings.txt`) to run a CLI coding agent you already have installed on your computer instead of the bundled local model or an OpenAI-compatible HTTP server.
+
+- **Desktop only**: The web editor cannot spawn local processes, so CLI Agent is available only in the desktop editor.
+- **Read-only Coach**: CLI Agent uses the same `HINT`, `EXPLAIN`, `CODE`, and `ASK` modes, Hipparchia reference links, `rustc` compile gate, unified diff view, and `[APPLY]` button as the other engines. Each tool runs in an empty temporary working directory with its file, web, and terminal tools disabled.
+- **Explicit one-time opt-in (revocable)**: Before sending the first CLI request, Coach shows a tool-specific notice explaining what is sent and where it goes, and refuses to spawn any CLI until you confirm (`ai_cli_cloud_opted_in=true`). You can revoke this opt-in anytime in `[CFG]` via `[REVOKE CLI OPT-IN]`.
+- **Binary discovery and manual override**: Because GUI apps on macOS, Linux, and Windows often start without shell-profile `PATH` entries, Hipparchia searches `PATH`, common user install directories (`~/.local/bin`, `~/.opencode/bin`, `~/.claude/local`, Homebrew, npm/bun/nvm/volta/uv/pipx dirs, and Windows `%LOCALAPPDATA%` / `%APPDATA%\npm` `.exe`/`.cmd` shims), and a cached login-shell `PATH` snapshot on macOS/Linux. You can also click `[BROWSE]` in `[CFG]` to point directly at a binary (`ai_cli_path=`), and optionally set a model (`ai_cli_model=`).
+- **Supported tools**:
+  - **Claude Code (`claude`)** — runs `claude -p --output-format stream-json --verbose --include-partial-messages` with `--tools ""`, `--safe-mode`, `--strict-mcp-config`, `--disable-slash-commands`, `--permission-prompts none`, `--no-session-persistence`, and Hipparchia's Coach `--system-prompt`, passing the prompt over `stdin`. Preflight checks login status with `claude auth status` (sign in with `claude auth login` or set `ANTHROPIC_API_KEY`).
+  - **OpenCode (`opencode`)** — runs `opencode acp` (Agent Client Protocol over `stdio`, one session per Coach conversation) with `OPENCODE_DISABLE_PROJECT_CONFIG=true`, `permission: {"*": "deny"}`, and ACP permission requests denied. Preflight discovers configured models via `opencode models` (sign in with `opencode auth login` or configure providers in `~/.config/opencode`).
+  - **Mistral Vibe (`vibe`)** *(untested against the real tool)* — built from Mistral's official CLI documentation; runs `vibe --output streaming --disabled-tools "*" --max-turns 1 -p` (prompt over `stdin`, without `--auto-approve`). Configure credentials with `vibe --setup` or `MISTRAL_API_KEY` (or a local model in `~/.vibe/config.toml`).
+- **Privacy and provider terms caveats**:
+  - Unlike the built-in local engine, CLI agents pass your current sketch code, compiler/shader errors, questions, and retrieved Hipparchia reference snippets to whichever model provider that CLI is configured to use. Usage counts against your own subscription or API billing under that provider's terms and privacy policy. Hipparchia never reads, extracts, or proxies your login tokens or API keys; it only spawns your unmodified local binary.
+  - **Claude Code (Anthropic)**: Anthropic prohibits modifying the Claude Code binary or extracting/proxying OAuth credentials. Running your own unmodified `claude` binary currently works with a personal Claude subscription or `ANTHROPIC_API_KEY`, though third-party GUI invocation of consumer subscriptions is an evolving policy area — use `ANTHROPIC_API_KEY` if you want unambiguous API-billed compliance.
+  - **OpenCode**: OpenCode is open source and designed for editor integration via `opencode acp`. Where your data goes depends on the model you select: `ollama/*` models stay on your machine, BYO API providers send data to that provider, paid OpenCode Zen models state no retention, and **free OpenCode Zen models retain data** per `opencode.ai/docs/zen`.
+  - **Mistral Vibe (Mistral AI)**: Mistral is EU-hosted by default, but free/consumer tiers may use inputs and outputs for model training unless opted out in your Mistral privacy settings, and standard API requests are retained for 30 days for abuse monitoring. Check `~/.vibe/config.toml` if you also want to review Vibe's local telemetry settings.
+- **Classroom / workshop lock (`ai=off`)**: Setting `ai=off` in `settings.txt` or passing `--no-ai` hides and disables CLI Agent completely, identically to the Built-in and My Server engines.
 
 ## Updates
 
