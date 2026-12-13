@@ -50,6 +50,7 @@ fn top_left_bias(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
 fn rasterize_solid_triangles(
     buf: &mut [u8],
     mask: &mut [u8],
+    tags: &mut [u8],
     width: u32,
     height: u32,
     verts: &[Vertex],
@@ -107,6 +108,7 @@ fn rasterize_solid_triangles(
         let flat_rgba = color_to_rgba8(v0.color);
         let flat_hl = v0.highlight == v1.highlight && v1.highlight == v2.highlight;
         let flat_mask = float_to_unorm8(v0.highlight);
+        let flat_tag = v0.dither_tag as u8;
         let inv_area = 1.0 / (area as f64);
 
         for py in min_y..max_y {
@@ -120,6 +122,7 @@ fn rasterize_solid_triangles(
                 if ((e0 + bias0) | (e1 + bias1) | (e2 + bias2)) >= 0 {
                     let pix_idx = row_off + px as usize;
                     let dst = pix_idx * 4;
+                    tags[pix_idx] = flat_tag;
                     if flat && flat_hl {
                         buf[dst..dst + 4].copy_from_slice(&flat_rgba);
                         mask[pix_idx] = flat_mask;
@@ -185,13 +188,16 @@ fn sample_nearest(img: &Image, u: f64, v: f64) -> [f32; 4] {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_image_triangle(
     buf: &mut [u8],
     mask: &mut [u8],
+    tags: &mut [u8],
     size: (u32, u32),
     pts: [[f32; 2]; 3],
     uvs: [[f64; 2]; 3],
     img: &Image,
+    dither_tag: u8,
 ) {
     let (width, height) = size;
     let p0 = pts[0];
@@ -269,6 +275,7 @@ fn rasterize_image_triangle(
                 if sa >= 1.0 {
                     buf[dst..dst + 4].copy_from_slice(&color_to_rgba8(src));
                     mask[pix_idx] = 0;
+                    tags[pix_idx] = dither_tag;
                 } else if sa > 0.0 {
                     let inv_sa = 1.0 - sa;
                     let dr = buf[dst] as f32 / 255.0;
@@ -284,13 +291,14 @@ fn rasterize_image_triangle(
                     buf[dst..dst + 4].copy_from_slice(&color_to_rgba8(blended));
                     let dm = mask[pix_idx] as f32 / 255.0;
                     mask[pix_idx] = float_to_unorm8(dm * inv_sa);
+                    tags[pix_idx] = dither_tag;
                 }
             }
         }
     }
 }
 
-fn fill_clear(buf: &mut [u8], mask: &mut [u8], clear: wgpu::Color) {
+fn fill_clear(buf: &mut [u8], mask: &mut [u8], tags: &mut [u8], clear: wgpu::Color) {
     let clear_rgba = [
         float_to_unorm8(clear.r as f32),
         float_to_unorm8(clear.g as f32),
@@ -301,11 +309,14 @@ fn fill_clear(buf: &mut [u8], mask: &mut [u8], clear: wgpu::Color) {
         *px = clear_rgba;
     }
     mask.fill(0);
+    tags.fill(0);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_geometry_batch(
     buf: &mut [u8],
     mask: &mut [u8],
+    tags: &mut [u8],
     size: (u32, u32),
     fills: &[Vertex],
     strokes: &[Vertex],
@@ -313,7 +324,7 @@ fn rasterize_geometry_batch(
     image_assets: &[Image],
 ) {
     let (width, height) = size;
-    rasterize_solid_triangles(buf, mask, width, height, fills);
+    rasterize_solid_triangles(buf, mask, tags, width, height, fills);
 
     for draw in images {
         let Some(img) = image_assets.get(draw.image) else {
@@ -323,26 +334,31 @@ fn rasterize_geometry_batch(
         rasterize_image_triangle(
             buf,
             mask,
+            tags,
             (width, height),
             [c[0], c[1], c[2]],
             [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
             img,
+            draw.dither_tag,
         );
         rasterize_image_triangle(
             buf,
             mask,
+            tags,
             (width, height),
             [c[0], c[2], c[3]],
             [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
             img,
+            draw.dither_tag,
         );
     }
 
-    rasterize_solid_triangles(buf, mask, width, height, strokes);
+    rasterize_solid_triangles(buf, mask, tags, width, height, strokes);
 }
 
 /// Render an ordered [`FrameCommands`] on the CPU, including post-process
-/// dithering (using the explicit highlight mask) if configured on `frame`.
+/// dithering (using the explicit highlight mask and per-pixel `dither_for()`
+/// tags) if configured on `frame`.
 /// Pixel shader steps cannot run in the CPU software fallback, so they leave
 /// the canvas unchanged; the returned boolean is `true` if any shader step was
 /// skipped.
@@ -355,12 +371,13 @@ pub fn render_frame_to_rgba_cpu(
     let pixel_count = (width as usize).saturating_mul(height as usize);
     let mut buf = vec![0u8; pixel_count * 4];
     let mut mask = vec![0u8; pixel_count];
-    fill_clear(&mut buf, &mut mask, frame.clear);
+    let mut tags = vec![0u8; pixel_count];
+    fill_clear(&mut buf, &mut mask, &mut tags, frame.clear);
 
     let mut skipped_shaders = false;
     for step in &frame.steps {
         match step {
-            RenderStep::Clear(color) => fill_clear(&mut buf, &mut mask, *color),
+            RenderStep::Clear(color) => fill_clear(&mut buf, &mut mask, &mut tags, *color),
             RenderStep::Geometry {
                 fills,
                 strokes,
@@ -368,6 +385,7 @@ pub fn render_frame_to_rgba_cpu(
             } => rasterize_geometry_batch(
                 &mut buf,
                 &mut mask,
+                &mut tags,
                 size,
                 fills,
                 strokes,
@@ -384,14 +402,14 @@ pub fn render_frame_to_rgba_cpu(
             RenderStep::BufferWrite { .. } | RenderStep::ClearDepth => {}
         }
     }
-    if let Some((algo, colors)) = frame.dither {
-        crate::dither::apply_with_mask_offset(
+    if frame.dither.is_some() || frame.has_dither_tags {
+        crate::dither::apply_with_mask_tags_offset(
             &mut buf,
             Some(&mask),
+            Some(&tags),
             width,
             height,
-            algo,
-            colors,
+            frame.dither,
             frame.dither_offset,
         );
     }
@@ -412,10 +430,12 @@ pub fn render_to_rgba_cpu(
     let pixel_count = (width as usize).saturating_mul(height as usize);
     let mut buf = vec![0u8; pixel_count * 4];
     let mut mask = vec![0u8; pixel_count];
-    fill_clear(&mut buf, &mut mask, clear);
+    let mut tags = vec![0u8; pixel_count];
+    fill_clear(&mut buf, &mut mask, &mut tags, clear);
     rasterize_geometry_batch(
         &mut buf,
         &mut mask,
+        &mut tags,
         size,
         fills,
         strokes,

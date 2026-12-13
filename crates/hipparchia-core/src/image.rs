@@ -108,10 +108,12 @@ fn upload_gpu_image(
 }
 
 /// One recorded image draw: source path + the four canvas-space corners
-/// (already transformed by the current matrix at record time).
+/// (already transformed by the current matrix at record time) + encoded
+/// per-pixel dither tag.
 pub(crate) struct ImageDraw {
     pub path: String,
     pub corners: [[f32; 2]; 4],
+    pub dither_tag: u8,
 }
 
 /// A draw with its path resolved to a cached [`Image`] index — what the
@@ -119,6 +121,7 @@ pub(crate) struct ImageDraw {
 pub struct ResolvedImageDraw {
     pub image: usize,
     pub corners: [[f32; 2]; 4],
+    pub dither_tag: u8,
 }
 
 impl Context {
@@ -179,9 +182,11 @@ impl Context {
             };
             [p(x, y), p(x + w, y), p(x + w, y + h), p(x, y + h)]
         };
+        let dither_tag = self.active_dither_tag();
         self.image_draws.push(ImageDraw {
             path: path.to_string(),
             corners,
+            dither_tag,
         });
     }
 
@@ -333,6 +338,7 @@ impl Context {
                 out.push(ResolvedImageDraw {
                     image: i,
                     corners: d.corners,
+                    dither_tag: d.dither_tag,
                 });
             }
         }

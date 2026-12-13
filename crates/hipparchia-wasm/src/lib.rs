@@ -524,6 +524,24 @@ impl HipparchiaCore {
         self.ctx.dither_offset(x, y);
     }
 
+    pub fn dither_for(&mut self, algorithm: DitherAlgorithm, colors: u8) {
+        self.ctx.dither_for(algorithm.into(), colors);
+    }
+
+    pub fn dither_for_raw(&mut self, algorithm: u32, colors: u32) {
+        if let Some(algo) = hipparchia_core::DitherAlgorithm::from_u32(algorithm) {
+            self.ctx.dither_for(algo, colors.min(u8::MAX as u32) as u8);
+        }
+    }
+
+    pub fn no_dither_for(&mut self) {
+        self.ctx.no_dither_for();
+    }
+
+    pub fn dither_for_reset(&mut self) {
+        self.ctx.dither_for_reset();
+    }
+
     pub fn save_gif(&mut self, fps: u16, frames: u64, mode: GifMode) {
         self.ctx.save_gif(fps, frames, mode.into());
     }
@@ -1559,6 +1577,39 @@ mod tests {
                 "{algo:?} tile-multiple offset should wrap to (0, 0)"
             );
         }
+    }
+
+    #[test]
+    fn cpu_core_dither_for_mixes_bayer_blue_noise_off_and_untagged() {
+        let mut core = HipparchiaCore::new(32, 16);
+        core.dither(DitherAlgorithm::Floyd, 2);
+        core.begin_frame();
+        core.background(60);
+        core.no_stroke();
+        // Left third: Bayer(2)
+        core.dither_for(DitherAlgorithm::Bayer, 2);
+        core.fill(64);
+        core.rect(0.0, 0.0, 12.0, 16.0);
+        // Middle third: Off (full 128 grays)
+        core.no_dither_for();
+        core.fill(64);
+        core.rect(12.0, 0.0, 10.0, 16.0);
+        // Right third: reset to Untagged (uses global Floyd(2))
+        core.dither_for_reset();
+        core.fill(64);
+        core.rect(22.0, 0.0, 10.0, 16.0);
+
+        let rgba = core.render_frame_cpu();
+        let expected_64 = ((64.0_f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+        // Left (Bayer 2): binary 0 or 255
+        let left = rgba[(8 * 32 + 6) * 4];
+        assert!(left == 0 || left == 255);
+        // Middle (Off): exact mid-gray
+        let mid = rgba[(8 * 32 + 16) * 4];
+        assert_eq!(mid, expected_64);
+        // Right (Untagged -> global Floyd 2): binary 0 or 255
+        let right = rgba[(8 * 32 + 26) * 4];
+        assert!(right == 0 || right == 255);
     }
 
     #[test]

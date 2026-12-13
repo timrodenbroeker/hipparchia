@@ -154,6 +154,9 @@ export class HipparchiaCore {
     static create(width: number, height: number, prefer_webgpu: boolean): Promise<HipparchiaCore>;
     dispatch_compute_id(id: number, dims: number, x: number, y: number, z: number): void;
     dither(algorithm: DitherAlgorithm, colors: number): void;
+    dither_for(algorithm: DitherAlgorithm, colors: number): void;
+    dither_for_raw(algorithm: number, colors: number): void;
+    dither_for_reset(): void;
     dither_offset(x: number, y: number): void;
     dither_raw(algorithm: number, colors: number): void;
     draw_render_shader_id(id: number, topology: number, vertex_count: number, instance_count: number): void;
@@ -189,6 +192,7 @@ export class HipparchiaCore {
      * Create a core runtime initialized with the synchronous CPU rasterizer.
      */
     constructor(width: number, height: number);
+    no_dither_for(): void;
     no_fill(): void;
     no_stroke(): void;
     pop(): void;
@@ -433,6 +437,9 @@ export interface InitOutput {
     readonly hipparchiacore_create: (a: number, b: number, c: number) => any;
     readonly hipparchiacore_dispatch_compute_id: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly hipparchiacore_dither: (a: number, b: number, c: number) => void;
+    readonly hipparchiacore_dither_for: (a: number, b: number, c: number) => void;
+    readonly hipparchiacore_dither_for_raw: (a: number, b: number, c: number) => void;
+    readonly hipparchiacore_dither_for_reset: (a: number) => void;
     readonly hipparchiacore_dither_offset: (a: number, b: number, c: number) => void;
     readonly hipparchiacore_dither_raw: (a: number, b: number, c: number) => void;
     readonly hipparchiacore_draw_render_shader_id: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -459,6 +466,7 @@ export interface InitOutput {
     readonly hipparchiacore_mouse_x: (a: number) => number;
     readonly hipparchiacore_mouse_y: (a: number) => number;
     readonly hipparchiacore_new: (a: number, b: number) => number;
+    readonly hipparchiacore_no_dither_for: (a: number) => void;
     readonly hipparchiacore_no_fill: (a: number) => void;
     readonly hipparchiacore_no_stroke: (a: number) => void;
     readonly hipparchiacore_pop: (a: number) => void;
@@ -528,10 +536,10 @@ export interface InitOutput {
     readonly wgslvalidationerror_column: (a: number) => number;
     readonly wgslvalidationerror_line: (a: number) => number;
     readonly wgslvalidationerror_message: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_4858: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_4880: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_3565: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_3565_151: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_4869: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_4891: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_3576: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_3576_155: (a: number, b: number, c: any) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;

@@ -150,6 +150,9 @@ mod host {
 
         pub(crate) fn hp_dither(algorithm: u32, colors: u32);
         pub(crate) fn hp_dither_offset(x: i32, y: i32);
+        pub(crate) fn hp_dither_for(algorithm: u32, colors: u32);
+        pub(crate) fn hp_no_dither_for();
+        pub(crate) fn hp_dither_for_reset();
         pub(crate) fn hp_save_gif(fps: u32, frames: u64, mode: u32);
         pub(crate) fn hp_save_gif_to(
             path_ptr: *const u8,
@@ -413,6 +416,15 @@ mod host {
         unimplemented!("{MSG}")
     }
     pub(crate) unsafe fn hp_dither_offset(x: i32, y: i32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_dither_for(algorithm: u32, colors: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_no_dither_for() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_dither_for_reset() {
         unimplemented!("{MSG}")
     }
     pub(crate) unsafe fn hp_save_gif(fps: u32, frames: u64, mode: u32) {
@@ -2824,6 +2836,28 @@ pub fn dither_offset(x: i32, y: i32) {
     unsafe { hp_dither_offset(x, y) };
 }
 
+/// Set the per-draw ordered dither (`Bayer` or `BlueNoise`) and gray level
+/// count (`2..=16`) for shapes and draws emitted after this call.
+///
+/// `DitherAlgorithm::Floyd` is global-only and ignored with a one-time
+/// diagnostic. Use [`no_dither_for`] for explicitly undithered full-128-gray
+/// regions and [`dither_for_reset`] to return to untagged (global [`dither`]).
+pub fn dither_for(algorithm: DitherAlgorithm, colors: u8) {
+    unsafe { hp_dither_for(algorithm as u32, colors as u32) };
+}
+
+/// Explicitly disable dithering for subsequent draws so their pixels keep full
+/// 128 gray levels even when global [`dither`] is active.
+pub fn no_dither_for() {
+    unsafe { hp_no_dither_for() };
+}
+
+/// Clear the per-draw dither override back to untagged so subsequent draws
+/// inherit the global [`dither`] setting (if any).
+pub fn dither_for_reset() {
+    unsafe { hp_dither_for_reset() };
+}
+
 /// Record the next `frames` frames as an animated GIF at `fps` frames per second.
 pub fn save_gif(fps: u16, frames: u64, mode: GifMode) {
     unsafe { hp_save_gif(fps as u32, frames, mode as u32) };
@@ -3055,18 +3089,18 @@ macro_rules! sketch {
 pub mod prelude {
     pub use crate::{
         background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, cos, dispatch,
-        dispatch_2d, dispatch_3d, dither, dither_offset, draw_lines, draw_lines_instanced,
-        draw_points, draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader,
-        draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
-        frame_count, height, highlight, image, image_size, is_recording_gif, line, list, log, map,
-        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random,
-        random_max, random_range, random_unit, rect, rect_mode, rotate, save_gif, save_gif_to,
-        scale, scale_uniform, sin, size, sketch, square, stroke, stroke_cap, stroke_weight, tan,
-        texture_to_canvas, time, translate, update_and_draw, width, zoom, Buffer, BufferElement,
-        ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2, Float2x2, Float3, Float3x3,
-        Float4, Float4x4, GifMode, HighlightColor, List, ListExt, Matrix2, Matrix3, Matrix4,
-        PixelShader, RectMode, RenderShader, Sketch, StrokeCap, Texture, Thing, ThingListExt,
-        UniformValue, Vec2, Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
+        dispatch_2d, dispatch_3d, dither, dither_for, dither_for_reset, dither_offset, draw_lines,
+        draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
+        draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit,
+        fill, frame_count, height, highlight, image, image_size, is_recording_gif, line, list, log,
+        map, mouse_pressed, mouse_x, mouse_y, no_dither_for, no_fill, no_stroke, pop, progress,
+        push, random, random_max, random_range, random_unit, rect, rect_mode, rotate, save_gif,
+        save_gif_to, scale, scale_uniform, sin, size, sketch, square, stroke, stroke_cap,
+        stroke_weight, tan, texture_to_canvas, time, translate, update_and_draw, width, zoom,
+        Buffer, BufferElement, ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2,
+        Float2x2, Float3, Float3x3, Float4, Float4x4, GifMode, HighlightColor, List, ListExt,
+        Matrix2, Matrix3, Matrix4, PixelShader, RectMode, RenderShader, Sketch, StrokeCap, Texture,
+        Thing, ThingListExt, UniformValue, Vec2, Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
     };
 }
 

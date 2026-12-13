@@ -109,7 +109,7 @@ pub struct RenderShaderDraw {
     pub key: ShaderCacheKey,
     pub wgsl: String,
     pub uniform_bytes: Vec<u8>,
-    /// Packed `_HpRenderParams` uniform bytes (`[quad_size, highlight_mode, 0, 0, r, g, b, a]`).
+    /// Packed `_HpRenderParams` uniform bytes (`[quad_size, highlight_mode, dither_tag, 0, r, g, b, a]`).
     pub render_params_bytes: Vec<u8>,
     /// Bound read-only storage buffers (`@group(1)`).
     pub buffers: Vec<BufferBinding>,
@@ -907,8 +907,8 @@ pub(crate) fn wrap_render_wgsl(
     code.push_str("struct _HpRenderParams {\n");
     code.push_str("    quad_size: f32,\n");
     code.push_str("    highlight_mode: f32,\n");
-    code.push_str("    _pad0: f32,\n");
-    code.push_str("    _pad1: f32,\n");
+    code.push_str("    dither_tag: u32,\n");
+    code.push_str("    _pad1: u32,\n");
     code.push_str("    highlight_rgb: vec4f,\n");
     code.push_str("};\n\n");
     code.push_str("@group(0) @binding(0) var<uniform> u: _HpUniforms;\n");
@@ -989,6 +989,7 @@ pub(crate) fn wrap_render_wgsl(
     code.push_str("struct _HpFsOut {\n");
     code.push_str("    @location(0) color: vec4f,\n");
     code.push_str("    @location(1) mask: vec4f,\n");
+    code.push_str("    @location(2) dither_tag: vec4f,\n");
     code.push_str("};\n\n");
 
     code.push_str("@vertex\n");
@@ -1095,10 +1096,15 @@ pub(crate) fn wrap_render_wgsl(
             (start, end)
         };
     code.push_str("    let _hp_a = clamp(_hp_shaded.a, 0.0, 1.0);\n");
+    code.push_str("    if (_hp_a <= 0.0) {\n");
+    code.push_str("        discard;\n");
+    code.push_str("    }\n");
+    code.push_str("    let _hp_tag = vec4f(f32(_hp_render.dither_tag) / 255.0, 0.0, 0.0, 1.0);\n");
     code.push_str("    if (_hp_render.highlight_mode >= 0.5) {\n");
     code.push_str("        return _HpFsOut(\n");
     code.push_str("            vec4f(_hp_render.highlight_rgb.rgb, _hp_a),\n");
     code.push_str("            vec4f(1.0, 0.0, 0.0, _hp_a),\n");
+    code.push_str("            _hp_tag,\n");
     code.push_str("        );\n");
     code.push_str("    }\n");
     code.push_str("    let _hp_rgb = clamp(_hp_shaded.rgb, vec3f(0.0), vec3f(1.0));\n");
@@ -1107,6 +1113,7 @@ pub(crate) fn wrap_render_wgsl(
     code.push_str("    return _HpFsOut(\n");
     code.push_str("        vec4f(_hp_gray, _hp_gray, _hp_gray, _hp_a),\n");
     code.push_str("        vec4f(0.0, 0.0, 0.0, _hp_a),\n");
+    code.push_str("        _hp_tag,\n");
     code.push_str("    );\n");
     code.push_str("}\n\n");
     code.push_str(SHADER_LIB_WGSL);
@@ -1449,7 +1456,7 @@ pub(crate) fn wrap_and_validate_render(
     }
 }
 
-fn pack_render_params(quad_size: f32, highlight_rgba: Option<[f32; 4]>) -> Vec<u8> {
+fn pack_render_params(quad_size: f32, highlight_rgba: Option<[f32; 4]>, dither_tag: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(32);
     let safe_quad = if quad_size.is_finite() {
         quad_size.max(0.0)
@@ -1460,9 +1467,11 @@ fn pack_render_params(quad_size: f32, highlight_rgba: Option<[f32; 4]>) -> Vec<u
         Some(c) => (1.0f32, c),
         None => (0.0f32, [0.0; 4]),
     };
-    for v in [
-        safe_quad, mode, 0.0, 0.0, rgba[0], rgba[1], rgba[2], rgba[3],
-    ] {
+    out.extend_from_slice(&safe_quad.to_le_bytes());
+    out.extend_from_slice(&mode.to_le_bytes());
+    out.extend_from_slice(&u32::from(dither_tag).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for v in rgba {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
@@ -1651,9 +1660,10 @@ impl Context {
         let highlight_rgba = shader
             .highlight_color
             .map(|c| self.lock_highlight_color(c).rgba());
+        let dither_tag = self.active_dither_tag();
         let builtins = self.capture_builtin_uniforms();
         let uniform_bytes = shader.pack_uniforms(builtins);
-        let render_params_bytes = pack_render_params(quad_size, highlight_rgba);
+        let render_params_bytes = pack_render_params(quad_size, highlight_rgba, dither_tag);
 
         self.flush_geometry_step();
         self.render_steps

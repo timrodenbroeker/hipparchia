@@ -278,6 +278,28 @@ pub fn dither_offset(x: i32, y: i32) {
     with_current_ctx(|ctx| ctx.dither_offset(x, y));
 }
 
+/// Set the per-draw ordered dither (`Bayer` or `BlueNoise`) and gray level
+/// count (`2..=16`) for shapes and draws emitted after this call.
+///
+/// `DitherAlgorithm::Floyd` is global-only and ignored with a one-time
+/// diagnostic. Use [`no_dither_for`] for explicitly undithered full-128-gray
+/// regions and [`dither_for_reset`] to return to untagged (global [`dither`]).
+pub fn dither_for(algorithm: DitherAlgorithm, colors: u8) {
+    with_current_ctx(|ctx| ctx.dither_for(algorithm, colors));
+}
+
+/// Explicitly disable dithering for subsequent draws so their pixels keep full
+/// 128 gray levels even when global [`dither`] is active.
+pub fn no_dither_for() {
+    with_current_ctx(|ctx| ctx.no_dither_for());
+}
+
+/// Clear the per-draw dither override back to untagged so subsequent draws
+/// inherit the global [`dither`] setting (if any).
+pub fn dither_for_reset() {
+    with_current_ctx(|ctx| ctx.dither_for_reset());
+}
+
 // --- GPU ---
 
 /// Apply `shader` to everything drawn so far in the current frame.
@@ -443,6 +465,10 @@ mod tests {
             zoom(3.0);
             dither(DitherAlgorithm::Bayer, 4);
             dither_offset(3, -2);
+            dither_for(DitherAlgorithm::BlueNoise, 6);
+            no_dither_for();
+            dither_for_reset();
+            dither_for(DitherAlgorithm::BlueNoise, 5);
             log("hello plain api");
         });
 
@@ -450,6 +476,10 @@ mod tests {
         assert_eq!(ctx.zoom_factor(), 3.0);
         assert_eq!(ctx.dither_config(), Some((DitherAlgorithm::Bayer, 4)));
         assert_eq!(ctx.dither_offset_config(), (3, -2));
+        assert_eq!(
+            ctx.dither_for_config(),
+            crate::dither::DitherTag::BlueNoise(5)
+        );
         assert_eq!(ctx.take_logs(), vec!["hello plain api"]);
         let (_, fills, strokes, _) = ctx.take_commands();
         assert_eq!(fills.len(), 6);

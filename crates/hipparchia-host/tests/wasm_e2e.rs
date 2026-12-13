@@ -1465,3 +1465,75 @@ fn wasm_examples_spinning_cube_and_feedback_trails_run_cleanly() {
         "feedback_trails must evolve across frames"
     );
 }
+
+#[test]
+fn wasm_sketch_dither_for_mixes_ordered_off_and_global_floyd() {
+    let sketch_src = r#"
+use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct DitherForWasm;
+
+impl Sketch for DitherForWasm {
+    fn setup(&mut self) {
+        size(32, 16);
+        dither(DitherAlgorithm::Floyd, 2);
+        // Floyd is rejected in dither_for with a one-time diagnostic.
+        dither_for(DitherAlgorithm::Floyd, 3);
+    }
+
+    fn draw(&mut self) {
+        background(64);
+        no_stroke();
+        dither_for(DitherAlgorithm::Bayer, 2);
+        fill(64);
+        rect(0.0, 0.0, 12.0, 16.0);
+
+        no_dither_for();
+        fill(64);
+        rect(12.0, 0.0, 10.0, 16.0);
+
+        dither_for_reset();
+        fill(64);
+        rect(22.0, 0.0, 10.0, 16.0);
+    }
+}
+
+sketch!(DitherForWasm);
+"#;
+    let dir =
+        std::env::temp_dir().join(format!("hipparchia-wasm-dither-for-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("dither_for_wasm.rs");
+    std::fs::write(&src_path, sketch_src).unwrap();
+    let wasm = compile_wasm_sketch(&src_path, "hipparchia", "dither-for-wasm");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, repo_root()).expect("load dither_for_wasm");
+    runner.setup().expect("setup ok");
+    let logs = runner.take_logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("Floyd") && l.contains("global-only")),
+        "expected Floyd diagnostic from dither_for, got {logs:?}"
+    );
+    runner.step().expect("frame 1 ok");
+    let f1 = runner.frame().rgba.to_vec();
+    let expected_64 = ((64.0_f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+    // Left Bayer(2) pixel is binary 0 or 255
+    let left = f1[(8 * 32 + 6) * 4];
+    assert!(
+        left == 0 || left == 255,
+        "expected binary Bayer(2), got {left}"
+    );
+    // Middle Off pixel keeps full 128-gray value
+    let mid = f1[(8 * 32 + 16) * 4];
+    assert_eq!(mid, expected_64, "Off region should keep full gray");
+    // Right Untagged pixel uses global Floyd(2) -> binary 0 or 255
+    let right = f1[(8 * 32 + 26) * 4];
+    assert!(
+        right == 0 || right == 255,
+        "expected binary Floyd(2), got {right}"
+    );
+}

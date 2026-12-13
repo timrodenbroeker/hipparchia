@@ -17,6 +17,10 @@ use super::dither_gpu::GpuDither;
 /// Texture format for the per-pixel highlight mask attachment (`0.0` = gray, `1.0` = highlight).
 const HIGHLIGHT_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
+/// Texture format for the per-pixel `dither_for()` tag attachment (stores encoded
+/// [`crate::dither::DitherTag`] byte divided by 255.0).
+const DITHER_TAG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
 /// Texture format for the 3D depth buffer (used by clip-space [`RenderShader`](crate::RenderShader)s).
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -53,6 +57,7 @@ pub enum RenderStep {
         linear: bool,
         repeat: bool,
         highlight_rgba: [f32; 4],
+        dither_tag: u8,
     },
 }
 
@@ -62,6 +67,7 @@ pub struct FrameCommands {
     pub steps: Vec<RenderStep>,
     pub dither: Option<(DitherAlgorithm, u8)>,
     pub dither_offset: (i32, i32),
+    pub has_dither_tags: bool,
 }
 
 struct ScratchTarget {
@@ -99,7 +105,7 @@ struct CachedComputePipeline {
     resource_bgl: Option<wgpu::BindGroupLayout>,
 }
 
-/// One vertex: pixel-space position + linear RGBA color + highlight-mask flag.
+/// One vertex: pixel-space position + linear RGBA color + highlight-mask flag + dither tag.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -107,35 +113,50 @@ pub struct Vertex {
     pub color: [f32; 4],
     /// `1.0` for highlight spot-color fill vertices, `0.0` for regular gray geometry.
     pub highlight: f32,
+    /// Encoded per-pixel [`crate::dither::DitherTag`] byte (`0..=255`).
+    pub dither_tag: u32,
 }
 
 impl Vertex {
-    /// Create a regular (non-highlight) vertex from a pixel-space position and a linear RGBA color.
+    /// Create a regular (non-highlight, untagged) vertex from a pixel-space position and a linear RGBA color.
     pub fn new(x: f32, y: f32, color: [f32; 4]) -> Self {
         Vertex {
             pos: [x, y],
             color,
             highlight: 0.0,
+            dither_tag: 0,
         }
     }
 
-    /// Create a vertex with an explicit highlight-mask flag (`true` = spot color).
+    /// Create an untagged vertex with an explicit highlight-mask flag (`true` = spot color).
     pub fn with_highlight(x: f32, y: f32, color: [f32; 4], highlight: bool) -> Self {
         Vertex {
             pos: [x, y],
             color,
             highlight: if highlight { 1.0 } else { 0.0 },
+            dither_tag: 0,
+        }
+    }
+
+    /// Create a vertex with explicit highlight-mask flag and encoded per-pixel dither tag.
+    pub fn with_dither(x: f32, y: f32, color: [f32; 4], highlight: bool, dither_tag: u8) -> Self {
+        Vertex {
+            pos: [x, y],
+            color,
+            highlight: if highlight { 1.0 } else { 0.0 },
+            dither_tag: u32::from(dither_tag),
         }
     }
 }
 
 /// One vertex of a textured image quad (`image`/`image_size`): pixel-space
-/// position + texture uv.
+/// position + texture uv + encoded per-pixel dither tag.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ImageVertex {
     pub pos: [f32; 2],
     pub uv: [f32; 2],
+    pub dither_tag: u32,
 }
 
 /// Resolution uniform bound at group 0 / binding 0: canvas size in pixels.
@@ -148,8 +169,9 @@ struct ResUniform {
 
 /// WGSL source shared by the vertex and fragment stage. The vertex stage maps
 /// y-down pixel coordinates to clip space using the resolution uniform; the
-/// fragment stage writes the vertex color to `@location(0)` and the explicit
-/// highlight-mask flag (`0.0` or `1.0`) to `@location(1)`.
+/// fragment stage writes the vertex color to `@location(0)`, the explicit
+/// highlight-mask flag (`0.0` or `1.0`) to `@location(1)`, and the flat
+/// per-pixel dither tag byte (`tag / 255.0`) to `@location(2)`.
 const SHADER: &str = r#"
 struct Res {
     size: vec2<f32>,
@@ -160,17 +182,20 @@ struct VsIn {
     @location(0) position: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) highlight: f32,
+    @location(3) dither_tag: u32,
 };
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) highlight: f32,
+    @location(2) @interpolate(flat) dither_tag: u32,
 };
 
 struct FsOut {
     @location(0) color: vec4<f32>,
     @location(1) mask: vec4<f32>,
+    @location(2) dither_tag: vec4<f32>,
 };
 
 @vertex
@@ -184,20 +209,26 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip = vec4<f32>(ndc, 0.0, 1.0);
     out.color = in.color;
     out.highlight = in.highlight;
+    out.dither_tag = in.dither_tag;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> FsOut {
-    return FsOut(in.color, vec4<f32>(in.highlight, 0.0, 0.0, 1.0));
+    return FsOut(
+        in.color,
+        vec4<f32>(in.highlight, 0.0, 0.0, 1.0),
+        vec4<f32>(f32(in.dither_tag) / 255.0, 0.0, 0.0, 1.0),
+    );
 }
 "#;
 
 /// Shader for textured image quads: same pixel->clip mapping via the shared
 /// resolution uniform (group 0), plus a texture + sampler (group 1) that the
-/// fragment stage samples with the interpolated uv. Images are grayscale, so
-/// opaque image pixels clear the highlight mask while transparent pixels leave
-/// the underlying highlight mask intact via alpha blending.
+/// fragment stage samples with the interpolated uv. Fully transparent pixels
+/// (`c.a <= 0.0`) are discarded so underlying color, highlight mask, and dither
+/// tag remain untouched; visible pixels clear the highlight mask via alpha
+/// blending and write the image draw's discrete dither tag.
 const IMAGE_SHADER: &str = r#"
 struct Res {
     size: vec2<f32>,
@@ -209,16 +240,19 @@ struct Res {
 struct VsIn {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) dither_tag: u32,
 };
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) dither_tag: u32,
 };
 
 struct FsOut {
     @location(0) color: vec4<f32>,
     @location(1) mask: vec4<f32>,
+    @location(2) dither_tag: vec4<f32>,
 };
 
 @vertex
@@ -230,13 +264,21 @@ fn vs_main(in: VsIn) -> VsOut {
     );
     out.clip = vec4<f32>(ndc, 0.0, 1.0);
     out.uv = in.uv;
+    out.dither_tag = in.dither_tag;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> FsOut {
     let c = textureSample(tex, samp, in.uv);
-    return FsOut(c, vec4<f32>(0.0, 0.0, 0.0, c.a));
+    if (c.a <= 0.0) {
+        discard;
+    }
+    return FsOut(
+        c,
+        vec4<f32>(0.0, 0.0, 0.0, c.a),
+        vec4<f32>(f32(in.dither_tag) / 255.0, 0.0, 0.0, 1.0),
+    );
 }
 "#;
 
@@ -279,7 +321,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 "#;
 
 /// Fullscreen pass copying a Hipparchia [`Texture`] onto the canvas, restoring
-/// both 128-level greyscale and highlight pixels + mask.
+/// both 128-level greyscale and highlight pixels + mask, and recording the
+/// active per-pixel dither tag (packed into `highlight_rgb.a`).
 const TEX_TO_CANVAS_SHADER: &str = r#"
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -293,6 +336,7 @@ struct VsOut {
 struct FsOut {
     @location(0) color: vec4f,
     @location(1) mask: vec4f,
+    @location(2) dither_tag: vec4f,
 };
 
 @vertex
@@ -313,16 +357,22 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 fn fs_main(in: VsOut) -> FsOut {
     let px = textureSampleLevel(src_tex, samp, in.uv, 0.0);
     let a = clamp(px.a, 0.0, 1.0);
+    if (a <= 0.0) {
+        discard;
+    }
+    let tag_out = vec4f(highlight_rgb.a, 0.0, 0.0, 1.0);
     if (px.g >= 0.5) {
         return FsOut(
             vec4f(highlight_rgb.rgb, a),
             vec4f(1.0, 0.0, 0.0, a),
+            tag_out,
         );
     }
     let gray = round(clamp(px.r, 0.0, 1.0) * 127.0) / 127.0;
     return FsOut(
         vec4f(gray, gray, gray, a),
         vec4f(0.0, 0.0, 0.0, a),
+        tag_out,
     );
 }
 "#;
@@ -361,6 +411,8 @@ pub struct Renderer {
     scratch: Option<ScratchTarget>,
     /// lazily created R8Unorm highlight mask written by geometry passes
     mask: Option<MaskTarget>,
+    /// lazily created R8Unorm per-pixel dither tag buffer written by geometry/shader draws
+    tag: Option<MaskTarget>,
     /// lazily created Depth32Float buffer used by clip-space RenderShader passes
     depth: Option<DepthTarget>,
     /// scratch read copies for read-write textures bound to ComputeShader passes
@@ -415,7 +467,7 @@ impl Renderer {
         });
 
         // One vertex buffer layout matching `Vertex`: vec2 position at offset 0,
-        // vec4 color at offset 8, f32 highlight at offset 24 (28 bytes stride).
+        // vec4 color at offset 8, f32 highlight at offset 24, u32 dither_tag at offset 28 (32 bytes stride).
         let vertex_buffers = [wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -434,6 +486,11 @@ impl Renderer {
                     offset: 24,
                     shader_location: 2,
                     format: wgpu::VertexFormat::Float32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 28,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Uint32,
                 },
             ],
         }];
@@ -459,6 +516,11 @@ impl Renderer {
                     }),
                     Some(wgpu::ColorTargetState {
                         format: HIGHLIGHT_MASK_FORMAT,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: DITHER_TAG_FORMAT,
                         blend: Some(wgpu::BlendState::REPLACE),
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
@@ -521,6 +583,11 @@ impl Renderer {
                     shader_location: 1,
                     format: wgpu::VertexFormat::Float32x2,
                 },
+                wgpu::VertexAttribute {
+                    offset: 16,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Uint32,
+                },
             ],
         }];
         let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -545,6 +612,11 @@ impl Renderer {
                     Some(wgpu::ColorTargetState {
                         format: HIGHLIGHT_MASK_FORMAT,
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: DITHER_TAG_FORMAT,
+                        blend: Some(wgpu::BlendState::REPLACE),
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
                 ],
@@ -830,6 +902,11 @@ impl Renderer {
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
+                        Some(wgpu::ColorTargetState {
+                            format: DITHER_TAG_FORMAT,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
                     ],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -863,6 +940,7 @@ impl Renderer {
             tex_to_canvas_pipeline,
             scratch: None,
             mask: None,
+            tag: None,
             depth: None,
             compute_tex_copies: Vec::new(),
             dither,
@@ -876,6 +954,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         mask_view: &wgpu::TextureView,
+        tag_view: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
         fills: &[Vertex],
         strokes: &[Vertex],
@@ -898,7 +977,7 @@ impl Renderer {
             })
         });
 
-        let mask_load = match load {
+        let aux_load = match load {
             wgpu::LoadOp::Clear(_) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             wgpu::LoadOp::Load => wgpu::LoadOp::Load,
         };
@@ -918,7 +997,15 @@ impl Renderer {
                     view: mask_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: mask_load,
+                        load: aux_load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: tag_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: aux_load,
                         store: wgpu::StoreOp::Store,
                     },
                 }),
@@ -944,31 +1031,38 @@ impl Renderer {
                     continue;
                 };
                 let c = draw.corners;
+                let tag = u32::from(draw.dither_tag);
                 let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
                 let verts = [
                     ImageVertex {
                         pos: c[0],
                         uv: uv[0],
+                        dither_tag: tag,
                     },
                     ImageVertex {
                         pos: c[1],
                         uv: uv[1],
+                        dither_tag: tag,
                     },
                     ImageVertex {
                         pos: c[2],
                         uv: uv[2],
+                        dither_tag: tag,
                     },
                     ImageVertex {
                         pos: c[0],
                         uv: uv[0],
+                        dither_tag: tag,
                     },
                     ImageVertex {
                         pos: c[2],
                         uv: uv[2],
+                        dither_tag: tag,
                     },
                     ImageVertex {
                         pos: c[3],
                         uv: uv[3],
+                        dither_tag: tag,
                     },
                 ];
                 let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1008,9 +1102,22 @@ impl Renderer {
     fn ensure_mask(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         let needs_new = self.mask.as_ref().map(|m| m.size != size).unwrap_or(true);
         if needs_new {
-            let texture = create_mask_texture(device, size);
+            let texture = create_mask_texture(device, size, "hipparchia-highlight-mask");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.mask = Some(MaskTarget {
+                texture,
+                view,
+                size,
+            });
+        }
+    }
+
+    fn ensure_tag(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        let needs_new = self.tag.as_ref().map(|t| t.size != size).unwrap_or(true);
+        if needs_new {
+            let texture = create_mask_texture(device, size, "hipparchia-dither-tag");
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.tag = Some(MaskTarget {
                 texture,
                 view,
                 size,
@@ -1331,6 +1438,11 @@ impl Renderer {
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
+                    Some(wgpu::ColorTargetState {
+                        format: DITHER_TAG_FORMAT,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
                 ],
             }),
             primitive: wgpu::PrimitiveState {
@@ -1482,6 +1594,7 @@ impl Renderer {
         );
 
         self.ensure_mask(device, size);
+        self.ensure_tag(device, size);
 
         let mut cleared = false;
         let mut depth_cleared = false;
@@ -1489,11 +1602,13 @@ impl Renderer {
             match step {
                 RenderStep::Clear(color) => {
                     let mask_view = &self.mask.as_ref().unwrap().view;
+                    let tag_view = &self.tag.as_ref().unwrap().view;
                     self.render_geometry_pass(
                         device,
                         encoder,
                         target_view,
                         mask_view,
+                        tag_view,
                         wgpu::LoadOp::Clear(*color),
                         &[],
                         &[],
@@ -1518,11 +1633,13 @@ impl Renderer {
                         wgpu::LoadOp::Load
                     };
                     let mask_view = &self.mask.as_ref().unwrap().view;
+                    let tag_view = &self.tag.as_ref().unwrap().view;
                     self.render_geometry_pass(
                         device,
                         encoder,
                         target_view,
                         mask_view,
+                        tag_view,
                         load,
                         fills,
                         strokes,
@@ -1533,11 +1650,13 @@ impl Renderer {
                 RenderStep::Shader(draw) => {
                     if !cleared {
                         let mask_view = &self.mask.as_ref().unwrap().view;
+                        let tag_view = &self.tag.as_ref().unwrap().view;
                         self.render_geometry_pass(
                             device,
                             encoder,
                             target_view,
                             mask_view,
+                            tag_view,
                             wgpu::LoadOp::Clear(frame.clear),
                             &[],
                             &[],
@@ -1638,35 +1757,67 @@ impl Renderer {
                             entries: &entries,
                         })
                     });
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("hipparchia-pixel-shader-pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        occlusion_query_set: None,
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&cached.pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
-                    if let Some(ref tbg) = tex_bg {
-                        pass.set_bind_group(1, tbg, &[]);
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("hipparchia-pixel-shader-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: target_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(&cached.pipeline);
+                        pass.set_bind_group(0, &bind_group, &[]);
+                        if let Some(ref tbg) = tex_bg {
+                            pass.set_bind_group(1, tbg, &[]);
+                        }
+                        pass.draw(0..3, 0..1);
                     }
-                    pass.draw(0..3, 0..1);
+                    // When an explicit `dither_for()` / `no_dither_for()` is active for
+                    // `draw_shader`, stamp the tag buffer across the canvas (highlight
+                    // pixels still bypass dithering via `mask_view`). When untagged (0),
+                    // preserve existing per-pixel tags so fullscreen post-effects keep
+                    // the tags of shapes drawn before them.
+                    if draw.dither_tag != 0 {
+                        let tag_view = &self.tag.as_ref().unwrap().view;
+                        let tag_val = f64::from(draw.dither_tag) / 255.0;
+                        let _tag_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("hipparchia-pixel-shader-tag-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: tag_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: tag_val,
+                                        g: 0.0,
+                                        b: 0.0,
+                                        a: 1.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                    }
                 }
                 RenderStep::Render(draw) => {
                     if !cleared {
                         let mask_view = &self.mask.as_ref().unwrap().view;
+                        let tag_view = &self.tag.as_ref().unwrap().view;
                         self.render_geometry_pass(
                             device,
                             encoder,
                             target_view,
                             mask_view,
+                            tag_view,
                             wgpu::LoadOp::Clear(frame.clear),
                             &[],
                             &[],
@@ -1774,6 +1925,7 @@ impl Renderer {
                     });
 
                     let mask_view = &self.mask.as_ref().unwrap().view;
+                    let tag_view = &self.tag.as_ref().unwrap().view;
                     let depth_attachment = if draw.clip_space {
                         let load = if !depth_cleared {
                             depth_cleared = true;
@@ -1810,6 +1962,14 @@ impl Renderer {
                             }),
                             Some(wgpu::RenderPassColorAttachment {
                                 view: mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: tag_view,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Load,
@@ -2010,11 +2170,13 @@ impl Renderer {
                 RenderStep::CanvasToTexture { texture_idx } => {
                     if !cleared {
                         let mask_view = &self.mask.as_ref().unwrap().view;
+                        let tag_view = &self.tag.as_ref().unwrap().view;
                         self.render_geometry_pass(
                             device,
                             encoder,
                             target_view,
                             mask_view,
+                            tag_view,
                             wgpu::LoadOp::Clear(frame.clear),
                             &[],
                             &[],
@@ -2072,14 +2234,17 @@ impl Renderer {
                     linear,
                     repeat,
                     highlight_rgba,
+                    dither_tag,
                 } => {
                     if !cleared {
                         let mask_view = &self.mask.as_ref().unwrap().view;
+                        let tag_view = &self.tag.as_ref().unwrap().view;
                         self.render_geometry_pass(
                             device,
                             encoder,
                             target_view,
                             mask_view,
+                            tag_view,
                             wgpu::LoadOp::Clear(frame.clear),
                             &[],
                             &[],
@@ -2095,9 +2260,15 @@ impl Renderer {
                     else {
                         continue;
                     };
+                    let params = [
+                        highlight_rgba[0],
+                        highlight_rgba[1],
+                        highlight_rgba[2],
+                        f32::from(*dither_tag) / 255.0,
+                    ];
                     let hl_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("hipparchia-tex-to-canvas-hl"),
-                        contents: bytemuck::cast_slice(highlight_rgba),
+                        contents: bytemuck::cast_slice(&params),
                         usage: wgpu::BufferUsages::UNIFORM,
                     });
                     let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2121,6 +2292,7 @@ impl Renderer {
                         ],
                     });
                     let mask_view = &self.mask.as_ref().unwrap().view;
+                    let tag_view = &self.tag.as_ref().unwrap().view;
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("hipparchia-tex-to-canvas-pass"),
                         color_attachments: &[
@@ -2134,6 +2306,14 @@ impl Renderer {
                             }),
                             Some(wgpu::RenderPassColorAttachment {
                                 view: mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: tag_view,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Load,
@@ -2154,11 +2334,13 @@ impl Renderer {
 
         if !cleared {
             let mask_view = &self.mask.as_ref().unwrap().view;
+            let tag_view = &self.tag.as_ref().unwrap().view;
             self.render_geometry_pass(
                 device,
                 encoder,
                 target_view,
                 mask_view,
+                tag_view,
                 wgpu::LoadOp::Clear(frame.clear),
                 &[],
                 &[],
@@ -2167,10 +2349,11 @@ impl Renderer {
             );
         }
 
-        if let Some((algo, colors)) = frame.dither {
+        if frame.dither.is_some() || frame.has_dither_tags {
             self.ensure_scratch(device, size);
             let scratch = self.scratch.as_ref().unwrap();
             let mask = self.mask.as_ref().unwrap();
+            let tag = self.tag.as_ref().unwrap();
             self.dither.encode(
                 device,
                 queue,
@@ -2180,9 +2363,10 @@ impl Renderer {
                 &scratch.texture,
                 &scratch.view,
                 &mask.view,
+                &tag.view,
                 size,
-                algo,
-                colors,
+                frame.dither,
+                frame.has_dither_tags,
                 frame.dither_offset,
             );
         }
@@ -2213,13 +2397,16 @@ impl Renderer {
                 size: [size.0 as f32, size.1 as f32, 0.0, 0.0],
             }),
         );
-        let mask_tex = create_mask_texture(device, size);
+        let mask_tex = create_mask_texture(device, size, "hipparchia-highlight-mask");
         let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let tag_tex = create_mask_texture(device, size, "hipparchia-dither-tag");
+        let tag_view = tag_tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.render_geometry_pass(
             device,
             encoder,
             view,
             &mask_view,
+            &tag_view,
             wgpu::LoadOp::Clear(clear),
             fills,
             strokes,
@@ -2242,9 +2429,9 @@ pub(crate) fn pixel_shader_sampler_descriptor() -> wgpu::SamplerDescriptor<'stat
     }
 }
 
-fn create_mask_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::Texture {
+fn create_mask_texture(device: &wgpu::Device, size: (u32, u32), label: &str) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("hipparchia-highlight-mask"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: size.0.max(1),
             height: size.1.max(1),

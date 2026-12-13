@@ -556,6 +556,10 @@ pub struct ShaderDraw {
     pub uniform_bytes: Vec<u8>,
     /// Bound read-only user textures (`@group(1)`).
     pub textures: Vec<TextureBinding>,
+    /// Encoded per-draw [`crate::dither::DitherTag`] (`0` = untagged: preserve
+    /// existing per-pixel tags when used as a post-effect; non-zero = tag the
+    /// canvas with this dither choice).
+    pub dither_tag: u8,
 }
 
 /// A custom WGSL fragment shader that processes the current canvas framebuffer.
@@ -1461,6 +1465,7 @@ impl Context {
 
         let builtins = self.capture_builtin_uniforms();
         let uniform_bytes = shader.pack_uniforms(builtins);
+        let dither_tag = self.active_dither_tag();
 
         self.flush_geometry_step();
         self.render_steps
@@ -1469,6 +1474,7 @@ impl Context {
                 wgsl,
                 uniform_bytes,
                 textures: resolved_textures,
+                dither_tag,
             }));
     }
 
