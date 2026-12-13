@@ -10,11 +10,15 @@ use crate::dither::DitherAlgorithm;
 use crate::shader::{
     ComputeDispatch, DispatchDims, PrimitiveTopology, RenderShaderDraw, ShaderCacheKey, ShaderDraw,
 };
+use crate::texture::{HostTexture, TextureBinding};
 
 use super::dither_gpu::GpuDither;
 
 /// Texture format for the per-pixel highlight mask attachment (`0.0` = gray, `1.0` = highlight).
 const HIGHLIGHT_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Texture format for the 3D depth buffer (used by clip-space [`RenderShader`](crate::RenderShader)s).
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Soft ceiling on cached shader pipelines per map so long live-coding sessions
 /// never leak compiled pipelines indefinitely.
@@ -38,9 +42,17 @@ pub enum RenderStep {
     /// Execute a [`ComputeShader`](crate::ComputeShader) dispatch pass.
     Compute(ComputeDispatch),
     /// Copy staged host bytes into a GPU storage buffer at offset 0 in exact step order.
-    BufferWrite {
-        buffer_idx: usize,
-        bytes: Vec<u8>,
+    BufferWrite { buffer_idx: usize, bytes: Vec<u8> },
+    /// Clear the 3D depth buffer mid-frame (`clear_depth()`).
+    ClearDepth,
+    /// Copy the current canvas (128-level grey + highlight layer) into a user texture.
+    CanvasToTexture { texture_idx: usize },
+    /// Copy a user texture onto the canvas, restoring both grey and highlight.
+    TextureToCanvas {
+        texture_idx: usize,
+        linear: bool,
+        repeat: bool,
+        highlight_rgba: [f32; 4],
     },
 }
 
@@ -64,14 +76,26 @@ struct MaskTarget {
     size: (u32, u32),
 }
 
+struct DepthTarget {
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+struct CachedPixelPipeline {
+    pipeline: wgpu::RenderPipeline,
+    texture_bgl: Option<wgpu::BindGroupLayout>,
+}
+
 struct CachedRenderPipeline {
     pipeline: wgpu::RenderPipeline,
-    storage_bgl: Option<wgpu::BindGroupLayout>,
+    resource_bgl: Option<wgpu::BindGroupLayout>,
 }
 
 struct CachedComputePipeline {
     pipeline: wgpu::ComputePipeline,
-    storage_bgl: Option<wgpu::BindGroupLayout>,
+    resource_bgl: Option<wgpu::BindGroupLayout>,
 }
 
 /// One vertex: pixel-space position + linear RGBA color + highlight-mask flag.
@@ -215,6 +239,93 @@ fn fs_main(in: VsOut) -> FsOut {
 }
 "#;
 
+/// Fullscreen pass copying the current canvas color + highlight mask into a
+/// Hipparchia [`Texture`] (`R` = 128-level grey, `G` = highlight flag, `B` = 0, `A` = 1).
+const CANVAS_TO_TEX_SHADER: &str = r#"
+@group(0) @binding(0) var color_tex: texture_2d<f32>;
+@group(0) @binding(1) var mask_tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
+    var pos = array<vec2f, 3>(
+        vec2f(-1.0, 1.0),
+        vec2f(3.0, 1.0),
+        vec2f(-1.0, -3.0),
+    );
+    let p = pos[i];
+    var out: VsOut;
+    out.pos = vec4f(p, 0.0, 1.0);
+    out.uv = vec2f((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4f {
+    let c = textureSampleLevel(color_tex, samp, in.uv, 0.0);
+    let m = textureSampleLevel(mask_tex, samp, in.uv, 0.0).r;
+    let rgb = clamp(c.rgb, vec3f(0.0), vec3f(1.0));
+    let luma = dot(rgb, vec3f(0.299, 0.587, 0.114));
+    let gray = round(luma * 127.0) / 127.0;
+    let hl = select(0.0, 1.0, m >= 0.5);
+    return vec4f(gray, hl, 0.0, 1.0);
+}
+"#;
+
+/// Fullscreen pass copying a Hipparchia [`Texture`] onto the canvas, restoring
+/// both 128-level greyscale and highlight pixels + mask.
+const TEX_TO_CANVAS_SHADER: &str = r#"
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> highlight_rgb: vec4f;
+
+struct VsOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+};
+
+struct FsOut {
+    @location(0) color: vec4f,
+    @location(1) mask: vec4f,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
+    var pos = array<vec2f, 3>(
+        vec2f(-1.0, 1.0),
+        vec2f(3.0, 1.0),
+        vec2f(-1.0, -3.0),
+    );
+    let p = pos[i];
+    var out: VsOut;
+    out.pos = vec4f(p, 0.0, 1.0);
+    out.uv = vec2f((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> FsOut {
+    let px = textureSampleLevel(src_tex, samp, in.uv, 0.0);
+    let a = clamp(px.a, 0.0, 1.0);
+    if (px.g >= 0.5) {
+        return FsOut(
+            vec4f(highlight_rgb.rgb, a),
+            vec4f(1.0, 0.0, 0.0, a),
+        );
+    }
+    let gray = round(clamp(px.r, 0.0, 1.0) * 127.0) / 127.0;
+    return FsOut(
+        vec4f(gray, gray, gray, a),
+        vec4f(0.0, 0.0, 0.0, a),
+    );
+}
+"#;
+
 /// Pipeline + shared uniform, created once per target format. Fills and
 /// strokes are both triangle lists (strokes are emitted as quads, see the
 /// `shapes` module).
@@ -230,17 +341,29 @@ pub struct Renderer {
     shader_sampler: wgpu::Sampler,
     shader_bind_group_layout: wgpu::BindGroupLayout,
     shader_pipeline_layout: wgpu::PipelineLayout,
-    shader_pipelines: HashMap<ShaderCacheKey, wgpu::RenderPipeline>,
+    shader_pipelines: HashMap<ShaderCacheKey, CachedPixelPipeline>,
     /// bind group layout + compiled pipeline cache for RenderShader passes
     render_uniform_bgl: wgpu::BindGroupLayout,
     render_pipelines: HashMap<(ShaderCacheKey, PrimitiveTopology), CachedRenderPipeline>,
     /// bind group layout + compiled pipeline cache for ComputeShader passes
     compute_uniform_bgl: wgpu::BindGroupLayout,
     compute_pipelines: HashMap<(ShaderCacheKey, DispatchDims), CachedComputePipeline>,
+    /// 4 pre-created samplers for user textures: [nearest/clamp, linear/clamp, nearest/repeat, linear/repeat]
+    tex_samplers: [wgpu::Sampler; 4],
+    /// built-in fullscreen copy pipeline for `canvas_to_texture`
+    canvas_to_tex_bgl: wgpu::BindGroupLayout,
+    canvas_to_tex_pipeline: wgpu::RenderPipeline,
+    /// built-in fullscreen copy pipeline for `texture_to_canvas`
+    tex_to_canvas_bgl: wgpu::BindGroupLayout,
+    tex_to_canvas_pipeline: wgpu::RenderPipeline,
     /// lazily created canvas copy read by PixelShader and Bayer dither passes
     scratch: Option<ScratchTarget>,
     /// lazily created R8Unorm highlight mask written by geometry passes
     mask: Option<MaskTarget>,
+    /// lazily created Depth32Float buffer used by clip-space RenderShader passes
+    depth: Option<DepthTarget>,
+    /// scratch read copies for read-write textures bound to ComputeShader passes
+    compute_tex_copies: Vec<ScratchTarget>,
     /// GPU post-process dithering pipelines (Bayer fragment + Floyd compute)
     dither: GpuDither,
 }
@@ -377,11 +500,12 @@ impl Renderer {
                     },
                 ],
             });
-        let image_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hipparchia-image-pipeline-layout"),
-            bind_group_layouts: &[&bind_group_layout, &image_bind_group_layout],
-            push_constant_ranges: &[],
-        });
+        let image_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hipparchia-image-pipeline-layout"),
+                bind_group_layouts: &[&bind_group_layout, &image_bind_group_layout],
+                push_constant_ranges: &[],
+            });
         let image_vertex_buffers = [wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ImageVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -541,6 +665,179 @@ impl Renderer {
                 ],
             });
 
+        // --- 4 pre-created samplers for user Texture sampling ---
+        let make_user_sampler = |linear: bool, repeat: bool| {
+            let filter = if linear {
+                wgpu::FilterMode::Linear
+            } else {
+                wgpu::FilterMode::Nearest
+            };
+            let address = if repeat {
+                wgpu::AddressMode::Repeat
+            } else {
+                wgpu::AddressMode::ClampToEdge
+            };
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("hipparchia-user-texture-sampler"),
+                address_mode_u: address,
+                address_mode_v: address,
+                address_mode_w: address,
+                mag_filter: filter,
+                min_filter: filter,
+                mipmap_filter: wgpu::FilterMode::Nearest,
+                ..Default::default()
+            })
+        };
+        let tex_samplers = [
+            make_user_sampler(false, false),
+            make_user_sampler(true, false),
+            make_user_sampler(false, true),
+            make_user_sampler(true, true),
+        ];
+
+        // --- canvas_to_texture built-in pipeline ---
+        let canvas_to_tex_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hipparchia-canvas-to-tex-shader"),
+            source: wgpu::ShaderSource::Wgsl(CANVAS_TO_TEX_SHADER.into()),
+        });
+        let canvas_to_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hipparchia-canvas-to-tex-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let canvas_to_tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hipparchia-canvas-to-tex-pipeline-layout"),
+            bind_group_layouts: &[&canvas_to_tex_bgl],
+            push_constant_ranges: &[],
+        });
+        let canvas_to_tex_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("hipparchia-canvas-to-tex-pipeline"),
+                layout: Some(&canvas_to_tex_layout),
+                vertex: wgpu::VertexState {
+                    module: &canvas_to_tex_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &canvas_to_tex_module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
+        // --- texture_to_canvas built-in pipeline ---
+        let tex_to_canvas_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hipparchia-tex-to-canvas-shader"),
+            source: wgpu::ShaderSource::Wgsl(TEX_TO_CANVAS_SHADER.into()),
+        });
+        let tex_to_canvas_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hipparchia-tex-to-canvas-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let tex_to_canvas_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hipparchia-tex-to-canvas-pipeline-layout"),
+            bind_group_layouts: &[&tex_to_canvas_bgl],
+            push_constant_ranges: &[],
+        });
+        let tex_to_canvas_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("hipparchia-tex-to-canvas-pipeline"),
+                layout: Some(&tex_to_canvas_layout),
+                vertex: wgpu::VertexState {
+                    module: &tex_to_canvas_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &tex_to_canvas_module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: HIGHLIGHT_MASK_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
         let dither = GpuDither::new(device, format);
 
         Renderer {
@@ -558,8 +855,15 @@ impl Renderer {
             render_pipelines: HashMap::new(),
             compute_uniform_bgl,
             compute_pipelines: HashMap::new(),
+            tex_samplers,
+            canvas_to_tex_bgl,
+            canvas_to_tex_pipeline,
+            tex_to_canvas_bgl,
+            tex_to_canvas_pipeline,
             scratch: None,
             mask: None,
+            depth: None,
+            compute_tex_copies: Vec::new(),
             dither,
         }
     }
@@ -641,12 +945,30 @@ impl Renderer {
                 let c = draw.corners;
                 let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
                 let verts = [
-                    ImageVertex { pos: c[0], uv: uv[0] },
-                    ImageVertex { pos: c[1], uv: uv[1] },
-                    ImageVertex { pos: c[2], uv: uv[2] },
-                    ImageVertex { pos: c[0], uv: uv[0] },
-                    ImageVertex { pos: c[2], uv: uv[2] },
-                    ImageVertex { pos: c[3], uv: uv[3] },
+                    ImageVertex {
+                        pos: c[0],
+                        uv: uv[0],
+                    },
+                    ImageVertex {
+                        pos: c[1],
+                        uv: uv[1],
+                    },
+                    ImageVertex {
+                        pos: c[2],
+                        uv: uv[2],
+                    },
+                    ImageVertex {
+                        pos: c[0],
+                        uv: uv[0],
+                    },
+                    ImageVertex {
+                        pos: c[2],
+                        uv: uv[2],
+                    },
+                    ImageVertex {
+                        pos: c[3],
+                        uv: uv[3],
+                    },
                 ];
                 let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("hipparchia-image-verts"),
@@ -683,11 +1005,7 @@ impl Renderer {
     }
 
     fn ensure_mask(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        let needs_new = self
-            .mask
-            .as_ref()
-            .map(|m| m.size != size)
-            .unwrap_or(true);
+        let needs_new = self.mask.as_ref().map(|m| m.size != size).unwrap_or(true);
         if needs_new {
             let texture = create_mask_texture(device, size);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -729,6 +1047,84 @@ impl Renderer {
         }
     }
 
+    fn texture_sampler(&self, linear: bool, repeat: bool) -> &wgpu::Sampler {
+        let idx = usize::from(linear) | (usize::from(repeat) << 1);
+        &self.tex_samplers[idx]
+    }
+
+    fn ensure_depth(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        let needs_new = self.depth.as_ref().map(|d| d.size != size).unwrap_or(true);
+        if needs_new {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hipparchia-depth"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.depth = Some(DepthTarget {
+                texture,
+                view,
+                size,
+            });
+        }
+    }
+
+    fn ensure_compute_tex_copy(&mut self, device: &wgpu::Device, slot: usize, size: (u32, u32)) {
+        while self.compute_tex_copies.len() <= slot {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hipparchia-compute-tex-copy"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.compute_tex_copies.push(ScratchTarget {
+                texture,
+                view,
+                size: (1, 1),
+            });
+        }
+        if self.compute_tex_copies[slot].size != size {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hipparchia-compute-tex-copy"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.compute_tex_copies[slot] = ScratchTarget {
+                texture,
+                view,
+                size,
+            };
+        }
+    }
+
     /// Clear cached compiled [`PixelShader`](crate::PixelShader),
     /// [`RenderShader`](crate::RenderShader), and
     /// [`ComputeShader`](crate::ComputeShader) pipelines (e.g. on sketch reset).
@@ -736,6 +1132,7 @@ impl Renderer {
         self.shader_pipelines.clear();
         self.render_pipelines.clear();
         self.compute_pipelines.clear();
+        self.compute_tex_copies.clear();
     }
 
     fn ensure_shader_pipeline(
@@ -743,6 +1140,7 @@ impl Renderer {
         device: &wgpu::Device,
         key: ShaderCacheKey,
         wgsl: &str,
+        textures: &[TextureBinding],
     ) {
         if self.shader_pipelines.contains_key(&key) {
             return;
@@ -750,13 +1148,50 @@ impl Renderer {
         if self.shader_pipelines.len() >= MAX_CACHED_PIPELINES {
             self.shader_pipelines.clear();
         }
+        let texture_bgl = (!textures.is_empty()).then(|| {
+            let mut entries = Vec::with_capacity(textures.len() * 2);
+            for i in 0..textures.len() {
+                let tb = (i * 2) as u32;
+                let sb = tb + 1;
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: tb,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: sb,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                });
+            }
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hipparchia-pixel-shader-texture-layout"),
+                entries: &entries,
+            })
+        });
+        let owned_layout = texture_bgl.as_ref().map(|tbgl| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hipparchia-pixel-shader-tex-pipeline-layout"),
+                bind_group_layouts: &[&self.shader_bind_group_layout, tbgl],
+                push_constant_ranges: &[],
+            })
+        });
+        let layout_ref = owned_layout
+            .as_ref()
+            .unwrap_or(&self.shader_pipeline_layout);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hipparchia-pixel-shader"),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hipparchia-pixel-shader-pipeline"),
-            layout: Some(&self.shader_pipeline_layout),
+            layout: Some(layout_ref),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("_hp_vs_main"),
@@ -779,16 +1214,25 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
-        self.shader_pipelines.insert(key, pipeline);
+        self.shader_pipelines.insert(
+            key,
+            CachedPixelPipeline {
+                pipeline,
+                texture_bgl,
+            },
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_render_pipeline(
         &mut self,
         device: &wgpu::Device,
         key: ShaderCacheKey,
         topology: PrimitiveTopology,
+        clip_space: bool,
         wgsl: &str,
         buffers: &[BufferBinding],
+        textures: &[TextureBinding],
     ) {
         let cache_key = (key, topology);
         if self.render_pipelines.contains_key(&cache_key) {
@@ -797,12 +1241,12 @@ impl Renderer {
         if self.render_pipelines.len() >= MAX_CACHED_PIPELINES {
             self.render_pipelines.clear();
         }
-        let storage_bgl = (!buffers.is_empty()).then(|| {
-            let entries: Vec<wgpu::BindGroupLayoutEntry> = buffers
-                .iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupLayoutEntry {
-                    binding: i as u32,
+        let resource_bgl = (!buffers.is_empty() || !textures.is_empty()).then(|| {
+            let mut entries = Vec::with_capacity(buffers.len() + textures.len() * 2);
+            let mut next_binding = 0u32;
+            for b in buffers {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding,
                     visibility: b.visibility.to_wgpu_render(),
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -810,17 +1254,38 @@ impl Renderer {
                         min_binding_size: None,
                     },
                     count: None,
-                })
-                .collect();
+                });
+                next_binding += 1;
+            }
+            for t in textures {
+                let vis = t.visibility.to_wgpu_render();
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding,
+                    visibility: vis,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding + 1,
+                    visibility: vis,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                });
+                next_binding += 2;
+            }
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hipparchia-render-shader-storage-layout"),
+                label: Some("hipparchia-render-shader-resource-layout"),
                 entries: &entries,
             })
         });
-        let pipeline_layout = if let Some(ref sbgl) = storage_bgl {
+        let pipeline_layout = if let Some(ref rbgl) = resource_bgl {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("hipparchia-render-shader-pipeline-layout"),
-                bind_group_layouts: &[&self.render_uniform_bgl, sbgl],
+                bind_group_layouts: &[&self.render_uniform_bgl, rbgl],
                 push_constant_ranges: &[],
             })
         } else {
@@ -833,6 +1298,13 @@ impl Renderer {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hipparchia-render-shader"),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        });
+        let depth_stencil = clip_space.then_some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hipparchia-render-shader-pipeline"),
@@ -864,7 +1336,7 @@ impl Renderer {
                 topology: topology.to_wgpu(),
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
@@ -873,11 +1345,12 @@ impl Renderer {
             cache_key,
             CachedRenderPipeline {
                 pipeline,
-                storage_bgl,
+                resource_bgl,
             },
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_compute_pipeline(
         &mut self,
         device: &wgpu::Device,
@@ -885,6 +1358,7 @@ impl Renderer {
         dims: DispatchDims,
         wgsl: &str,
         buffers: &[BufferBinding],
+        textures: &[TextureBinding],
     ) {
         let cache_key = (key, dims);
         if self.compute_pipelines.contains_key(&cache_key) {
@@ -893,12 +1367,12 @@ impl Renderer {
         if self.compute_pipelines.len() >= MAX_CACHED_PIPELINES {
             self.compute_pipelines.clear();
         }
-        let storage_bgl = (!buffers.is_empty()).then(|| {
-            let entries: Vec<wgpu::BindGroupLayoutEntry> = buffers
-                .iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupLayoutEntry {
-                    binding: i as u32,
+        let resource_bgl = (!buffers.is_empty() || !textures.is_empty()).then(|| {
+            let mut entries = Vec::with_capacity(buffers.len() + textures.len() * 3);
+            let mut next_binding = 0u32;
+            for b in buffers {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage {
@@ -908,17 +1382,50 @@ impl Renderer {
                         min_binding_size: None,
                     },
                     count: None,
-                })
-                .collect();
+                });
+                next_binding += 1;
+            }
+            for t in textures {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: next_binding + 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                });
+                next_binding += 2;
+                if t.writable {
+                    entries.push(wgpu::BindGroupLayoutEntry {
+                        binding: next_binding,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    });
+                    next_binding += 1;
+                }
+            }
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hipparchia-compute-shader-storage-layout"),
+                label: Some("hipparchia-compute-shader-resource-layout"),
                 entries: &entries,
             })
         });
-        let pipeline_layout = if let Some(ref sbgl) = storage_bgl {
+        let pipeline_layout = if let Some(ref rbgl) = resource_bgl {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("hipparchia-compute-shader-pipeline-layout"),
-                bind_group_layouts: &[&self.compute_uniform_bgl, sbgl],
+                bind_group_layouts: &[&self.compute_uniform_bgl, rbgl],
                 push_constant_ranges: &[],
             })
         } else {
@@ -944,13 +1451,13 @@ impl Renderer {
             cache_key,
             CachedComputePipeline {
                 pipeline,
-                storage_bgl,
+                resource_bgl,
             },
         );
     }
 
     /// Record a complete ordered frame (geometry batches, compute dispatches,
-    /// buffer writes, render shaders, and pixel shaders) into `encoder`.
+    /// buffer writes, texture copies, render shaders, and pixel shaders) into `encoder`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
@@ -963,6 +1470,7 @@ impl Renderer {
         frame: &FrameCommands,
         image_assets: &[crate::image::Image],
         buffers: &[HostBuffer],
+        textures: &[HostTexture],
     ) {
         queue.write_buffer(
             &self.res_buffer,
@@ -975,6 +1483,7 @@ impl Renderer {
         self.ensure_mask(device, size);
 
         let mut cleared = false;
+        let mut depth_cleared = false;
         for step in &frame.steps {
             match step {
                 RenderStep::Clear(color) => {
@@ -991,6 +1500,10 @@ impl Renderer {
                         image_assets,
                     );
                     cleared = true;
+                    depth_cleared = false;
+                }
+                RenderStep::ClearDepth => {
+                    depth_cleared = false;
                 }
                 RenderStep::Geometry {
                     fills,
@@ -1035,8 +1548,22 @@ impl Renderer {
                     if size.0 == 0 || size.1 == 0 {
                         continue;
                     }
+                    let gpu_texs: Option<Vec<(&wgpu::TextureView, &TextureBinding)>> = draw
+                        .textures
+                        .iter()
+                        .map(|t| {
+                            textures
+                                .get(t.texture_idx)
+                                .and_then(|ht| ht.gpu.as_ref())
+                                .map(|g| (&g.view, t))
+                        })
+                        .collect();
+                    let Some(gpu_texs) = gpu_texs else {
+                        continue;
+                    };
+
                     self.ensure_scratch(device, size);
-                    self.ensure_shader_pipeline(device, draw.key, &draw.wgsl);
+                    self.ensure_shader_pipeline(device, draw.key, &draw.wgsl, &draw.textures);
 
                     let scratch = self.scratch.as_ref().unwrap();
                     let mask = self.mask.as_ref().unwrap();
@@ -1060,11 +1587,12 @@ impl Renderer {
                         },
                     );
 
-                    let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("hipparchia-pixel-shader-uniforms"),
-                        contents: &draw.uniform_bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+                    let uniform_buf =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("hipparchia-pixel-shader-uniforms"),
+                            contents: &draw.uniform_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
                     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("hipparchia-pixel-shader-bind-group"),
                         layout: &self.shader_bind_group_layout,
@@ -1087,7 +1615,28 @@ impl Renderer {
                             },
                         ],
                     });
-                    let pipeline = &self.shader_pipelines[&draw.key];
+                    let cached = &self.shader_pipelines[&draw.key];
+                    let tex_bg = cached.texture_bgl.as_ref().map(|tbgl| {
+                        let mut entries = Vec::with_capacity(gpu_texs.len() * 2);
+                        for (i, (view, tb)) in gpu_texs.iter().enumerate() {
+                            let b = (i * 2) as u32;
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: b,
+                                resource: wgpu::BindingResource::TextureView(view),
+                            });
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: b + 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    self.texture_sampler(tb.linear, tb.repeat),
+                                ),
+                            });
+                        }
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("hipparchia-pixel-shader-texture-bind-group"),
+                            layout: tbgl,
+                            entries: &entries,
+                        })
+                    });
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("hipparchia-pixel-shader-pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1102,8 +1651,11 @@ impl Renderer {
                         occlusion_query_set: None,
                         timestamp_writes: None,
                     });
-                    pass.set_pipeline(pipeline);
+                    pass.set_pipeline(&cached.pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
+                    if let Some(ref tbg) = tex_bg {
+                        pass.set_bind_group(1, tbg, &[]);
+                    }
                     pass.draw(0..3, 0..1);
                 }
                 RenderStep::Render(draw) => {
@@ -1137,20 +1689,39 @@ impl Renderer {
                     let Some(gpu_bufs) = gpu_bufs else {
                         continue;
                     };
+                    let gpu_texs: Option<Vec<(&wgpu::TextureView, &TextureBinding)>> = draw
+                        .textures
+                        .iter()
+                        .map(|t| {
+                            textures
+                                .get(t.texture_idx)
+                                .and_then(|ht| ht.gpu.as_ref())
+                                .map(|g| (&g.view, t))
+                        })
+                        .collect();
+                    let Some(gpu_texs) = gpu_texs else {
+                        continue;
+                    };
 
+                    if draw.clip_space {
+                        self.ensure_depth(device, size);
+                    }
                     self.ensure_render_pipeline(
                         device,
                         draw.key,
                         draw.topology,
+                        draw.clip_space,
                         &draw.wgsl,
                         &draw.buffers,
+                        &draw.textures,
                     );
 
-                    let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("hipparchia-render-shader-uniforms"),
-                        contents: &draw.uniform_bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+                    let uniform_buf =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("hipparchia-render-shader-uniforms"),
+                            contents: &draw.uniform_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
                     let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("hipparchia-render-shader-params"),
                         contents: &draw.render_params_bytes,
@@ -1171,23 +1742,55 @@ impl Renderer {
                         ],
                     });
                     let cached = &self.render_pipelines[&(draw.key, draw.topology)];
-                    let storage_bg = cached.storage_bgl.as_ref().map(|bgl| {
-                        let entries: Vec<wgpu::BindGroupEntry<'_>> = gpu_bufs
-                            .iter()
-                            .enumerate()
-                            .map(|(i, buf)| wgpu::BindGroupEntry {
-                                binding: i as u32,
+                    let resource_bg = cached.resource_bgl.as_ref().map(|bgl| {
+                        let mut entries = Vec::with_capacity(gpu_bufs.len() + gpu_texs.len() * 2);
+                        let mut next_binding = 0u32;
+                        for buf in &gpu_bufs {
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding,
                                 resource: buf.as_entire_binding(),
-                            })
-                            .collect();
+                            });
+                            next_binding += 1;
+                        }
+                        for (view, tb) in &gpu_texs {
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding,
+                                resource: wgpu::BindingResource::TextureView(view),
+                            });
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding + 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    self.texture_sampler(tb.linear, tb.repeat),
+                                ),
+                            });
+                            next_binding += 2;
+                        }
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("hipparchia-render-shader-storage-bind-group"),
+                            label: Some("hipparchia-render-shader-resource-bind-group"),
                             layout: bgl,
                             entries: &entries,
                         })
                     });
 
                     let mask_view = &self.mask.as_ref().unwrap().view;
+                    let depth_attachment = if draw.clip_space {
+                        let load = if !depth_cleared {
+                            depth_cleared = true;
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        };
+                        Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.depth.as_ref().unwrap().view,
+                            depth_ops: Some(wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        })
+                    } else {
+                        None
+                    };
                     let draw_verts = if draw.topology == PrimitiveTopology::Quads {
                         draw.vertex_count.saturating_mul(6)
                     } else {
@@ -1213,21 +1816,19 @@ impl Renderer {
                                 },
                             }),
                         ],
-                        depth_stencil_attachment: None,
+                        depth_stencil_attachment: depth_attachment,
                         occlusion_query_set: None,
                         timestamp_writes: None,
                     });
                     pass.set_pipeline(&cached.pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
-                    if let Some(ref sbg) = storage_bg {
-                        pass.set_bind_group(1, sbg, &[]);
+                    if let Some(ref rbg) = resource_bg {
+                        pass.set_bind_group(1, rbg, &[]);
                     }
                     pass.draw(0..draw_verts, 0..draw.instance_count);
                 }
                 RenderStep::Compute(dispatch) => {
-                    if dispatch.counts[0] == 0
-                        || dispatch.counts[1] == 0
-                        || dispatch.counts[2] == 0
+                    if dispatch.counts[0] == 0 || dispatch.counts[1] == 0 || dispatch.counts[2] == 0
                     {
                         continue;
                     }
@@ -1239,6 +1840,57 @@ impl Renderer {
                     let Some(gpu_bufs) = gpu_bufs else {
                         continue;
                     };
+                    let gpu_texs: Option<
+                        Vec<(&HostTexture, &crate::texture::GpuTexture, &TextureBinding)>,
+                    > = dispatch
+                        .textures
+                        .iter()
+                        .map(|t| {
+                            textures
+                                .get(t.texture_idx)
+                                .and_then(|ht| ht.gpu.as_ref().map(|g| (ht, g, t)))
+                        })
+                        .collect();
+                    let Some(gpu_texs) = gpu_texs else {
+                        continue;
+                    };
+
+                    // Snapshot each writable texture into a read copy before the compute pass
+                    // so WGSL can sample/load `<name>` while writing `<name>_out` without
+                    // violating WebGPU's texture usage exclusivity rules.
+                    let mut copy_slot_for_tex: Vec<Option<usize>> =
+                        Vec::with_capacity(gpu_texs.len());
+                    let mut next_copy_slot = 0usize;
+                    for &(ht, gpu, tb) in &gpu_texs {
+                        if tb.writable {
+                            let slot = next_copy_slot;
+                            next_copy_slot += 1;
+                            self.ensure_compute_tex_copy(device, slot, (ht.width, ht.height));
+                            let copy = &self.compute_tex_copies[slot];
+                            encoder.copy_texture_to_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &gpu.texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d::ZERO,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &copy.texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d::ZERO,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::Extent3d {
+                                    width: ht.width,
+                                    height: ht.height,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                            copy_slot_for_tex.push(Some(slot));
+                        } else {
+                            copy_slot_for_tex.push(None);
+                        }
+                    }
 
                     self.ensure_compute_pipeline(
                         device,
@@ -1246,24 +1898,27 @@ impl Renderer {
                         dispatch.dims,
                         &dispatch.wgsl,
                         &dispatch.buffers,
+                        &dispatch.textures,
                     );
 
-                    let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("hipparchia-compute-shader-uniforms"),
-                        contents: &dispatch.uniform_bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+                    let uniform_buf =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("hipparchia-compute-shader-uniforms"),
+                            contents: &dispatch.uniform_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
                     let dispatch_raw: [u32; 4] = [
                         dispatch.counts[0],
                         dispatch.counts[1],
                         dispatch.counts[2],
                         0,
                     ];
-                    let dispatch_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("hipparchia-compute-dispatch-counts"),
-                        contents: bytemuck::cast_slice(&dispatch_raw),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+                    let dispatch_buf =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("hipparchia-compute-dispatch-counts"),
+                            contents: bytemuck::cast_slice(&dispatch_raw),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
                     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("hipparchia-compute-shader-bind-group"),
                         layout: &self.compute_uniform_bgl,
@@ -1279,17 +1934,44 @@ impl Renderer {
                         ],
                     });
                     let cached = &self.compute_pipelines[&(dispatch.key, dispatch.dims)];
-                    let storage_bg = cached.storage_bgl.as_ref().map(|bgl| {
-                        let entries: Vec<wgpu::BindGroupEntry<'_>> = gpu_bufs
-                            .iter()
-                            .enumerate()
-                            .map(|(i, buf)| wgpu::BindGroupEntry {
-                                binding: i as u32,
+                    let resource_bg = cached.resource_bgl.as_ref().map(|bgl| {
+                        let mut entries = Vec::with_capacity(gpu_bufs.len() + gpu_texs.len() * 3);
+                        let mut next_binding = 0u32;
+                        for buf in &gpu_bufs {
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding,
                                 resource: buf.as_entire_binding(),
-                            })
-                            .collect();
+                            });
+                            next_binding += 1;
+                        }
+                        for ((_, gpu, tb), copy_slot) in
+                            gpu_texs.iter().zip(copy_slot_for_tex.iter())
+                        {
+                            let read_view = match copy_slot {
+                                Some(slot) => &self.compute_tex_copies[*slot].view,
+                                None => &gpu.view,
+                            };
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding,
+                                resource: wgpu::BindingResource::TextureView(read_view),
+                            });
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: next_binding + 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    self.texture_sampler(tb.linear, tb.repeat),
+                                ),
+                            });
+                            next_binding += 2;
+                            if tb.writable {
+                                entries.push(wgpu::BindGroupEntry {
+                                    binding: next_binding,
+                                    resource: wgpu::BindingResource::TextureView(&gpu.view),
+                                });
+                                next_binding += 1;
+                            }
+                        }
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("hipparchia-compute-shader-storage-bind-group"),
+                            label: Some("hipparchia-compute-shader-resource-bind-group"),
                             layout: bgl,
                             entries: &entries,
                         })
@@ -1302,8 +1984,8 @@ impl Renderer {
                     });
                     pass.set_pipeline(&cached.pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
-                    if let Some(ref sbg) = storage_bg {
-                        pass.set_bind_group(1, sbg, &[]);
+                    if let Some(ref rbg) = resource_bg {
+                        pass.set_bind_group(1, rbg, &[]);
                     }
                     pass.dispatch_workgroups(wx, wy, wz);
                 }
@@ -1323,6 +2005,148 @@ impl Renderer {
                         usage: wgpu::BufferUsages::COPY_SRC,
                     });
                     encoder.copy_buffer_to_buffer(&staging, 0, dst, 0, bytes.len() as u64);
+                }
+                RenderStep::CanvasToTexture { texture_idx } => {
+                    if !cleared {
+                        let mask_view = &self.mask.as_ref().unwrap().view;
+                        self.render_geometry_pass(
+                            device,
+                            encoder,
+                            target_view,
+                            mask_view,
+                            wgpu::LoadOp::Clear(frame.clear),
+                            &[],
+                            &[],
+                            &[],
+                            image_assets,
+                        );
+                        cleared = true;
+                    }
+                    if size.0 == 0 || size.1 == 0 {
+                        continue;
+                    }
+                    let Some(dst_gpu) = textures.get(*texture_idx).and_then(|ht| ht.gpu.as_ref())
+                    else {
+                        continue;
+                    };
+                    let mask_view = &self.mask.as_ref().unwrap().view;
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("hipparchia-canvas-to-tex-bg"),
+                        layout: &self.canvas_to_tex_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(target_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(mask_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&self.shader_sampler),
+                            },
+                        ],
+                    });
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("hipparchia-canvas-to-tex-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &dst_gpu.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.canvas_to_tex_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                RenderStep::TextureToCanvas {
+                    texture_idx,
+                    linear,
+                    repeat,
+                    highlight_rgba,
+                } => {
+                    if !cleared {
+                        let mask_view = &self.mask.as_ref().unwrap().view;
+                        self.render_geometry_pass(
+                            device,
+                            encoder,
+                            target_view,
+                            mask_view,
+                            wgpu::LoadOp::Clear(frame.clear),
+                            &[],
+                            &[],
+                            &[],
+                            image_assets,
+                        );
+                        cleared = true;
+                    }
+                    if size.0 == 0 || size.1 == 0 {
+                        continue;
+                    }
+                    let Some(src_gpu) = textures.get(*texture_idx).and_then(|ht| ht.gpu.as_ref())
+                    else {
+                        continue;
+                    };
+                    let hl_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("hipparchia-tex-to-canvas-hl"),
+                        contents: bytemuck::cast_slice(highlight_rgba),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("hipparchia-tex-to-canvas-bg"),
+                        layout: &self.tex_to_canvas_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&src_gpu.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    self.texture_sampler(*linear, *repeat),
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: hl_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    let mask_view = &self.mask.as_ref().unwrap().view;
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("hipparchia-tex-to-canvas-pass"),
+                        color_attachments: &[
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: target_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            }),
+                        ],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.tex_to_canvas_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.draw(0..3, 0..1);
                 }
             }
         }

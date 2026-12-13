@@ -96,4 +96,14 @@ These are the deliberate design constraints of the framework. They define what a
 - GIF export only — there is no PNG or frame-sequence output. `save_gif(fps, frames, mode)` names the file after the sketch with a running suffix (`<sketch>-1.gif`, `<sketch>-2.gif`, …); `save_gif_to(path, fps, frames, mode)` uses an explicit path. `mode` is `GifMode::EveryFrame` (record every frame) or `GifMode::OnKey` (record a frame only when "s" is pressed in the window).
 - A sketch runs until the window is closed, `exit()` is called, or the length set with `dur(frames)` in `setup` is reached.
 
+### Shaders, Buffers & Textures
+
+All shader, buffer, and texture caps log a diagnostic once and skip the offending call (or return an empty handle) rather than crashing:
+
+- **Shaders**: up to `64` custom uniforms per shader, `64 KiB` WGSL source length, `64` GPU shader/compute passes per frame, and `8` fields in `struct Varyings`.
+- **RenderShader draws (both 2D canvas-pixel and 3D clip-space modes)**: up to `65,536` vertices per draw, `65,536` instances per draw, `262,144` `vertex_count * instance_count` per draw, and `1,048,576` total vertex invocations per frame.
+- **ComputeShader dispatches**: up to `262,144` invocations (`x * y * z`) per dispatch and `1,048,576` total compute invocations per frame.
+- **Buffers**: up to `4 MiB` per `Buffer`, `16 MiB` total per sketch, `32` buffers per sketch, and `4` buffers bound per shader.
+- **Textures**: up to `512 × 512` pixels per `Texture`, `16` textures per sketch, and `4` textures bound per shader. `canvas_to_texture()` reuses one internal texture across calls; `canvas_to_texture_new()` allocates a fresh texture each call.
+
 All commands are documented in the [Reference](/reference/).

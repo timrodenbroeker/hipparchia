@@ -867,3 +867,46 @@ fn sdf_repeat_limited(p: vec2f, spacing: vec2f, limit: vec2f) -> vec2f {
     let ry = select(p.y - spacing.y * clamp(round(p.y / spacing.y), -limit.y, limit.y), p.y, spacing.y == 0.0);
     return vec2f(rx, ry);
 }
+
+// -----------------------------------------------------------------------------
+// Texture sampling & channel helpers (for bound Texture uniforms/bindings)
+//
+// Hipparchia textures pack:
+//   .r = 128-level greyscale value in [0.0, 1.0]
+//   .g = highlight flag (1.0 = highlighted, 0.0 = regular gray)
+//   .b = 0.0 (reserved)
+//   .a = alpha in [0.0, 1.0]
+// -----------------------------------------------------------------------------
+
+fn tex_sample(t: texture_2d<f32>, s: sampler, uv: vec2f) -> vec4f {
+    return textureSampleLevel(t, s, uv, 0.0);
+}
+
+fn tex_load(t: texture_2d<f32>, coord: vec2u) -> vec4f {
+    let dims = textureDimensions(t);
+    let clamped = min(coord, dims - vec2u(1u, 1u));
+    return textureLoad(t, vec2i(clamped), 0);
+}
+
+fn tex_gray(texel: vec4f) -> f32 {
+    return texel.r;
+}
+
+fn tex_is_highlight(texel: vec4f) -> bool {
+    return texel.g >= 0.5;
+}
+
+fn tex_alpha(texel: vec4f) -> f32 {
+    return texel.a;
+}
+
+fn tex_size(t: texture_2d<f32>) -> vec2f {
+    return vec2f(textureDimensions(t));
+}
+
+fn tex_pixel(gray: f32, highlighted: bool) -> vec4f {
+    let g = round(clamp(gray, 0.0, 1.0) * 127.0) / 127.0;
+    let h = select(0.0, 1.0, highlighted);
+    return vec4f(g, h, 0.0, 1.0);
+}
+

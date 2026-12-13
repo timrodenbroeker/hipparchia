@@ -241,6 +241,7 @@ export function parseReferenceDocs(referenceDir = REFERENCE_DIR) {
 function simplifyWgslCategory(heading) {
   const lower = heading.toLowerCase();
   if (lower.includes("canvas")) return "WGSL canvas";
+  if (lower.includes("texture")) return "WGSL texture";
   if (lower.includes("hash")) return "WGSL hash";
   if (lower.includes("fractal") || lower.includes("loop")) return "WGSL fractal";
   if (lower.includes("noise")) return "WGSL noise";
@@ -510,6 +511,7 @@ export function parseSketchLib(source) {
     ["RenderShader", "Empty placeholder render shader (for #[derive(Default)] sketch fields)."],
     ["ComputeShader", "Empty placeholder compute shader (for #[derive(Default)] sketch fields)."],
     ["Buffer", "Empty placeholder GPU storage buffer (for #[derive(Default)] sketch fields)."],
+    ["Texture", "Empty placeholder GPU texture (for #[derive(Default)] sketch fields)."],
     ["Float", "Zero scalar Float(0.0)."],
     ["Float2", "Zero 2D vector (0.0, 0.0)."],
     ["Float3", "Zero 3D vector (0.0, 0.0, 0.0)."],

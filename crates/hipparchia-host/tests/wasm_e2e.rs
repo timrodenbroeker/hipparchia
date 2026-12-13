@@ -111,7 +111,10 @@ fn compile_inline_wasm(code: &str, extern_name: &str, tag: &str) -> Vec<u8> {
 }
 
 /// Render `frames` frames natively via `hipparchia_core` and return each RGBA8 frame.
-fn render_native_frames<S: Sketch + 'static>(mut sketch: S, frames: u64) -> Vec<(u32, u32, Vec<u8>)> {
+fn render_native_frames<S: Sketch + 'static>(
+    mut sketch: S,
+    frames: u64,
+) -> Vec<(u32, u32, Vec<u8>)> {
     let (device, queue) = create_device().expect("no GPU adapter");
     let mut h = Context::new(MAX_SIZE, MAX_SIZE);
     h.set_gif_io_enabled(false);
@@ -230,7 +233,12 @@ fn wasm_example_dither_matches_native_frames_and_gif() {
         assert_eq!(runner.frame_count(), (idx + 1) as u64);
         let frame = runner.frame();
         assert_eq!((frame.width, frame.height), (*nw, *nh));
-        assert_eq!(frame.rgba, nrgba.as_slice(), "dither frame {} differed", idx + 1);
+        assert_eq!(
+            frame.rgba,
+            nrgba.as_slice(),
+            "dither frame {} differed",
+            idx + 1
+        );
     }
 
     // Export GIF via host and compare byte-for-byte with native run_headless
@@ -246,14 +254,21 @@ fn wasm_example_dither_matches_native_frames_and_gif() {
     let wasm_bytes = std::fs::read(&wasm_gif).unwrap();
     let native_bytes = std::fs::read(&native_gif).unwrap();
     assert_eq!(&wasm_bytes[0..6], b"GIF89a");
-    assert_eq!(wasm_bytes, native_bytes, "dither GIF bytes differed between wasm and native");
+    assert_eq!(
+        wasm_bytes, native_bytes,
+        "dither GIF bytes differed between wasm and native"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn wasm_example_ref_image_matches_native_frames_and_gif() {
     let root = repo_root();
-    let wasm = compile_wasm_sketch(&root.join("examples/ref_image.rs"), "hipparchia", "ref_image");
+    let wasm = compile_wasm_sketch(
+        &root.join("examples/ref_image.rs"),
+        "hipparchia",
+        "ref_image",
+    );
     let _gpu = gpu_test_lock();
 
     let img_abs = root.join("examples/img/hipparchia.png");
@@ -272,7 +287,12 @@ fn wasm_example_ref_image_matches_native_frames_and_gif() {
         runner.step().expect("step failed");
         let frame = runner.frame();
         assert_eq!((frame.width, frame.height), (*nw, *nh));
-        assert_eq!(frame.rgba, nrgba.as_slice(), "ref_image frame {} differed", idx + 1);
+        assert_eq!(
+            frame.rgba,
+            nrgba.as_slice(),
+            "ref_image frame {} differed",
+            idx + 1
+        );
     }
 
     // 2) assets_dir = examples/img (resolves filename fallback safely inside assets_dir)
@@ -310,7 +330,11 @@ fn wasm_example_ref_image_matches_native_frames_and_gif() {
 #[test]
 fn wasm_example_transform_matches_native_frames() {
     let root = repo_root();
-    let wasm = compile_wasm_sketch(&root.join("examples/transform.rs"), "hipparchia", "transform");
+    let wasm = compile_wasm_sketch(
+        &root.join("examples/transform.rs"),
+        "hipparchia",
+        "transform",
+    );
     let _gpu = gpu_test_lock();
     let mut runner = SketchRunner::new(&wasm, &root).expect("failed to load transform wasm");
     runner.setup().expect("setup failed");
@@ -321,7 +345,12 @@ fn wasm_example_transform_matches_native_frames() {
         runner.step().expect("step failed");
         let frame = runner.frame();
         assert_eq!((frame.width, frame.height), (*nw, *nh));
-        assert_eq!(frame.rgba, nrgba.as_slice(), "transform frame {} differed", idx + 1);
+        assert_eq!(
+            frame.rgba,
+            nrgba.as_slice(),
+            "transform frame {} differed",
+            idx + 1
+        );
     }
 }
 
@@ -591,8 +620,8 @@ sketch!(LoopTest);
     let gif_path = dir.join("out.gif");
     runner.export_gif(&gif_path, 15, 3).expect("export_gif ok");
     let file = std::fs::File::open(&gif_path).expect("open gif");
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
-        .expect("decode gif");
+    let decoder =
+        image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).expect("decode gif");
     let frames = image::AnimationDecoder::into_frames(decoder)
         .collect_frames()
         .expect("collect frames");
@@ -626,7 +655,10 @@ fn wasm_pixel_shader_example_and_mid_frame_uniforms_work() {
         runner.step().expect("step");
     }
     let frame11 = runner.frame().rgba.to_vec();
-    assert_ne!(frame1, frame11, "pixel_shader example must animate across frames");
+    assert_ne!(
+        frame1, frame11,
+        "pixel_shader example must animate across frames"
+    );
     // Top-left border drawn after draw_shader (stroke(127) at (3,3)) must remain crisp white
     let border_px = (3 * 128 + 3) * 4;
     assert_eq!(&frame11[border_px..border_px + 4], &[255, 255, 255, 255]);
@@ -713,9 +745,15 @@ sketch!(BrokenShader);
 "#;
     let broken_wasm = compile_inline_wasm(broken_code, "hipparchia", "broken-shader");
     let mut runner = SketchRunner::new(&broken_wasm, repo_root()).expect("load broken ok");
-    runner.setup().expect("setup must not crash on invalid WGSL");
+    runner
+        .setup()
+        .expect("setup must not crash on invalid WGSL");
     let setup_logs = runner.take_logs();
-    assert_eq!(setup_logs.len(), 1, "expected 1 shader error log: {setup_logs:?}");
+    assert_eq!(
+        setup_logs.len(),
+        1,
+        "expected 1 shader error log: {setup_logs:?}"
+    );
     assert!(
         setup_logs[0].contains("line 2"),
         "expected user-relative line 2 in error: {}",
@@ -858,7 +896,6 @@ sketch!(CursorEcho);
     assert_eq!(&frame.rgba[0..4], &[0, 0, 0, 255]);
 }
 
-
 #[test]
 fn render_shader_runs_through_wasm_host_reset_and_gif_export() {
     let code = r##"
@@ -920,7 +957,10 @@ sketch!(RenderDemo);
     let _gpu = gpu_test_lock();
     let mut runner = SketchRunner::new(&wasm, repo_root()).expect("load ok");
     runner.setup().expect("setup ok");
-    assert!(runner.take_logs().is_empty(), "valid RenderShader should log no errors");
+    assert!(
+        runner.take_logs().is_empty(),
+        "valid RenderShader should log no errors"
+    );
 
     runner.step().expect("frame 1");
     let f1 = runner.frame();
@@ -937,7 +977,10 @@ sketch!(RenderDemo);
     runner.step().expect("frame 2");
     let f2 = runner.frame();
     let q2 = px(f2.rgba, 9, 9);
-    assert!((q2[0] as i32 - 128).abs() <= 2, "frame 2 uniform level=0.5 expected ~128, got {q2:?}");
+    assert!(
+        (q2[0] as i32 - 128).abs() <= 2,
+        "frame 2 uniform level=0.5 expected ~128, got {q2:?}"
+    );
 
     // Export GIF and verify frame 1 matches white quad
     let dir = temp_test_dir("render-shader-gif");
@@ -959,7 +1002,6 @@ sketch!(RenderDemo);
     runner.step().expect("frame 1 after reset");
     assert_eq!(px(runner.frame().rgba, 9, 9), [255, 255, 255, 255]);
 }
-
 
 #[test]
 fn wasm_compute_buffer_reset_and_gif_export_isolation() {
@@ -1040,9 +1082,7 @@ sketch!(CounterCompute);
     // Export a 3-frame GIF (runs in its own isolated Context with its own GPU buffers)
     let dir = temp_test_dir("compute-isolation-gif");
     let gif_path = dir.join("out.gif");
-    runner
-        .export_gif(&gif_path, 15, 3)
-        .expect("export_gif ok");
+    runner.export_gif(&gif_path, 15, 3).expect("export_gif ok");
     let file = std::fs::File::open(&gif_path).expect("open gif");
     let decoder =
         image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).expect("decode gif");
@@ -1105,5 +1145,162 @@ fn wasm_example_compute_particles_runs_cleanly() {
         f1,
         runner.frame().rgba,
         "particles should move between frame 1 and frame 2"
+    );
+}
+
+#[test]
+fn wasm_texture_reset_and_gif_export_isolation() {
+    let code = r##"
+use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct TextureCounter {
+    tex: Texture,
+    step: ComputeShader,
+}
+
+impl Sketch for TextureCounter {
+    fn setup(&mut self) {
+        size(16, 16);
+        self.tex = Texture::new(16, 16);
+        self.step = ComputeShader::new(
+            r#"
+            fn main(id: vec3u) {
+                let prev = tex_load(tex, id.xy);
+                let next = clamp(tex_gray(prev) + 0.1, 0.0, 1.0);
+                write_tex(id.xy, next, false);
+            }
+            "#,
+        )
+        .texture("tex", &self.tex);
+    }
+
+    fn draw(&mut self) {
+        background(0);
+        dispatch_2d(&self.step, 16, 16);
+        texture_to_canvas(&self.tex);
+    }
+}
+
+sketch!(TextureCounter);
+"##;
+
+    let wasm = compile_inline_wasm(code, "hipparchia", "texture-isolation");
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, repo_root()).expect("load ok");
+    runner.setup().expect("setup ok");
+    assert!(runner.take_logs().is_empty());
+
+    let center_r = |rgba: &[u8]| -> u8 { rgba[(8 * 16 + 8) * 4] };
+
+    // Step live preview 4 times -> ~0.4 -> ~102
+    for _ in 0..4 {
+        runner.step().expect("step ok");
+    }
+    let live_f4 = center_r(runner.frame().rgba);
+    assert!(
+        (live_f4 as i32 - 102).abs() <= 6,
+        "live frame 4 expected ~102, got {live_f4}"
+    );
+
+    // Export a 2-frame GIF (isolated Context + fresh GPU textures)
+    let dir = temp_test_dir("texture-isolation-gif");
+    let gif_path = dir.join("out.gif");
+    runner.export_gif(&gif_path, 15, 2).expect("export_gif ok");
+    let file = std::fs::File::open(&gif_path).expect("open gif");
+    let decoder =
+        image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).expect("decode gif");
+    let frames = image::AnimationDecoder::into_frames(decoder)
+        .collect_frames()
+        .expect("collect frames");
+    assert_eq!(frames.len(), 2);
+    // Export frame 1 must start cleanly at 0.1 (~26), NOT 0.5!
+    let exp_f1 = frames[0].buffer().get_pixel(8, 8).0[0];
+    assert!(
+        (exp_f1 as i32 - 26).abs() <= 4,
+        "export frame 1 expected ~26, got {exp_f1}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Live preview step 5 must continue cleanly from ~0.4 -> ~0.5 (~128)
+    runner.step().expect("step 5 ok");
+    let live_f5 = center_r(runner.frame().rgba);
+    assert!(
+        (live_f5 as i32 - 128).abs() <= 6,
+        "live frame 5 must remain isolated from export_gif (expected ~128, got {live_f5})"
+    );
+
+    // Reset frees old textures and restarts cleanly at 0.1 (~26)
+    runner.reset().expect("reset ok");
+    runner.setup().expect("setup after reset");
+    runner.step().expect("frame 1 after reset");
+    let reset_f1 = center_r(runner.frame().rgba);
+    assert!(
+        (reset_f1 as i32 - 26).abs() <= 4,
+        "frame 1 after reset expected ~26, got {reset_f1}"
+    );
+}
+
+#[test]
+fn wasm_examples_spinning_cube_and_feedback_trails_run_cleanly() {
+    let root = repo_root();
+    let cube_wasm = compile_wasm_sketch(
+        &root.join("examples/spinning_cube.rs"),
+        "hipparchia",
+        "spinning-cube",
+    );
+    let trails_wasm = compile_wasm_sketch(
+        &root.join("examples/feedback_trails.rs"),
+        "hipparchia",
+        "feedback-trails",
+    );
+    let _gpu = gpu_test_lock();
+
+    // Spinning cube (3D clip-space + depth + Matrix4 uniforms)
+    let mut cube = SketchRunner::new(&cube_wasm, &root).expect("load spinning_cube");
+    cube.setup().expect("cube setup ok");
+    assert!(
+        cube.take_logs().is_empty(),
+        "spinning_cube had unexpected logs"
+    );
+    cube.step().expect("cube frame 1 ok");
+    let c1 = cube.frame().rgba.to_vec();
+    assert!(
+        c1.as_chunks::<4>().0.iter().any(|px| px[0] > 80),
+        "spinning_cube frame 1 should render bright cube pixels"
+    );
+    for _ in 0..5 {
+        cube.step().expect("cube step ok");
+    }
+    assert_ne!(
+        c1,
+        cube.frame().rgba,
+        "spinning_cube must rotate across frames"
+    );
+
+    // Feedback trails (canvas_to_texture + PixelShader + ComputeShader + texture_to_canvas)
+    let mut trails = SketchRunner::new(&trails_wasm, &root).expect("load feedback_trails");
+    trails.setup().expect("trails setup ok");
+    assert!(
+        trails.take_logs().is_empty(),
+        "feedback_trails had unexpected logs"
+    );
+    trails.step().expect("trails frame 1 ok");
+    let t1 = trails.frame().rgba.to_vec();
+    // Should contain Cyan highlight pixels (#00ffff)
+    assert!(
+        t1.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px == &[0, 255, 255, 255]),
+        "feedback_trails frame 1 should render Cyan highlight head"
+    );
+    for _ in 0..4 {
+        trails.step().expect("trails step ok");
+    }
+    assert_ne!(
+        t1,
+        trails.frame().rgba,
+        "feedback_trails must evolve across frames"
     );
 }

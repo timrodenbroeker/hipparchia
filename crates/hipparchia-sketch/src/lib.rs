@@ -232,11 +232,7 @@ mod host {
         );
 
         pub(crate) fn hp_buffer_new(elem_kind: u32, count: u32) -> u32;
-        pub(crate) fn hp_buffer_from_bytes(
-            elem_kind: u32,
-            ptr: *const u8,
-            byte_len: u32,
-        ) -> u32;
+        pub(crate) fn hp_buffer_from_bytes(elem_kind: u32, ptr: *const u8, byte_len: u32) -> u32;
         pub(crate) fn hp_buffer_write(id: u32, elem_kind: u32, ptr: *const u8, byte_len: u32);
 
         pub(crate) fn hp_compute_shader_new(src_ptr: *const u8, src_len: u32) -> u32;
@@ -271,6 +267,32 @@ mod host {
         );
         pub(crate) fn hp_dispatch_compute(id: u32, dims: u32, x: u32, y: u32, z: u32);
 
+        pub(crate) fn hp_clear_depth();
+        pub(crate) fn hp_texture_new(w: u32, h: u32) -> u32;
+        pub(crate) fn hp_texture_from_image(path_ptr: *const u8, path_len: u32) -> u32;
+        pub(crate) fn hp_texture_width(id: u32) -> u32;
+        pub(crate) fn hp_texture_height(id: u32) -> u32;
+        pub(crate) fn hp_canvas_to_texture() -> u32;
+        pub(crate) fn hp_canvas_to_texture_new() -> u32;
+        pub(crate) fn hp_texture_to_canvas(id: u32, linear: u32, repeat: u32);
+        pub(crate) fn hp_compute_shader_texture(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            tex_id: u32,
+            linear: u32,
+            repeat: u32,
+            writable: u32,
+        );
+        pub(crate) fn hp_compute_shader_set_texture(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            tex_id: u32,
+            linear: u32,
+            repeat: u32,
+        );
+
         pub(crate) fn hp_random_seed() -> u64;
         pub(crate) fn hp_set_sketch_name(ptr: *const u8, len: u32);
         pub(crate) fn hp_panic(ptr: *const u8, len: u32);
@@ -282,54 +304,126 @@ mod host {
 mod host {
     const MSG: &str = "hipparchia-sketch host imports are only available on wasm32 targets";
 
-    pub(crate) unsafe fn hp_width() -> u32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_height() -> u32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_frame_count() -> u64 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_mouse_x() -> f32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_mouse_y() -> f32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_mouse_pressed() -> u32 { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_width() -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_height() -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_frame_count() -> u64 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_mouse_x() -> f32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_mouse_y() -> f32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_mouse_pressed() -> u32 {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_exit() { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_println(ptr: *const u8, len: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_dur(frames: u64) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_size(w: u32, h: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_zoom(factor: f32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_exit() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_println(ptr: *const u8, len: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_dur(frames: u64) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_size(w: u32, h: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_zoom(factor: f32) {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_background(gray: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_fill(gray: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_highlight(color: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_no_fill() { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_stroke(gray: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_stroke_weight(w: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_stroke_cap(cap: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_no_stroke() { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_background(gray: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_fill(gray: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_highlight(color: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_no_fill() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_stroke(gray: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_stroke_weight(w: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_stroke_cap(cap: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_no_stroke() {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_line(x1: f32, y1: f32, x2: f32, y2: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_rect(x: f32, y: f32, w: f32, h: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_square(x: f32, y: f32, extent: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_circle(x: f32, y: f32, d: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_ellipse(x: f32, y: f32, w: f32, h: f32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_line(x1: f32, y1: f32, x2: f32, y2: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_rect(x: f32, y: f32, w: f32, h: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_square(x: f32, y: f32, extent: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_circle(x: f32, y: f32, d: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_ellipse(x: f32, y: f32, w: f32, h: f32) {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_rect_mode(mode: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_ellipse_mode(mode: u32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_rect_mode(mode: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_ellipse_mode(mode: u32) {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_push() { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_pop() { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_translate(x: f32, y: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_rotate(angle: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_scale(x: f32, y: f32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_scale_uniform(s: f32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_push() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_pop() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_translate(x: f32, y: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_rotate(angle: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_scale(x: f32, y: f32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_scale_uniform(s: f32) {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_dither(algorithm: u32, colors: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_save_gif(fps: u32, frames: u64, mode: u32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_dither(algorithm: u32, colors: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_save_gif(fps: u32, frames: u64, mode: u32) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_save_gif_to(
         path_ptr: *const u8,
         path_len: u32,
         fps: u32,
         frames: u64,
         mode: u32,
-    ) -> i32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_is_recording_gif() -> u32 { unimplemented!("{MSG}") }
+    ) -> i32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_is_recording_gif() -> u32 {
+        unimplemented!("{MSG}")
+    }
 
     pub(crate) unsafe fn hp_image(path_ptr: *const u8, path_len: u32, x: f32, y: f32) {
         unimplemented!("{MSG}")
@@ -341,10 +435,16 @@ mod host {
         y: f32,
         w: f32,
         h: f32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
 
-    pub(crate) unsafe fn hp_time() -> f32 { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_progress() -> f32 { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_time() -> f32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_progress() -> f32 {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
         unimplemented!("{MSG}")
     }
@@ -355,7 +455,9 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_shader_set_bytes(
         id: u32,
         name_ptr: *const u8,
@@ -363,8 +465,12 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_draw_shader(id: u32) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_draw_shader(id: u32) {
+        unimplemented!("{MSG}")
+    }
 
     pub(crate) unsafe fn hp_render_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
         unimplemented!("{MSG}")
@@ -376,7 +482,9 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_render_shader_set_bytes(
         id: u32,
         name_ptr: *const u8,
@@ -384,19 +492,25 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_render_shader_buffer(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         buf_id: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_render_shader_set_buffer(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         buf_id: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_render_shader_highlight(id: u32, color: u32) {
         unimplemented!("{MSG}")
     }
@@ -405,13 +519,17 @@ mod host {
         topology: u32,
         vertex_count: u32,
         instance_count: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_draw_render_shader_quads(
         id: u32,
         vertex_count: u32,
         instance_count: u32,
         size: f32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
 
     pub(crate) unsafe fn hp_buffer_new(elem_kind: u32, count: u32) -> u32 {
         unimplemented!("{MSG}")
@@ -420,7 +538,9 @@ mod host {
         elem_kind: u32,
         ptr: *const u8,
         byte_len: u32,
-    ) -> u32 { unimplemented!("{MSG}") }
+    ) -> u32 {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_buffer_write(id: u32, elem_kind: u32, ptr: *const u8, byte_len: u32) {
         unimplemented!("{MSG}")
     }
@@ -435,7 +555,9 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_compute_shader_set_bytes(
         id: u32,
         name_ptr: *const u8,
@@ -443,21 +565,73 @@ mod host {
         kind: u32,
         data_ptr: *const u8,
         data_len: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_compute_shader_buffer(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         buf_id: u32,
         writable: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_compute_shader_set_buffer(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         buf_id: u32,
-    ) { unimplemented!("{MSG}") }
+    ) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_dispatch_compute(id: u32, dims: u32, x: u32, y: u32, z: u32) {
+        unimplemented!("{MSG}")
+    }
+
+    pub(crate) unsafe fn hp_clear_depth() {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_texture_new(w: u32, h: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_texture_from_image(path_ptr: *const u8, path_len: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_texture_width(id: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_texture_height(id: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_canvas_to_texture() -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_canvas_to_texture_new() -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_texture_to_canvas(id: u32, linear: u32, repeat: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_compute_shader_texture(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        tex_id: u32,
+        linear: u32,
+        repeat: u32,
+        writable: u32,
+    ) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_compute_shader_set_texture(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        tex_id: u32,
+        linear: u32,
+        repeat: u32,
+    ) {
         unimplemented!("{MSG}")
     }
 
@@ -471,8 +645,12 @@ mod host {
             unimplemented!("{MSG}")
         }
     }
-    pub(crate) unsafe fn hp_set_sketch_name(ptr: *const u8, len: u32) { unimplemented!("{MSG}") }
-    pub(crate) unsafe fn hp_panic(ptr: *const u8, len: u32) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_set_sketch_name(ptr: *const u8, len: u32) {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_panic(ptr: *const u8, len: u32) {
+        unimplemented!("{MSG}")
+    }
 }
 
 use host::*;
@@ -1642,10 +1820,7 @@ impl From<[f32; 16]> for Matrix4 {
 impl Mul<Float4> for Matrix4 {
     type Output = Float4;
     fn mul(self, rhs: Float4) -> Float4 {
-        self.cols[0] * rhs.x
-            + self.cols[1] * rhs.y
-            + self.cols[2] * rhs.z
-            + self.cols[3] * rhs.w
+        self.cols[0] * rhs.x + self.cols[1] * rhs.y + self.cols[2] * rhs.z + self.cols[3] * rhs.w
     }
 }
 impl Mul<Matrix4> for Matrix4 {
@@ -1857,8 +2032,110 @@ impl Buffer {
     }
 }
 
+/// Handle to a host-owned 2D GPU texture carrying 128-level grey values,
+/// highlight flags, and alpha.
+///
+/// Default sampling is nearest-neighbor + clamp-to-edge. Chain `.linear()`
+/// and/or `.repeat()` to change sampling options, and bind to any shader with
+/// `.uniform(name, &texture)` (read-only) or `ComputeShader::texture(name, &texture)`
+/// (read-write).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Texture {
+    id: u32,
+    width: u32,
+    height: u32,
+    linear: bool,
+    repeat: bool,
+}
+
+impl Texture {
+    /// Allocate a blank opaque-black GPU texture of `width` × `height` pixels (up to `512 × 512`).
+    pub fn new(width: u32, height: u32) -> Self {
+        let id = unsafe { hp_texture_new(width, height) };
+        if id == 0 {
+            Self::default()
+        } else {
+            Self {
+                id,
+                width,
+                height,
+                linear: false,
+                repeat: false,
+            }
+        }
+    }
+
+    /// Create a GPU texture from an image file (PNG, JPEG, GIF, WebP, BMP),
+    /// converted to Hipparchia's 128-level greyscale with alpha preserved.
+    pub fn from_image(path: &str) -> Self {
+        let id = unsafe { hp_texture_from_image(path.as_ptr(), path.len() as u32) };
+        if id == 0 {
+            Self::default()
+        } else {
+            let width = unsafe { hp_texture_width(id) };
+            let height = unsafe { hp_texture_height(id) };
+            Self {
+                id,
+                width,
+                height,
+                linear: false,
+                repeat: false,
+            }
+        }
+    }
+
+    /// Use linear filtering when this texture is sampled in WGSL.
+    pub fn linear(mut self) -> Self {
+        self.linear = true;
+        self
+    }
+
+    /// Use nearest-neighbor filtering when this texture is sampled in WGSL (the default).
+    pub fn nearest(mut self) -> Self {
+        self.linear = false;
+        self
+    }
+
+    /// Repeat (tile) UVs outside `[0, 1]` when this texture is sampled in WGSL.
+    pub fn repeat(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
+
+    /// Clamp UVs outside `[0, 1]` to the edge when sampled in WGSL (the default).
+    pub fn clamp(mut self) -> Self {
+        self.repeat = false;
+        self
+    }
+
+    /// Texture width in pixels (`0` for [`Texture::default`] or failed allocations).
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Texture height in pixels (`0` for [`Texture::default`] or failed allocations).
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Whether this handle is an empty placeholder texture.
+    pub fn is_empty(&self) -> bool {
+        self.id == 0 || self.width == 0 || self.height == 0
+    }
+
+    fn to_abi_bytes(self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        let flags: u32 = u32::from(self.linear) | (u32::from(self.repeat) << 1);
+        out[0..4].copy_from_slice(&self.id.to_le_bytes());
+        out[4..8].copy_from_slice(&self.width.to_le_bytes());
+        out[8..12].copy_from_slice(&self.height.to_le_bytes());
+        out[12..16].copy_from_slice(&flags.to_le_bytes());
+        out
+    }
+}
+
 /// Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`,
-/// `mat3x3f`, or `mat4x4f`).
+/// `mat3x3f`, `mat4x4f`, or a read-only [`Texture`] binding).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UniformValue {
     Float(f32),
@@ -1868,6 +2145,7 @@ pub enum UniformValue {
     Mat2([[f32; 2]; 2]),
     Mat3([[f32; 3]; 3]),
     Mat4([[f32; 4]; 4]),
+    Texture(Texture),
 }
 
 impl UniformValue {
@@ -1919,6 +2197,10 @@ impl UniformValue {
                     }
                 }
                 (6, out)
+            }
+            UniformValue::Texture(tex) => {
+                out.extend_from_slice(&tex.to_abi_bytes());
+                (7, out)
             }
         }
     }
@@ -1977,6 +2259,11 @@ impl From<Matrix3> for UniformValue {
 impl From<Matrix4> for UniformValue {
     fn from(v: Matrix4) -> Self {
         UniformValue::Mat4(v.to_cols_array_2d())
+    }
+}
+impl From<&Texture> for UniformValue {
+    fn from(v: &Texture) -> Self {
+        UniformValue::Texture(*v)
     }
 }
 
@@ -2212,6 +2499,63 @@ impl ComputeShader {
         if self.id != 0 {
             unsafe {
                 hp_compute_shader_set_buffer(self.id, name.as_ptr(), name.len() as u32, buf.id);
+            }
+        }
+    }
+
+    /// Bind a GPU [`Texture`] read-write (exposing `<name>`, `<name>_sampler` for
+    /// reading and `<name>_out` for `tex_write`) and return `self` for builder chaining.
+    pub fn texture(self, name: impl Into<String>, tex: &Texture) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            unsafe {
+                hp_compute_shader_texture(
+                    self.id,
+                    n.as_ptr(),
+                    n.len() as u32,
+                    tex.id,
+                    u32::from(tex.linear),
+                    u32::from(tex.repeat),
+                    1,
+                );
+            }
+        }
+        self
+    }
+
+    /// Bind a GPU [`Texture`] read-only (exposing `<name>` and `<name>_sampler`)
+    /// and return `self` for builder chaining.
+    pub fn texture_read(self, name: impl Into<String>, tex: &Texture) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            unsafe {
+                hp_compute_shader_texture(
+                    self.id,
+                    n.as_ptr(),
+                    n.len() as u32,
+                    tex.id,
+                    u32::from(tex.linear),
+                    u32::from(tex.repeat),
+                    0,
+                );
+            }
+        }
+        self
+    }
+
+    /// Swap a previously declared texture binding to another [`Texture`],
+    /// preserving its read-only / read-write access mode without recompiling.
+    pub fn set_texture(&mut self, name: &str, tex: &Texture) {
+        if self.id != 0 {
+            unsafe {
+                hp_compute_shader_set_texture(
+                    self.id,
+                    name.as_ptr(),
+                    name.len() as u32,
+                    tex.id,
+                    u32::from(tex.linear),
+                    u32::from(tex.repeat),
+                );
             }
         }
     }
@@ -2593,6 +2937,63 @@ pub fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32) {
     }
 }
 
+/// Clear the 3D depth buffer mid-frame for clip-space [`RenderShader`] draws.
+pub fn clear_depth() {
+    unsafe { hp_clear_depth() };
+}
+
+/// Copy the current canvas (128-level grey + highlight layer) in draw order
+/// into one reusable internal [`Texture`] and return its handle.
+pub fn canvas_to_texture() -> Texture {
+    let id = unsafe { hp_canvas_to_texture() };
+    if id == 0 {
+        Texture::default()
+    } else {
+        let width = unsafe { hp_texture_width(id) };
+        let height = unsafe { hp_texture_height(id) };
+        Texture {
+            id,
+            width,
+            height,
+            linear: false,
+            repeat: false,
+        }
+    }
+}
+
+/// Copy the current canvas (128-level grey + highlight layer) in draw order
+/// into a freshly allocated [`Texture`].
+pub fn canvas_to_texture_new() -> Texture {
+    let id = unsafe { hp_canvas_to_texture_new() };
+    if id == 0 {
+        Texture::default()
+    } else {
+        let width = unsafe { hp_texture_width(id) };
+        let height = unsafe { hp_texture_height(id) };
+        Texture {
+            id,
+            width,
+            height,
+            linear: false,
+            repeat: false,
+        }
+    }
+}
+
+/// Copy `texture` onto the canvas in exact draw order, restoring both
+/// 128-level grey values and the highlight layer.
+pub fn texture_to_canvas(texture: &Texture) {
+    if texture.id != 0 {
+        unsafe {
+            hp_texture_to_canvas(
+                texture.id,
+                u32::from(texture.linear),
+                u32::from(texture.repeat),
+            );
+        }
+    }
+}
+
 /// Whether a GIF recording is currently active.
 pub fn is_recording_gif() -> bool {
     unsafe { hp_is_recording_gif() != 0 }
@@ -2641,18 +3042,19 @@ macro_rules! sketch {
 /// Convenience import for sketches: `use hipparchia::prelude::*;`
 pub mod prelude {
     pub use crate::{
-        background, circle, cos, dispatch, dispatch_2d, dispatch_3d, dither, draw_lines,
-        draw_lines_instanced, draw_points, draw_points_instanced, draw_quads,
-        draw_quads_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
-        ellipse_mode, exit, fill, frame_count, height, highlight, image, image_size,
-        is_recording_gif, line, list, log, map, mouse_pressed, mouse_x, mouse_y, no_fill,
-        no_stroke, pop, progress, push, random, random_max, random_range, random_unit, rect,
-        rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, sin, size, sketch, square,
-        stroke, stroke_cap, stroke_weight, tan, time, translate, update_and_draw, width, zoom,
-        Buffer, BufferElement, ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2,
-        Float2x2, Float3, Float3x3, Float4, Float4x4, GifMode, HighlightColor, List, ListExt,
-        Matrix2, Matrix3, Matrix4, PixelShader, RectMode, RenderShader, Sketch, StrokeCap, Thing,
-        ThingListExt, UniformValue, Vec2, Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
+        background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, cos, dispatch,
+        dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+        draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
+        draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
+        highlight, image, image_size, is_recording_gif, line, list, log, map, mouse_pressed,
+        mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random, random_max,
+        random_range, random_unit, rect, rect_mode, rotate, save_gif, save_gif_to, scale,
+        scale_uniform, sin, size, sketch, square, stroke, stroke_cap, stroke_weight, tan,
+        texture_to_canvas, time, translate, update_and_draw, width, zoom, Buffer, BufferElement,
+        ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2, Float2x2, Float3, Float3x3,
+        Float4, Float4x4, GifMode, HighlightColor, List, ListExt, Matrix2, Matrix3, Matrix4,
+        PixelShader, RectMode, RenderShader, Sketch, StrokeCap, Texture, Thing, ThingListExt,
+        UniformValue, Vec2, Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
     };
 }
 
@@ -2727,7 +3129,10 @@ mod tests {
     #[test]
     fn sketch_name_converts_camel_case() {
         struct MyCoolSketch;
-        assert!(sketch_name::<MyCoolSketch>().ends_with("my_cool_sketch") || sketch_name::<MyCoolSketch>() == "hipparchia_sketch");
+        assert!(
+            sketch_name::<MyCoolSketch>().ends_with("my_cool_sketch")
+                || sketch_name::<MyCoolSketch>() == "hipparchia_sketch"
+        );
     }
 
     #[test]

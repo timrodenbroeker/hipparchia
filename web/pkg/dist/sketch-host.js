@@ -233,6 +233,26 @@ export function createHipparchiaImports(core, options) {
             core.compute_shader_set_buffer(id >>> 0, name, bufId >>> 0);
         },
         hp_dispatch_compute: (id, dims, x, y, z) => core.dispatch_compute_id(id >>> 0, dims >>> 0, x >>> 0, y >>> 0, z >>> 0),
+        // Depth & GPU textures
+        hp_clear_depth: () => core.clear_depth(),
+        hp_texture_new: (w, h) => core.texture_new(w >>> 0, h >>> 0),
+        hp_texture_from_image: (pathPtr, pathLen) => {
+            const path = readGuestString(state, pathPtr, pathLen, MAX_GUEST_PATH_LEN);
+            return core.texture_from_image(path);
+        },
+        hp_texture_width: (id) => core.texture_width(id >>> 0),
+        hp_texture_height: (id) => core.texture_height(id >>> 0),
+        hp_canvas_to_texture: () => core.canvas_to_texture(),
+        hp_canvas_to_texture_new: () => core.canvas_to_texture_new(),
+        hp_texture_to_canvas: (id, linear, repeat) => core.texture_to_canvas(id >>> 0, (linear >>> 0) !== 0, (repeat >>> 0) !== 0),
+        hp_compute_shader_texture: (id, namePtr, nameLen, texId, linear, repeat, writable) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.compute_shader_texture(id >>> 0, name, texId >>> 0, (linear >>> 0) !== 0, (repeat >>> 0) !== 0, (writable >>> 0) !== 0);
+        },
+        hp_compute_shader_set_texture: (id, namePtr, nameLen, texId, linear, repeat) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.compute_shader_set_texture(id >>> 0, name, texId >>> 0, (linear >>> 0) !== 0, (repeat >>> 0) !== 0);
+        },
         // Random seed, sketch name & panic reporting
         hp_random_seed: () => {
             if (fixedSeed !== undefined) {
