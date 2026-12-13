@@ -16,6 +16,7 @@ pub mod indent;
 pub mod library;
 pub mod output_pane;
 pub mod plugin;
+pub mod process_guard;
 pub mod runner;
 pub mod settings;
 pub mod sidebar;

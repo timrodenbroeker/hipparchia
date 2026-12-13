@@ -22,7 +22,7 @@ use crate::coach_ui::{
     show_coach_opt_in_dialog, show_coach_panel, CoachAction, CoachPaneState, CoachPlugin,
     PendingRemoteConfirm,
 };
-use crate::code_editor::show_code_editor;
+use crate::code_editor::{replace_code_with_undo, show_code_editor};
 use crate::compiler::{BuildEvent, BuildWorker, CompilerConfig};
 use crate::diagnostics::{
     append_sketch_macro, detect_missing_sketch_macro, has_missing_main_error, CompilerDiagnostic,
@@ -2400,11 +2400,12 @@ impl EditorApp {
             }
             CoachAction::ApplyVerifiedCode(new_code) => {
                 if !self.is_read_only() {
-                    self.code = new_code;
+                    replace_code_with_undo(ctx, &mut self.code, new_code);
                     self.dirty = self.code != self.last_disk_contents;
                     self.wgsl_checker.check_now(&self.code);
                     self.refresh_merged_diagnostics();
                     self.focused_pane = FocusedPane::Code;
+                    self.request_code_focus = true;
                     if self.active_user_path().is_some() {
                         self.save_current_file(ctx);
                     }
@@ -2612,7 +2613,7 @@ impl EditorApp {
         }
     }
 
-    fn poll_watch_events(&mut self) {
+    fn poll_watch_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.watch_rx.try_recv() {
             if self.active_user_path() != Some(ev.path.as_path()) {
                 continue;
@@ -2623,7 +2624,7 @@ impl EditorApp {
             }
 
             if !self.dirty {
-                self.code = normalized.clone();
+                replace_code_with_undo(ctx, &mut self.code, normalized.clone());
                 self.last_disk_contents = normalized;
                 self.pending_external_contents = None;
                 self.wgsl_checker.check_now(&self.code);
@@ -3481,7 +3482,7 @@ impl EditorApp {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("File changed on disk while buffer has unsaved edits.");
                                 if ui.button("[RELOAD]").clicked() {
-                                    self.code = external.clone();
+                                    replace_code_with_undo(&ctx, &mut self.code, external.clone());
                                     self.last_disk_contents = external;
                                     self.dirty = false;
                                     self.pending_external_contents = None;
@@ -3729,7 +3730,7 @@ impl eframe::App for EditorApp {
         let window_visible = !window_minimized && !window_occluded;
 
         self.handle_global_shortcuts(&ctx);
-        self.poll_watch_events();
+        self.poll_watch_events(&ctx);
         self.poll_build_events(&ctx);
         self.poll_gif_events();
         self.poll_gif_optimize_events(&ctx);
@@ -5237,5 +5238,151 @@ mod tests {
             fs::read(&opt_path).expect("read optimized gif"),
             app.gif_preview.as_ref().unwrap().bytes
         );
+    }
+
+    fn run_code_pane_frame(
+        app: &mut EditorApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) {
+        let raw = egui::RawInput {
+            time: Some(time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.render_code_pane(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn coach_apply_verified_code_supports_single_step_undo_and_redo() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sketch_path = temp.path().join("sketch.rs");
+        let original = "fn draw(frame: &mut Frame) {\n    frame.background(0.0);\n}\n";
+        let applied =
+            "fn draw(frame: &mut Frame) {\n    frame.background(0.2);\n    frame.circle(0.5, 0.5, 0.25);\n}\n";
+        fs::write(&sketch_path, original).expect("write sketch");
+
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.load_sketch(
+            DocumentSource::UserFile(sketch_path.clone()),
+            original.to_string(),
+            None,
+        );
+        let ctx = egui::Context::default();
+
+        // Render and focus the code editor first.
+        app.request_code_focus = true;
+        run_code_pane_frame(&mut app, &ctx, 0.1, Vec::new());
+        run_code_pane_frame(&mut app, &ctx, 0.2, Vec::new());
+
+        // Apply Coach verified code.
+        app.handle_coach_action(CoachAction::ApplyVerifiedCode(applied.to_string()), &ctx);
+        assert_eq!(app.code, applied);
+        assert!(app.request_code_focus);
+        assert!(!app.dirty);
+        assert_eq!(fs::read_to_string(&sketch_path).unwrap(), applied);
+
+        // Settle focus after [APPLY], then undo once -> restores exact original text.
+        run_code_pane_frame(&mut app, &ctx, 0.3, Vec::new());
+        run_code_pane_frame(
+            &mut app,
+            &ctx,
+            0.4,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(app.code, original);
+        assert!(app.dirty);
+
+        // Redo once -> re-applies the Coach code and matches disk again.
+        run_code_pane_frame(
+            &mut app,
+            &ctx,
+            0.5,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(app.code, applied);
+        assert!(!app.dirty);
+    }
+
+    #[test]
+    fn external_reload_on_clean_buffer_supports_single_step_undo_and_redo() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sketch_path = temp.path().join("watched.rs");
+        let initial = "fn draw(frame: &mut Frame) { frame.background(0.0); }\n";
+        let external = "fn draw(frame: &mut Frame) { frame.background(0.9); }\n";
+        fs::write(&sketch_path, initial).expect("write initial");
+
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.load_sketch(
+            DocumentSource::UserFile(sketch_path.clone()),
+            initial.to_string(),
+            None,
+        );
+        let ctx = egui::Context::default();
+
+        // Focus code editor so TextEdit state is initialized.
+        app.request_code_focus = true;
+        run_code_pane_frame(&mut app, &ctx, 0.1, Vec::new());
+        run_code_pane_frame(&mut app, &ctx, 0.2, Vec::new());
+
+        // Deliver external file change while buffer is clean.
+        app.watch_tx
+            .send(WatchEvent {
+                path: sketch_path,
+                contents: external.to_string(),
+            })
+            .expect("send watch event");
+        app.poll_watch_events(&ctx);
+        assert_eq!(app.code, external);
+        assert!(!app.dirty);
+
+        // Single undo reverts the external reload and marks buffer dirty against disk.
+        run_code_pane_frame(
+            &mut app,
+            &ctx,
+            0.3,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(app.code, initial);
+        assert!(app.dirty);
+
+        // Redo restores the reloaded disk contents.
+        run_code_pane_frame(
+            &mut app,
+            &ctx,
+            0.4,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(app.code, external);
+        assert!(!app.dirty);
     }
 }
