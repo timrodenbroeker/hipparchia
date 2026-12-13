@@ -1097,7 +1097,7 @@ fn wasm_example_compute_particles_runs_cleanly() {
     let f1 = runner.frame().rgba.to_vec();
     // Should contain bright particle pixels above background gray(6) (~12)
     assert!(
-        f1.chunks_exact(4).any(|px| px[0] > 50),
+        f1.as_chunks::<4>().0.iter().any(|px| px[0] > 50),
         "compute_particles frame 1 should render visible particles"
     );
     runner.step().expect("frame 2 ok");
