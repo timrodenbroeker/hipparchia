@@ -1304,4 +1304,58 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn post_new_texture_bindings_log_no_errors_while_unbound_typos_report_line_and_col() {
+        let mut ctx = Context::new(32, 32);
+        ctx.enable_log_capture();
+
+        let prev_canvas = ctx.canvas_to_texture();
+        let trail_tex = ctx.texture_new(32, 32);
+        let pts_buf = ctx.buffer_new(crate::BufferElementKind::Float4, 4);
+        let pts_buf_id = pts_buf.id();
+
+        // PixelShader::new followed by .uniform("prev", &texture)
+        let ps_id = ctx.shader_new(
+            "fn shade(uv: vec2f, color: vec4f) -> vec4f {\n    let p = tex_sample(prev, prev_sampler, uv);\n    return vec4f(vec3f(tex_gray(p)), 1.0);\n}\n",
+        );
+        ctx.shader_uniform(ps_id, "prev", crate::UniformValue::from(&prev_canvas));
+
+        // ComputeShader::new followed by .texture("trail", ...) and .texture_read("snap", ...)
+        let cs_id = ctx.compute_shader_new(
+            "fn main(id: vec3u) {\n    let a = tex_load(trail, id.xy);\n    let b = tex_load(snap, id.xy);\n    write_trail(id.xy, max(tex_gray(a), tex_gray(b)), false);\n}\n",
+        );
+        ctx.compute_shader_texture(cs_id, "trail", trail_tex.id(), false, false, true);
+        ctx.compute_shader_texture(cs_id, "snap", prev_canvas.id(), false, false, false);
+
+        // RenderShader::new followed by .uniform("tex", &texture) and .buffer("pts", &buf)
+        let rs_id = ctx.render_shader_new(
+            "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(pts[index].xy);\n}\nfn fragment() -> vec4f {\n    return tex_sample(tex, tex_sampler, vec2f(0.5));\n}\n",
+        );
+        ctx.render_shader_uniform(rs_id, "tex", crate::UniformValue::from(&prev_canvas));
+        ctx.render_shader_buffer(rs_id, "pts", pts_buf_id);
+
+        ctx.report_pending_shader_errors();
+        ctx.draw_shader_id(ps_id);
+        ctx.dispatch_compute_id(cs_id, crate::DispatchDims::D2, [32, 32, 1]);
+        ctx.draw_render_shader_id(rs_id, crate::PrimitiveTopology::Points, 4, 1);
+        assert!(
+            ctx.take_logs().is_empty(),
+            "valid shaders with post-new texture/buffer bindings must log zero errors"
+        );
+
+        // A genuinely unbound identifier must still report its error with exact line and column
+        let bad_id = ctx.shader_new(
+            "fn shade(uv: vec2f, color: vec4f) -> vec4f {\n    let p = tex_sample(prev_typo, prev_sampler, uv);\n    return p;\n}\n",
+        );
+        ctx.shader_uniform(bad_id, "prev", crate::UniformValue::from(&prev_canvas));
+        ctx.report_pending_shader_errors();
+        let logs = ctx.take_logs();
+        assert_eq!(logs.len(), 1, "expected 1 error log, got: {logs:?}");
+        assert!(
+            logs[0].contains("line 2, col 24") && logs[0].contains("prev_typo"),
+            "expected exact line/col and identifier in error log, got: {}",
+            logs[0]
+        );
+    }
 }
