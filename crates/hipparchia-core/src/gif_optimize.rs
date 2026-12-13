@@ -317,7 +317,8 @@ fn quantize_gray_nearest(pixels: &mut [u8], highlight_mask: &[u8], colors: u8) {
     let colors = colors.clamp(2, 128);
     let n = i32::from(colors - 1);
     let palette = quantization_palette_levels(colors);
-    for (idx, chunk) in pixels.chunks_exact_mut(4).enumerate() {
+    let (chunks, _) = pixels.as_chunks_mut::<4>();
+    for (idx, chunk) in chunks.iter_mut().enumerate() {
         if highlight_mask.get(idx).copied().unwrap_or(0) >= 128 {
             continue;
         }
@@ -352,7 +353,7 @@ impl GlobalPalette {
         let mut other_chromatic: BTreeMap<[u8; 3], usize> = BTreeMap::new();
 
         for frame in frames {
-            for px in frame.chunks_exact(4) {
+            for px in frame.as_chunks::<4>().0 {
                 let rgb = [px[0], px[1], px[2]];
                 if is_achromatic(rgb) {
                     gray_used[usize::from(rgb[0])] = true;
@@ -834,7 +835,7 @@ pub fn encode_gif_optimized(
 
     for &idx in &kept_indices {
         let mut rgba = recorded.frames[idx].clone();
-        for (p_idx, px) in rgba.chunks_exact(4).enumerate() {
+        for (p_idx, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
             highlight_mask[p_idx] = if is_achromatic([px[0], px[1], px[2]]) {
                 0
             } else {
@@ -877,7 +878,9 @@ pub fn encode_gif_optimized(
     let mut indexed_frames: Vec<Vec<u8>> = processed_rgba
         .iter()
         .map(|rgba| {
-            rgba.chunks_exact(4)
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .map(|px| palette.map_rgb([px[0], px[1], px[2]]))
                 .collect()
         })
