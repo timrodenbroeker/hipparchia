@@ -618,10 +618,15 @@ fn render_optimize_controls(
         }
     });
 
-    // 4. Dithering (Off / Floyd / Bayer)
+    // 4. Dithering (Off / Floyd / Bayer / BlueNoise)
     ui.horizontal(|ui| {
         ui.label(RichText::new("Dither:").color(palette.muted).small());
-        for d in [GifDither::None, GifDither::Floyd, GifDither::Bayer] {
+        for d in [
+            GifDither::None,
+            GifDither::Floyd,
+            GifDither::Bayer,
+            GifDither::BlueNoise,
+        ] {
             if seg_button(ui, d.label(), preview.options.dither == d, true, palette)
                 && preview.options.dither != d
             {
@@ -1389,6 +1394,47 @@ mod tests {
                 assert!(!opts.is_default_for_fps(15));
             }
             other => panic!("expected GifPreviewAction::Reencode, got {other:?}"),
+        }
+
+        // Click "BlueNoise" dither button -> must emit Reencode with dither == BlueNoise
+        let blue_noise_pos = settled
+            .shapes
+            .iter()
+            .find_map(|c| find_text_center(std::slice::from_ref(&c.shape), "BlueNoise"))
+            .expect("expected BlueNoise dither button in Optimize tab");
+
+        let mut bn_action = None;
+        let mut bn_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(blue_noise_pos),
+                    egui::Event::PointerButton {
+                        pos: blue_noise_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: blue_noise_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                bn_action =
+                    show_gif_preview_window(ui.ctx(), &mut preview, &mut open, true, palette);
+            },
+        );
+        bn_out.textures_delta.clear();
+        match bn_action {
+            Some(GifPreviewAction::Reencode(opts)) => {
+                assert_eq!(opts.dither, GifDither::BlueNoise);
+            }
+            other => panic!("expected Reencode(BlueNoise), got {other:?}"),
         }
     }
 

@@ -10,7 +10,7 @@ import {
   type RecordedGifFramesData,
 } from "../../pkg/dist/index.js";
 
-export type GifDitherMode = 0 | 1 | 2; // 0 = Off, 1 = Floyd, 2 = Bayer
+export type GifDitherMode = 0 | 1 | 2 | 3; // 0 = Off, 1 = Floyd, 2 = Bayer, 3 = BlueNoise
 export type GifFrameSkip = 1 | 2 | 3 | 4;
 export type GifScaleFactor = 1 | 2 | 3 | 4;
 
@@ -21,7 +21,7 @@ export interface GifOptimizeOptions {
   frameSkip: GifFrameSkip;
   /** Number of gray levels (2..=128). Spot highlight color stays intact. */
   colors: number;
-  /** Dithering algorithm (0 = Off, 1 = Floyd, 2 = Bayer). */
+  /** Dithering algorithm (0 = Off, 1 = Floyd, 2 = Bayer, 3 = BlueNoise). */
   dither: GifDitherMode;
   /** Whole-number nearest-neighbor scale multiplier (1, 2, 3, or 4). */
   scale: GifScaleFactor;
@@ -72,7 +72,10 @@ export function normalizeGifOptimizeOptions(
 ): GifOptimizeOptions {
   const skipRaw = Math.max(1, Math.min(4, Math.round(opts.frameSkip)));
   const scaleRaw = Math.max(1, Math.min(4, Math.round(opts.scale)));
-  const ditherRaw = opts.dither === 1 || opts.dither === 2 ? opts.dither : 0;
+  const ditherRaw =
+    opts.dither === 1 || opts.dither === 2 || opts.dither === 3
+      ? opts.dither
+      : 0;
   const loopRaw = Math.round(opts.loopCount);
   return {
     delayCs: Math.max(1, Math.min(65535, Math.round(opts.delayCs))),

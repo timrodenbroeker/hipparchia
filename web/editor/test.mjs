@@ -4049,6 +4049,13 @@ test("web GIF optimize helpers normalize options, scale delays, and parse target
     loopCount: 0,
   });
 
+  for (const mode of [0, 1, 2, 3]) {
+    const normalized = normalizeGifOptimizeOptions({ ...def, dither: mode });
+    assert.equal(normalized.dither, mode, `dither mode ${mode} must be preserved`);
+  }
+  assert.equal(isDefaultGifOptimizeOptions({ ...def, dither: 3 }, 15), false);
+  assert.equal(normalizeGifOptimizeOptions({ ...def, dither: 4 }).dither, 0);
+
   assert.equal(scaleDelayCsForFrameSkip(7, 1, 2), 14);
   assert.equal(scaleDelayCsForFrameSkip(14, 2, 1), 7);
   assert.ok(Math.abs(effectiveSpeedMultiplier(15, 7, 1) - 1.0) < 0.01);
@@ -4143,6 +4150,41 @@ test("hipparchia-wasm GifOptimizeSession matches GifRecorder on defaults and opt
     const optNoLossy = session.encode(delayCs, 1, 16, 0, 1, 0, true, 0);
     assert.ok(optLossy.byteLength <= optNoLossy.byteLength, "lossy must shrink or keep size");
 
+    // BlueNoise dithering (3) produces a valid GIF89a distinct from Off (0) and Bayer (2)
+    const optBlueNoise = session.encode(delayCs, 1, 8, 3, 1, 0, false, 0);
+    const optOff8 = session.encode(delayCs, 1, 8, 0, 1, 0, false, 0);
+    const optBayer8 = session.encode(delayCs, 1, 8, 2, 1, 0, false, 0);
+    assert.equal(Buffer.from(optBlueNoise.subarray(0, 6)).toString("ascii"), "GIF89a");
+    assert.notDeepEqual(
+      Buffer.from(optBlueNoise),
+      Buffer.from(optOff8),
+      "BlueNoise dither must differ from Off",
+    );
+    assert.notDeepEqual(
+      Buffer.from(optBlueNoise),
+      Buffer.from(optBayer8),
+      "BlueNoise dither must differ from Bayer",
+    );
+
+    // Target size solver preserves BlueNoise dither selection
+    const fittedBn = session.fit_target_size(
+      Math.floor(defaultBytes.byteLength * 0.5),
+      delayCs,
+      1,
+      128,
+      3,
+      1,
+      0,
+      false,
+      0,
+    );
+    try {
+      assert.equal(fittedBn.dither, 3, "fit_target_size must preserve BlueNoise dither (3)");
+      assert.equal(Buffer.from(fittedBn.bytes().subarray(0, 6)).toString("ascii"), "GIF89a");
+    } finally {
+      fittedBn.free();
+    }
+
     // Integer scale 3x updates GIF logical screen descriptor header (bytes 6..10 LE u16)
     const scaled = session.encode(delayCs, 2, 16, 2, 3, 0, true, 2);
     const view = new DataView(scaled.buffer, scaled.byteOffset, scaled.byteLength);
@@ -4199,6 +4241,10 @@ test("web editor Optimize tab HTML, worker wiring, and service worker precache s
     assert.ok(editorHtml.includes(`id="${id}"`), `index.html must include #${id}`);
   }
   assert.match(editorHtml, />Optimize<\/button>/);
+  assert.ok(
+    editorHtml.includes('data-gif-dither="3">BlueNoise</button>'),
+    'index.html must include BlueNoise dither option (data-gif-dither="3")',
+  );
 
   for (const [label, src] of [
     ["src/editor.ts", editorTs],

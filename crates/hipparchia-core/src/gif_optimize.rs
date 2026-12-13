@@ -78,6 +78,7 @@ pub enum GifDither {
     None = 0,
     Floyd = 1,
     Bayer = 2,
+    BlueNoise = 3,
 }
 
 impl GifDither {
@@ -86,6 +87,7 @@ impl GifDither {
             0 => Some(Self::None),
             1 => Some(Self::Floyd),
             2 => Some(Self::Bayer),
+            3 => Some(Self::BlueNoise),
             _ => None,
         }
     }
@@ -99,6 +101,7 @@ impl GifDither {
             Self::None => "Off",
             Self::Floyd => "Floyd",
             Self::Bayer => "Bayer",
+            Self::BlueNoise => "BlueNoise",
         }
     }
 }
@@ -864,6 +867,16 @@ pub fn encode_gif_optimized(
                     opts.colors,
                 );
             }
+            GifDither::BlueNoise => {
+                apply_with_mask_levels(
+                    &mut rgba,
+                    Some(&highlight_mask),
+                    w,
+                    h,
+                    DitherAlgorithm::BlueNoise,
+                    opts.colors,
+                );
+            }
             GifDither::None => {
                 if opts.colors < 128 {
                     quantize_gray_nearest(&mut rgba, &highlight_mask, opts.colors);
@@ -1399,8 +1412,13 @@ mod tests {
     #[test]
     fn color_reduction_and_dithering_preserve_spot_highlight_color() {
         let rec = make_test_recording(32, 32, 4, 15);
-        for dither in [GifDither::None, GifDither::Floyd, GifDither::Bayer] {
-            for colors in [2u8, 4, 8, 16, 64] {
+        for dither in [
+            GifDither::None,
+            GifDither::Floyd,
+            GifDither::Bayer,
+            GifDither::BlueNoise,
+        ] {
+            for colors in [2u8, 4, 8, 16, 64, 128] {
                 let mut opts = GifOptimizeOptions::default_for_fps(15);
                 opts.colors = colors;
                 opts.dither = dither;
@@ -1422,6 +1440,131 @@ mod tests {
                     assert_eq!(rgba[g], rgba[g + 1]);
                     assert_eq!(rgba[g + 1], rgba[g + 2]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn blue_noise_static_region_is_identical_across_frames_and_matches_dither_rs() {
+        assert_eq!(GifDither::from_u8(0), Some(GifDither::None));
+        assert_eq!(GifDither::from_u8(1), Some(GifDither::Floyd));
+        assert_eq!(GifDither::from_u8(2), Some(GifDither::Bayer));
+        assert_eq!(GifDither::from_u8(3), Some(GifDither::BlueNoise));
+        assert_eq!(GifDither::from_u8(4), None);
+        assert_eq!(GifDither::BlueNoise.as_u8(), 3);
+        assert_eq!(GifDither::BlueNoise.label(), "BlueNoise");
+
+        // 64x64 scene: static vertical gradient + stationary green highlight square
+        // in the top rows + a moving white foreground circle in middle rows (y in [22, 42]).
+        let (w, h) = (64usize, 64usize);
+        let mut rec = RecordedGifFrames::new(w as u32, h as u32, 15).unwrap();
+        let circle_xs = [16.0_f32, 32.0, 48.0];
+        for &cx in &circle_xs {
+            let mut rgba = vec![0u8; w * h * 4];
+            for y in 0..h {
+                let level = ((y as f32 / h as f32) * 127.0) as u8;
+                let g = ((level as f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+                for x in 0..w {
+                    let i = (y * w + x) * 4;
+                    let dx = x as f32 + 0.5 - cx;
+                    let dy = y as f32 + 0.5 - 32.0;
+                    if (4..12).contains(&x) && (4..12).contains(&y) {
+                        rgba[i] = 0;
+                        rgba[i + 1] = 255;
+                        rgba[i + 2] = 0;
+                        rgba[i + 3] = 255;
+                    } else if dx * dx + dy * dy <= 10.0 * 10.0 {
+                        rgba[i] = 255;
+                        rgba[i + 1] = 255;
+                        rgba[i + 2] = 255;
+                        rgba[i + 3] = 255;
+                    } else {
+                        rgba[i] = g;
+                        rgba[i + 1] = g;
+                        rgba[i + 2] = g;
+                        rgba[i + 3] = 255;
+                    }
+                }
+            }
+            rec.push_frame(rgba).unwrap();
+        }
+
+        // Rows strictly above (y < 18) and strictly below (y >= 46) the moving circle.
+        let top_end = 18 * w * 4;
+        let bottom_start = 46 * w * 4;
+
+        // Where contracts coincide (2..=16 colors, scale=1, lossy=0, frame_skip=1),
+        // decoded GIF pixels must match crate::dither::apply_with_mask byte-for-byte.
+        for frame_diff in [false, true] {
+            for colors in [2u8, 3, 4, 8, 16] {
+                let mut opts = GifOptimizeOptions::default_for_fps(15);
+                opts.colors = colors;
+                opts.dither = GifDither::BlueNoise;
+                opts.frame_diff = frame_diff;
+
+                let bytes = encode_gif_optimized(&rec, &opts).unwrap();
+                let (dw, dh, decoded) = decode_gif_all_frames(&bytes);
+                assert_eq!((dw, dh), (w as u32, h as u32));
+                assert_eq!(decoded.len(), rec.frames.len());
+
+                for f in 1..decoded.len() {
+                    assert_eq!(
+                        &decoded[f].1[..top_end],
+                        &decoded[0].1[..top_end],
+                        "BlueNoise altered static top region on frame {f} (colors={colors}, frame_diff={frame_diff})"
+                    );
+                    assert_eq!(
+                        &decoded[f].1[bottom_start..],
+                        &decoded[0].1[bottom_start..],
+                        "BlueNoise altered static bottom region on frame {f} (colors={colors}, frame_diff={frame_diff})"
+                    );
+                }
+
+                for (f, (_, decoded_rgba)) in decoded.iter().enumerate() {
+                    let mut expected = rec.frames[f].clone();
+                    let mask: Vec<u8> = expected
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|px| {
+                            if px[0] == px[1] && px[1] == px[2] {
+                                0
+                            } else {
+                                255
+                            }
+                        })
+                        .collect();
+                    crate::dither::apply_with_mask(
+                        &mut expected,
+                        Some(&mask),
+                        w as u32,
+                        h as u32,
+                        DitherAlgorithm::BlueNoise,
+                        colors,
+                    );
+                    assert_eq!(
+                        decoded_rgba, &expected,
+                        "optimizer BlueNoise diverged from dither.rs on frame {f} (colors={colors}, frame_diff={frame_diff})"
+                    );
+                }
+            }
+        }
+
+        // Also verify the extended 2..=128 gray-level contract of the Optimize tab.
+        for colors in [32u8, 64, 128] {
+            let mut opts = GifOptimizeOptions::default_for_fps(15);
+            opts.colors = colors;
+            opts.dither = GifDither::BlueNoise;
+            let bytes = encode_gif_optimized(&rec, &opts).unwrap();
+            let (_, _, decoded) = decode_gif_all_frames(&bytes);
+            assert_eq!(decoded.len(), rec.frames.len());
+            for f in 1..decoded.len() {
+                assert_eq!(&decoded[f].1[..top_end], &decoded[0].1[..top_end]);
+                assert_eq!(&decoded[f].1[bottom_start..], &decoded[0].1[bottom_start..]);
+            }
+            for (_, decoded_rgba) in &decoded {
+                let hl = (8 * w + 8) * 4;
+                assert_eq!(&decoded_rgba[hl..hl + 4], &[0, 255, 0, 255]);
             }
         }
     }
