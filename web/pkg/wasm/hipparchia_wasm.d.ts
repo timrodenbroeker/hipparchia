@@ -536,10 +536,10 @@ export interface InitOutput {
     readonly wgslvalidationerror_column: (a: number) => number;
     readonly wgslvalidationerror_line: (a: number) => number;
     readonly wgslvalidationerror_message: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_4869: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_4891: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_3576: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_3576_155: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_4886: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_4908: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_3593: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_3593_155: (a: number, b: number, c: any) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;

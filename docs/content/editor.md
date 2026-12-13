@@ -106,7 +106,7 @@ Switch to the **Optimize** tab inside the preview overlay to adjust the recorded
 - **Colours** — number of grey levels (`2–128`) while keeping any spot `highlight(...)` colour intact.
 - **Dither** — `Off`, `Floyd` (Floyd-Steinberg), `Bayer` (4x4 ordered), or `BlueNoise` (128x128 tileable blue-noise ordered) dithering.
 - **Scale** — whole-number nearest-neighbor multipliers (`1x`, `2x`, `3x`, `4x`) so pixels stay sharp.
-- **Lossy** — lossy LZW-aware compression slider (`0` = off, up to `200`) trading small grey-level tolerance for smaller file size while preserving the highlight colour.
+- **Lossy** — LZW-aware lossy compression slider (`0` = off, up to `200`) that scales its substitution tolerance to the actual spacing between used grey levels while keeping spot `highlight(...)` pixels untouched and never increasing file size above `0`. On 2–4 level dithered sketches where adjacent greys are far apart, higher settings apply bounded LZW-guided despeckling to isolated 1-pixel speckles; solid high-contrast 2-tone geometric shapes with no close grey levels or dither noise are left mostly untouched (use **Keep frames** or **Frame diff** for those).
 - **Frame diff** — lossless inter-frame bounding-box and transparency differencing (stores only changed pixels between frames).
 - **Loop** — loop `Forever` or play `N times` (`1–999`).
 - **Target KB** — prefilled to `128` KB (Hipparchia's 128 KB budget) with a live indicator showing whether the current file fits; click `[FIT TO TARGET]` to automatically try lossless frame differencing, fewer colours, lossy compression, and frame skipping in order, reporting the chosen settings and whether the result fits. Click `[RESET]` to return to the default export.
