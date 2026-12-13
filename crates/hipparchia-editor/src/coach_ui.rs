@@ -9,16 +9,19 @@
 //!   for non-loopback servers and optional Cloudflare Access service-token headers.
 //! - **CLI Agent**: runs the user's own unmodified installed CLI coding agent
 //!   (`claude`, `opencode`, or `vibe`) in read-only mode behind an explicit one-time
-//!   cloud/external opt-in notice.
+//!   cloud/external opt-in notice. With the opt-in `[AGENT]` toggle, CODE requests run as
+//!   agent edits through Hipparchia's own tools and end in a reviewed diff.
 //!
 //! Hidden and inert when the Coach is turned off or disabled via `--no-ai` / `ai=off`.
 
 use crate::coach::{
-    check_server_endpoint_access, format_coach_error, format_code_rationale_with_state,
-    format_explain_response, format_hint_response, is_loopback_endpoint, remote_host_notice,
-    CfAccessAuth, CoachHistoryTurn, CoachMode, CodeDiffSummary, CodeVerifyResult, DiffLineKind,
-    EndpointAccessCheck, DEFAULT_COACH_CONTEXT_WINDOW, DEFAULT_COACH_ENDPOINT, DEFAULT_COACH_MODEL,
+    check_server_endpoint_access, format_coach_error, format_code_diff_summary,
+    format_code_rationale_with_state, format_explain_response, format_hint_response,
+    is_loopback_endpoint, remote_host_notice, CfAccessAuth, CoachHistoryTurn, CoachMode,
+    CodeDiffSummary, CodeVerifyResult, DiffLineKind, EndpointAccessCheck,
+    DEFAULT_COACH_CONTEXT_WINDOW, DEFAULT_COACH_ENDPOINT, DEFAULT_COACH_MODEL,
 };
+use crate::coach_agent::StagedEdit;
 use crate::coach_catalogue::CoachRefDoc;
 use crate::coach_cli::{
     cli_cloud_opt_in_notice, cli_install_hint, cli_tool_help_note, is_opencode_free_model,
@@ -171,6 +174,12 @@ pub enum CoachAction {
     CancelRequest,
     ClearHistory,
     ApplyVerifiedCode(String),
+    /// Toggle the CLI Agent `[AGENT]` edit mode (remembered in settings).
+    SetCliAgentMode(bool),
+    /// Apply a staged agent edit that builds (one undo step).
+    ApplyAgentEdit(u64),
+    /// Discard a staged agent edit.
+    RejectAgentEdit(u64),
     CloseCoach,
 }
 
@@ -259,9 +268,39 @@ impl std::fmt::Debug for CoachAction {
             Self::CancelRequest => write!(f, "CancelRequest"),
             Self::ClearHistory => write!(f, "ClearHistory"),
             Self::ApplyVerifiedCode(c) => f.debug_tuple("ApplyVerifiedCode").field(c).finish(),
+            Self::SetCliAgentMode(b) => f.debug_tuple("SetCliAgentMode").field(b).finish(),
+            Self::ApplyAgentEdit(id) => f.debug_tuple("ApplyAgentEdit").field(id).finish(),
+            Self::RejectAgentEdit(id) => f.debug_tuple("RejectAgentEdit").field(id).finish(),
             Self::CloseCoach => write!(f, "CloseCoach"),
         }
     }
+}
+
+/// What happened to an agent turn's staged edit after review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentEditResolution {
+    Applied,
+    Rejected,
+    /// `[APPLY]` was refused because the sketch changed after the agent read it.
+    Stale,
+}
+
+/// Extra state for an agent edit turn (CLI Agent with `[AGENT]` on).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentTurnState {
+    /// Live tool-activity lines (read, checked docs, compiled, proposed edit).
+    pub activity: Vec<String>,
+    /// `true` once the turn ended with a staged edit (built or not).
+    pub proposed_edit: bool,
+    /// The agent's one-line summary of its staged edit.
+    pub edit_summary: String,
+    /// The editor buffer the agent started from (the diff base). `[APPLY]` is refused
+    /// if the buffer changed since, so an apply never overwrites newer edits.
+    pub base_source: String,
+    /// Set after the user clicks `[APPLY]` or `[REJECT]`.
+    pub resolution: Option<AgentEditResolution>,
+    /// `true` when the turn was cancelled (the staged edit, if any, was discarded).
+    pub cancelled: bool,
 }
 
 /// One user/assistant exchange in the Coach conversation thread.
@@ -285,6 +324,8 @@ pub struct CoachTurn {
     pub code_diff: Option<CodeDiffSummary>,
     pub error: Option<String>,
     pub parsed_blocks: Vec<MdBlock>,
+    /// `Some` for agent edit turns.
+    pub agent: Option<AgentTurnState>,
     parsed_source_key: (usize, u64),
 }
 
@@ -321,6 +362,7 @@ impl CoachTurn {
             code_diff: None,
             error: None,
             parsed_blocks: Vec::new(),
+            agent: None,
             parsed_source_key: (0, 0),
         }
     }
@@ -333,6 +375,13 @@ impl CoachTurn {
         self.thoughts = split.thoughts;
 
         self.answer_text = match self.mode {
+            _ if self.agent.is_some() => {
+                if let Some(diff) = &self.code_diff {
+                    diff.prose.clone()
+                } else {
+                    split.answer
+                }
+            }
             CoachMode::Explain => format_explain_response(&self.raw_response, !self.streaming),
             CoachMode::Code => {
                 if let Some(diff) = &self.code_diff {
@@ -429,6 +478,8 @@ pub struct CoachPaneState {
     pub cli_binary_override: Option<PathBuf>,
     pub draft_cli_binary_override: String,
     pub cli_cloud_opted_in: bool,
+    /// CLI Agent `[AGENT]` toggle (off by default, remembered in settings).
+    pub cli_agent_mode: bool,
     pub cli_probe_id: u64,
     pub cli_probing: bool,
     pub cli_probe: Option<CliProbeOutcome>,
@@ -522,6 +573,7 @@ impl Default for CoachPaneState {
             cli_binary_override: None,
             draft_cli_binary_override: String::new(),
             cli_cloud_opted_in: false,
+            cli_agent_mode: false,
             cli_probe_id: 0,
             cli_probing: false,
             cli_probe: None,
@@ -543,6 +595,21 @@ impl CoachPaneState {
     /// Returns `true` when this build includes a runnable bundled `llama-server` binary.
     pub fn has_bundled_llama(&self) -> bool {
         self.bundled_llama_path.is_some() && self.bundled_llama_error.is_none()
+    }
+
+    /// `true` when the `[AGENT]` toggle is on and the selected CLI tool can run tool-free
+    /// with only Hipparchia's MCP tools (Claude Code, OpenCode).
+    pub fn agent_mode_effective(&self) -> bool {
+        self.engine == CoachEngine::CliAgent
+            && self.cli_agent_mode
+            && self.cli_tool.supports_agent_mode()
+    }
+
+    /// Routing rule: a request becomes an agent edit only for CODE with agent mode in
+    /// effect. HINT, EXPLAIN and ASK stay chat-only; with `[AGENT]` off this is always
+    /// `false`, so the CLI Agent behaves exactly as the read-only phase-1 Coach.
+    pub fn uses_agent_edit(&self, mode: CoachMode) -> bool {
+        mode == CoachMode::Code && self.agent_mode_effective()
     }
 
     /// Explains why the built-in engine is unavailable (either not bundled or failed startup probe).
@@ -823,6 +890,15 @@ impl CoachPaneState {
     /// Returns a mutable handle to the currently active/streaming turn, if any.
     pub fn active_turn_mut(&mut self) -> Option<&mut CoachTurn> {
         let id = self.active_turn_id?;
+        self.histories
+            .get_mut(&self.active_sketch_key)?
+            .iter_mut()
+            .rev()
+            .find(|t| t.id == id)
+    }
+
+    /// Returns the turn with `id` in the active sketch's history.
+    pub fn current_turn_mut(&mut self, id: u64) -> Option<&mut CoachTurn> {
         self.histories
             .get_mut(&self.active_sketch_key)?
             .iter_mut()
@@ -1895,7 +1971,7 @@ pub fn show_coach_panel(
                                         state.cli_model.clone()
                                     };
                                     let combo_w =
-                                        (ui.available_width() - 125.0).clamp(72.0, 135.0);
+                                        (ui.available_width() - 175.0).clamp(72.0, 135.0);
                                     egui::ComboBox::from_id_salt("coach_cli_model_combo")
                                         .selected_text(RichText::new(&selected).small())
                                         .width(combo_w)
@@ -1944,6 +2020,8 @@ pub fn show_coach_panel(
                                         {
                                             action = Some(CoachAction::RefreshCliProbe);
                                         }
+
+                                        agent_mode_toggle(ui, state, palette, &mut action);
 
                                         let status = if state.streaming {
                                             "STREAMING..."
@@ -3048,6 +3126,9 @@ pub fn show_coach_panel(
                                     CoachMode::Explain => {
                                         "EXPLAIN mode: beginner-friendly prose explanation of errors and Hipparchia APIs.\nClick [EXPLAIN] on any problem below, or ask a question."
                                     }
+                                    CoachMode::Code if state.agent_mode_effective() => {
+                                        "CODE + AGENT: the agent reads your sketch, checks the docs and compiles its own edit through Hipparchia's tools (no shell, files or web). You review the diff, then [APPLY] or [REJECT]."
+                                    }
                                     CoachMode::Code => {
                                         "CODE mode: suggests a minimal fix, shows changed lines, and compiles with rustc before [APPLY] appears."
                                     }
@@ -3134,6 +3215,231 @@ pub fn show_coach_panel(
     action
 }
 
+/// Hover text for the `[AGENT]` toggle.
+pub fn agent_mode_hover_text(tool: CliAgentTool) -> String {
+    if tool.supports_agent_mode() {
+        format!(
+            "Agent mode: [CODE] lets {} change your sketch, but only through Hipparchia's own tools \
+             (read the sketch, check docs, compile, propose an edit). It has no shell, no file and \
+             no web access. You review a diff and click [APPLY]; Cmd/Ctrl+Z undoes it. Your sketch \
+             is sent to the provider like in chat.",
+            tool.display_name()
+        )
+    } else {
+        format!(
+            "{} stays chat-only: Hipparchia cannot give it only Hipparchia's tools without changing \
+             your own Vibe configuration. Choose Claude Code or OpenCode for agent mode.",
+            tool.display_name()
+        )
+    }
+}
+
+/// `[AGENT]` toggle in the CLI Agent status bar (only drawn for the CLI Agent engine,
+/// so it is hidden whenever the Coach is hidden, including `ai=off`).
+fn agent_mode_toggle(
+    ui: &mut egui::Ui,
+    state: &CoachPaneState,
+    palette: MonoPalette,
+    action: &mut Option<CoachAction>,
+) {
+    let supported = state.cli_tool.supports_agent_mode();
+    let on = state.cli_agent_mode && supported;
+    let label = if on { "[AGENT*]" } else { "[AGENT]" };
+    let color = if on { palette.fg } else { palette.muted };
+    let response = ui
+        .add_enabled(
+            supported && !state.streaming,
+            egui::Button::new(RichText::new(label).color(color).small()).frame(false),
+        )
+        .on_hover_text(agent_mode_hover_text(state.cli_tool))
+        .on_disabled_hover_text(agent_mode_hover_text(state.cli_tool));
+    if response.clicked() {
+        *action = Some(CoachAction::SetCliAgentMode(!state.cli_agent_mode));
+    }
+}
+
+/// Records the end of an agent edit turn on `turn`.
+///
+/// A staged edit that builds becomes [`CodeVerifyResult::Verified`] (diff + `[APPLY]`);
+/// one that does not build becomes [`CodeVerifyResult::NoBuildingFix`] with the compiler
+/// messages, the same gate as CODE mode, so it can never be applied. Never touches the
+/// editor buffer.
+pub fn apply_agent_outcome(
+    turn: &mut CoachTurn,
+    full_text: String,
+    staged: Option<StagedEdit>,
+    original_source: &str,
+) {
+    turn.streaming = false;
+    turn.verifying_code = false;
+    if !full_text.is_empty() {
+        turn.raw_response = full_text;
+    }
+    let agent = turn.agent.get_or_insert_with(AgentTurnState::default);
+    agent.base_source = original_source.to_string();
+    match staged {
+        Some(edit) => {
+            agent.proposed_edit = true;
+            agent.edit_summary = edit.summary.clone();
+            let mut prose_source = turn.raw_response.clone();
+            if prose_source.trim().is_empty() {
+                prose_source = edit.summary.clone();
+            }
+            let mut code = edit.source;
+            if !code.ends_with('\n') {
+                code.push('\n');
+            }
+            turn.code_diff = Some(format_code_diff_summary(
+                &prose_source,
+                original_source,
+                &code,
+                2,
+            ));
+            turn.code_verify = Some(if edit.check.builds {
+                CodeVerifyResult::Verified { code }
+            } else {
+                CodeVerifyResult::NoBuildingFix {
+                    reason: edit.check.failure_text(6),
+                }
+            });
+        }
+        None => {
+            agent.proposed_edit = false;
+            turn.code_diff = None;
+            turn.code_verify = None;
+        }
+    }
+    turn.sync_derived();
+}
+
+/// Marks an agent edit turn as cancelled: nothing was staged for review.
+pub fn mark_agent_turn_cancelled(turn: &mut CoachTurn) {
+    if let Some(agent) = turn.agent.as_mut() {
+        agent.cancelled = true;
+        agent.proposed_edit = false;
+        turn.code_diff = None;
+        turn.code_verify = None;
+    }
+}
+
+/// The staged code of an agent turn when it can still be applied: it builds and the user
+/// has not applied or rejected it yet.
+pub fn agent_edit_applicable_code(turn: &CoachTurn) -> Option<String> {
+    let agent = turn.agent.as_ref()?;
+    if agent.resolution.is_some() || agent.cancelled {
+        return None;
+    }
+    match &turn.code_verify {
+        Some(CodeVerifyResult::Verified { code }) => Some(code.clone()),
+        _ => None,
+    }
+}
+
+/// Review bar for an agent edit turn: `[APPLY]` / `[REJECT]` for an edit that builds,
+/// compiler messages (and no `[APPLY]`) for one that does not.
+fn render_agent_edit_gate(
+    ui: &mut egui::Ui,
+    turn: &CoachTurn,
+    agent: &AgentTurnState,
+    read_only_doc: bool,
+    palette: MonoPalette,
+    action: &mut Option<CoachAction>,
+) {
+    if turn.streaming {
+        return;
+    }
+    let small = |text: &str, color: egui::Color32| {
+        egui::Label::new(RichText::new(text).color(color).small()).wrap()
+    };
+    if agent.cancelled {
+        ui.add_space(5.0);
+        ui.add(small("Cancelled. Nothing was changed.", palette.muted));
+        return;
+    }
+    if turn.error.is_some() {
+        return;
+    }
+    let Some(verify) = &turn.code_verify else {
+        ui.add_space(5.0);
+        ui.add(small(
+            "No edit proposed. Your sketch is unchanged.",
+            palette.muted,
+        ));
+        return;
+    };
+    ui.add_space(5.0);
+    match verify {
+        CodeVerifyResult::Verified { .. } => {
+            egui::Frame::NONE
+                .fill(palette.surface)
+                .stroke(palette.strong_rule())
+                .inner_margin(Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("[BUILDS OK]")
+                                .color(palette.fg)
+                                .strong()
+                                .small(),
+                        );
+                        match agent.resolution {
+                            Some(AgentEditResolution::Applied) => {
+                                ui.label(
+                                    RichText::new("Applied. Cmd/Ctrl+Z restores the previous code.")
+                                        .color(palette.muted)
+                                        .small(),
+                                );
+                            }
+                            Some(AgentEditResolution::Rejected) => {
+                                ui.label(
+                                    RichText::new("Rejected. Your sketch is unchanged.")
+                                        .color(palette.muted)
+                                        .small(),
+                                );
+                            }
+                            Some(AgentEditResolution::Stale) => {
+                                ui.label(
+                                    RichText::new(
+                                        "Not applied: the sketch changed after the agent read it. Ask again.",
+                                    )
+                                    .color(palette.muted)
+                                    .small(),
+                                );
+                            }
+                            None => {
+                                if read_only_doc {
+                                    ui.label(
+                                        RichText::new("Read-only example ([DUP] first)")
+                                            .color(palette.muted)
+                                            .small(),
+                                    );
+                                } else if ui.button(RichText::new("[APPLY]").strong()).clicked() {
+                                    *action = Some(CoachAction::ApplyAgentEdit(turn.id));
+                                }
+                                if ui.button(RichText::new("[REJECT]")).clicked() {
+                                    *action = Some(CoachAction::RejectAgentEdit(turn.id));
+                                }
+                            }
+                        }
+                    });
+                });
+        }
+        CodeVerifyResult::NoBuildingFix { reason } => {
+            egui::Frame::NONE
+                .fill(palette.surface)
+                .stroke(palette.rule())
+                .inner_margin(Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.add(small(
+                        "The proposed edit does not build, so it cannot be applied.",
+                        palette.fg,
+                    ));
+                    ui.add(small(reason, palette.muted));
+                });
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_coach_turn(
     ui: &mut egui::Ui,
@@ -3214,6 +3520,32 @@ fn render_coach_turn(
     // 3. Thinking placeholder while streaming inside an unclosed <think>
     if turn.streaming && turn.is_thinking && turn.answer_text.is_empty() {
         ui.label(RichText::new("Thinking...").color(palette.muted).small());
+    }
+
+    // 3b. Agent edit turns: live tool-activity lines.
+    if let Some(agent) = &turn.agent {
+        if agent.activity.is_empty() && turn.streaming {
+            ui.label(
+                RichText::new("AGENT: starting (Hipparchia tools only)...")
+                    .color(palette.muted)
+                    .monospace()
+                    .small(),
+            );
+        }
+        for line in &agent.activity {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("- {line}"))
+                        .color(palette.muted)
+                        .monospace()
+                        .small(),
+                )
+                .wrap(),
+            );
+        }
+        if !agent.activity.is_empty() || turn.streaming {
+            ui.add_space(4.0);
+        }
     }
 
     // 4. Formatted Markdown body (cached blocks, zero per-frame re-parsing)
@@ -3374,7 +3706,9 @@ fn render_coach_turn(
     }
 
     // 8. CODE mode compile gate status & [APPLY] button
-    if turn.mode == CoachMode::Code {
+    if let Some(agent) = &turn.agent {
+        render_agent_edit_gate(ui, turn, agent, read_only_doc, palette, action);
+    } else if turn.mode == CoachMode::Code {
         if turn.verifying_code {
             ui.add_space(5.0);
             egui::Frame::NONE

@@ -2,12 +2,15 @@ use crate::autocomplete::{
     merge_diagnostics, AutocompletePlugin, AutocompleteState, LiveWgslChecker,
 };
 use crate::coach::{
-    assemble_prompt_with_budget, check_server_endpoint_access, format_builtin_sidecar_exit_error,
-    format_code_diff_summary, resolve_coach_engine, spawn_cli_coach_request, spawn_coach_request,
-    spawn_fetch_models, spawn_model_download, spawn_probe_cli_tool, spawn_start_sidecar,
-    validate_server_endpoint, CoachEvent, CoachMode, CoachPromptContext, CodeVerifyResult,
-    EndpointAccessCheck, DEFAULT_COACH_ENDPOINT, DEFAULT_COACH_MODEL,
+    assemble_agent_prompt, assemble_prompt_with_budget, check_candidate_sketch,
+    check_server_endpoint_access, format_builtin_sidecar_exit_error, format_code_diff_summary,
+    resolve_coach_engine, spawn_cli_agent_edit_request, spawn_cli_coach_request,
+    spawn_coach_request, spawn_fetch_models, spawn_model_download, spawn_probe_cli_tool,
+    spawn_start_sidecar, validate_server_endpoint, CandidateCheck, CoachEvent, CoachMode,
+    CoachPromptContext, CodeVerifyResult, EndpointAccessCheck, DEFAULT_COACH_ENDPOINT,
+    DEFAULT_COACH_MODEL,
 };
+use crate::coach_agent::{AgentToolbox, CandidateCompiler};
 use crate::coach_cli::{
     new_shared_opencode_session, reset_opencode_session, CliAgentError, SharedOpenCodeSession,
 };
@@ -22,8 +25,9 @@ use crate::coach_sidecar::{
     SidecarStartConfig,
 };
 use crate::coach_ui::{
-    show_coach_opt_in_dialog, show_coach_panel, CoachAction, CoachPaneState, CoachPlugin,
-    PendingRemoteConfirm,
+    agent_edit_applicable_code, apply_agent_outcome, mark_agent_turn_cancelled,
+    show_coach_opt_in_dialog, show_coach_panel, AgentEditResolution, AgentTurnState, CoachAction,
+    CoachPaneState, CoachPlugin, PendingRemoteConfirm,
 };
 use crate::code_editor::{replace_code_with_undo, show_code_editor};
 use crate::compiler::{BuildEvent, BuildWorker, CompilerConfig};
@@ -549,6 +553,7 @@ impl EditorApp {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             cli_cloud_opted_in: settings.ai_cli_cloud_opted_in,
+            cli_agent_mode: settings.ai_cli_agent_mode,
             ..CoachPaneState::default()
         };
         coach.draft_endpoint = coach.endpoint.clone();
@@ -1605,6 +1610,23 @@ impl EditorApp {
         });
     }
 
+    /// Replaces the buffer with Coach-verified code as one undo step (Cmd/Ctrl+Z restores
+    /// the previous buffer), then saves user files like `[APPLY]` always has.
+    fn apply_coach_code(&mut self, new_code: String, ctx: &egui::Context) {
+        if self.is_read_only() {
+            return;
+        }
+        replace_code_with_undo(ctx, &mut self.code, new_code);
+        self.dirty = self.code != self.last_disk_contents;
+        self.wgsl_checker.check_now(&self.code);
+        self.refresh_merged_diagnostics();
+        self.focused_pane = FocusedPane::Code;
+        self.request_code_focus = true;
+        if self.active_user_path().is_some() {
+            self.save_current_file(ctx);
+        }
+    }
+
     fn cancel_active_coach_request(&mut self) {
         if let Some(flag) = self.coach.cancel_flag.take() {
             flag.store(true, Ordering::Relaxed);
@@ -1615,6 +1637,7 @@ impl EditorApp {
         if let Some(turn) = self.coach.active_turn_mut() {
             turn.streaming = false;
             turn.verifying_code = false;
+            mark_agent_turn_cancelled(turn);
             turn.sync_derived();
         }
         self.coach.active_turn_id = None;
@@ -1851,6 +1874,7 @@ impl EditorApp {
 
             let retry_question = question.clone();
             let retry_diagnostic = focused_diagnostic.clone();
+            let agent_edit = self.coach.uses_agent_edit(mode);
             let prompt_ctx = CoachPromptContext {
                 mode,
                 question,
@@ -1860,7 +1884,11 @@ impl EditorApp {
                 history,
             };
             let context_window = self.coach.active_context_window();
-            let assembled = assemble_prompt_with_budget(&prompt_ctx, context_window);
+            let assembled = if agent_edit {
+                assemble_agent_prompt(&prompt_ctx, context_window)
+            } else {
+                assemble_prompt_with_budget(&prompt_ctx, context_window)
+            };
             self.coach.push_turn_with_retry(
                 mode,
                 user_label,
@@ -1874,6 +1902,44 @@ impl EditorApp {
             let compiler_config = self.compiler_config.clone();
             let tx = self.coach_tx.clone();
             let ctx_clone = ctx.clone();
+
+            if agent_edit {
+                if let Some(turn) = self.coach.active_turn_mut() {
+                    turn.agent = Some(AgentTurnState::default());
+                    turn.sync_derived();
+                }
+                let compiler: CandidateCompiler =
+                    Arc::new(move |candidate: &str| match toolchain.as_ref() {
+                        Some(tc) => check_candidate_sketch(tc, &compiler_config, candidate),
+                        None => CandidateCheck::failed(
+                            "Rust toolchain not ready; cannot compile the candidate.",
+                        ),
+                    });
+                let toolbox = AgentToolbox {
+                    sketch_title: self.current_sketch_stem(),
+                    sketch_source: self.code.clone(),
+                    unsaved: self.dirty,
+                    read_only_example: self.is_read_only(),
+                    diagnostics: self.diagnostics.clone(),
+                    compiler,
+                };
+                spawn_cli_agent_edit_request(
+                    request_id,
+                    self.coach.cli_tool,
+                    self.coach.cli_binary_override.clone(),
+                    self.coach.cli_cloud_opted_in,
+                    self.coach.cli_model.clone(),
+                    self.coach.active_sketch_key.clone(),
+                    assembled,
+                    toolbox,
+                    cancel_flag,
+                    tx,
+                    move || {
+                        ctx_clone.request_repaint();
+                    },
+                );
+                return;
+            }
 
             spawn_cli_coach_request(
                 request_id,
@@ -2247,7 +2313,41 @@ impl EditorApp {
                     if let Some(turn) = self.coach.active_turn_mut() {
                         turn.streaming = false;
                         turn.verifying_code = false;
+                        mark_agent_turn_cancelled(turn);
                         turn.sync_derived();
+                    }
+                    self.coach.active_turn_id = None;
+                }
+                CoachEvent::AgentActivity { request_id, line } => {
+                    if request_id != self.coach.active_request_id {
+                        continue;
+                    }
+                    if let Some(turn) = self.coach.active_turn_mut() {
+                        turn.agent
+                            .get_or_insert_with(AgentTurnState::default)
+                            .activity
+                            .push(line);
+                    }
+                }
+                CoachEvent::AgentFinished {
+                    request_id,
+                    full_text,
+                    staged,
+                } => {
+                    if request_id != self.coach.active_request_id {
+                        continue;
+                    }
+                    self.coach.streaming = false;
+                    self.coach.verifying_code = false;
+                    self.coach.cancel_flag = None;
+                    let orig = self
+                        .coach
+                        .request_sketch_source
+                        .as_deref()
+                        .unwrap_or(&self.code)
+                        .to_string();
+                    if let Some(turn) = self.coach.active_turn_mut() {
+                        apply_agent_outcome(turn, full_text, staged, &orig);
                     }
                     self.coach.active_turn_id = None;
                 }
@@ -2638,6 +2738,9 @@ impl EditorApp {
                         .or_else(|| self.diagnostics.first())
                         .cloned();
                     self.submit_coach_request(self.coach.mode, question, diag, ctx);
+                } else if self.coach.uses_agent_edit(self.coach.mode) {
+                    // With [AGENT] on and CODE selected, a typed request is an agent edit.
+                    self.submit_coach_request(CoachMode::Code, question, None, ctx);
                 } else {
                     self.submit_coach_request(CoachMode::Ask, question, None, ctx);
                 }
@@ -2654,15 +2757,51 @@ impl EditorApp {
                 self.cancel_active_coach_request();
             }
             CoachAction::ApplyVerifiedCode(new_code) => {
-                if !self.is_read_only() {
-                    replace_code_with_undo(ctx, &mut self.code, new_code);
-                    self.dirty = self.code != self.last_disk_contents;
-                    self.wgsl_checker.check_now(&self.code);
-                    self.refresh_merged_diagnostics();
-                    self.focused_pane = FocusedPane::Code;
-                    self.request_code_focus = true;
-                    if self.active_user_path().is_some() {
-                        self.save_current_file(ctx);
+                self.apply_coach_code(new_code, ctx);
+            }
+            CoachAction::SetCliAgentMode(enabled) => {
+                self.coach.cli_agent_mode = enabled;
+                self.settings.ai_cli_agent_mode = enabled;
+                let _ = self.settings.save();
+            }
+            CoachAction::ApplyAgentEdit(turn_id) => {
+                let staged_code = self
+                    .coach
+                    .current_turns()
+                    .iter()
+                    .find(|t| t.id == turn_id)
+                    .and_then(agent_edit_applicable_code);
+                let base_matches = self
+                    .coach
+                    .current_turns()
+                    .iter()
+                    .find(|t| t.id == turn_id)
+                    .and_then(|t| t.agent.as_ref())
+                    .is_some_and(|a| a.base_source == self.code);
+                if let Some(code) = staged_code.filter(|_| !self.is_read_only()) {
+                    let resolution = if base_matches {
+                        self.apply_coach_code(code, ctx);
+                        AgentEditResolution::Applied
+                    } else {
+                        AgentEditResolution::Stale
+                    };
+                    if let Some(agent) = self
+                        .coach
+                        .current_turn_mut(turn_id)
+                        .and_then(|t| t.agent.as_mut())
+                    {
+                        agent.resolution = Some(resolution);
+                    }
+                }
+            }
+            CoachAction::RejectAgentEdit(turn_id) => {
+                if let Some(agent) = self
+                    .coach
+                    .current_turn_mut(turn_id)
+                    .and_then(|t| t.agent.as_mut())
+                {
+                    if agent.resolution.is_none() {
+                        agent.resolution = Some(AgentEditResolution::Rejected);
                     }
                 }
             }
@@ -5668,6 +5807,257 @@ mod tests {
         app.toggle_coach(&ctx);
         assert!(!app.coach.open);
         assert!(!app.coach.opt_in_dialog_open);
+    }
+
+    fn staged(source: &str, builds: bool) -> crate::coach_agent::StagedEdit {
+        crate::coach_agent::StagedEdit {
+            source: source.to_string(),
+            summary: "Lighter background".to_string(),
+            check: if builds {
+                CandidateCheck::ok()
+            } else {
+                CandidateCheck::failed("line 2: cannot find value `x` in this scope")
+            },
+        }
+    }
+
+    /// Adds a finished agent edit turn (as `CoachEvent::AgentFinished` would) and returns its id.
+    fn push_agent_turn(
+        app: &mut EditorApp,
+        staged_edit: Option<crate::coach_agent::StagedEdit>,
+        base: &str,
+    ) -> u64 {
+        app.coach.push_turn_with_retry(
+            CoachMode::Code,
+            "[CODE] lighter".to_string(),
+            "lighter".to_string(),
+            Vec::new(),
+            "lighter".to_string(),
+            None,
+        );
+        let turn = app.coach.active_turn_mut().expect("turn");
+        turn.agent = Some(AgentTurnState::default());
+        apply_agent_outcome(turn, "I made it lighter.".to_string(), staged_edit, base);
+        let id = turn.id;
+        app.coach.active_turn_id = None;
+        id
+    }
+
+    fn agent_resolution(app: &EditorApp, id: u64) -> Option<AgentEditResolution> {
+        app.coach
+            .current_turns()
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.agent.as_ref())
+            .and_then(|a| a.resolution)
+    }
+
+    #[test]
+    fn agent_edit_is_staged_until_apply_and_undoes_in_one_step() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sketch_path = temp.path().join("sketch.rs");
+        let original = "fn draw() {\n    background(0);\n}\n";
+        let applied = "fn draw() {\n    background(64);\n}\n";
+        fs::write(&sketch_path, original).expect("write sketch");
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.load_sketch(
+            DocumentSource::UserFile(sketch_path.clone()),
+            original.to_string(),
+            None,
+        );
+        let ctx = egui::Context::default();
+        app.request_code_focus = true;
+        run_code_pane_frame(&mut app, &ctx, 0.1, Vec::new());
+        run_code_pane_frame(&mut app, &ctx, 0.2, Vec::new());
+
+        let id = push_agent_turn(&mut app, Some(staged(applied, true)), original);
+        // Finishing the turn shows a diff but never touches the buffer or the file.
+        assert_eq!(app.code, original);
+        assert_eq!(fs::read_to_string(&sketch_path).unwrap(), original);
+        let turn = app
+            .coach
+            .current_turns()
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert!(turn.code_diff.as_ref().is_some_and(|d| !d.hunks.is_empty()));
+        assert!(matches!(
+            turn.code_verify,
+            Some(CodeVerifyResult::Verified { .. })
+        ));
+
+        app.handle_coach_action(CoachAction::ApplyAgentEdit(id), &ctx);
+        assert_eq!(app.code, applied);
+        assert_eq!(fs::read_to_string(&sketch_path).unwrap(), applied);
+        assert_eq!(
+            agent_resolution(&app, id),
+            Some(AgentEditResolution::Applied)
+        );
+
+        // One Cmd/Ctrl+Z restores the previous buffer.
+        run_code_pane_frame(&mut app, &ctx, 0.3, Vec::new());
+        run_code_pane_frame(
+            &mut app,
+            &ctx,
+            0.4,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(app.code, original);
+
+        // An applied edit cannot be applied a second time.
+        app.handle_coach_action(CoachAction::ApplyAgentEdit(id), &ctx);
+        assert_eq!(app.code, original);
+    }
+
+    #[test]
+    fn agent_edit_that_does_not_build_or_is_stale_or_rejected_is_never_applied() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let original = "fn draw() {\n    background(0);\n}\n";
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.code = original.to_string();
+        let ctx = egui::Context::default();
+
+        // Compile gate: a failing staged edit shows the compiler message and cannot apply.
+        let failing = push_agent_turn(&mut app, Some(staged("BROKEN\n", false)), original);
+        let turn = app
+            .coach
+            .current_turns()
+            .iter()
+            .find(|t| t.id == failing)
+            .unwrap();
+        match &turn.code_verify {
+            Some(CodeVerifyResult::NoBuildingFix { reason }) => {
+                assert!(reason.contains("cannot find value"), "{reason}");
+            }
+            other => panic!("expected NoBuildingFix, got {other:?}"),
+        }
+        assert!(agent_edit_applicable_code(turn).is_none());
+        app.handle_coach_action(CoachAction::ApplyAgentEdit(failing), &ctx);
+        assert_eq!(app.code, original);
+
+        // Stale: the buffer changed after the agent read it.
+        let stale = push_agent_turn(&mut app, Some(staged("fn draw() {}\n", true)), original);
+        app.code = format!("{original}// edited meanwhile\n");
+        app.handle_coach_action(CoachAction::ApplyAgentEdit(stale), &ctx);
+        assert!(app.code.ends_with("// edited meanwhile\n"));
+        assert_eq!(
+            agent_resolution(&app, stale),
+            Some(AgentEditResolution::Stale)
+        );
+
+        // Reject leaves the buffer alone and disables [APPLY].
+        app.code = original.to_string();
+        let rejected = push_agent_turn(&mut app, Some(staged("fn draw() {}\n", true)), original);
+        app.handle_coach_action(CoachAction::RejectAgentEdit(rejected), &ctx);
+        assert_eq!(
+            agent_resolution(&app, rejected),
+            Some(AgentEditResolution::Rejected)
+        );
+        app.handle_coach_action(CoachAction::ApplyAgentEdit(rejected), &ctx);
+        assert_eq!(app.code, original);
+
+        // No edit proposed: nothing to apply.
+        let none = push_agent_turn(&mut app, None, original);
+        let turn = app
+            .coach
+            .current_turns()
+            .iter()
+            .find(|t| t.id == none)
+            .unwrap();
+        assert!(turn.code_verify.is_none() && turn.code_diff.is_none());
+    }
+
+    #[test]
+    fn cancelling_an_agent_turn_discards_the_staged_edit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.code = "fn draw() {}\n".to_string();
+        app.coach.push_turn_with_retry(
+            CoachMode::Code,
+            "[CODE] x".to_string(),
+            "x".to_string(),
+            Vec::new(),
+            "x".to_string(),
+            None,
+        );
+        let flag = Arc::new(AtomicBool::new(false));
+        app.coach.cancel_flag = Some(Arc::clone(&flag));
+        app.coach.streaming = true;
+        let id = {
+            let turn = app.coach.active_turn_mut().unwrap();
+            turn.agent = Some(AgentTurnState::default());
+            turn.id
+        };
+        app.cancel_active_coach_request();
+        assert!(
+            flag.load(Ordering::Relaxed),
+            "cancel flag reaches the worker"
+        );
+        let turn = app
+            .coach
+            .current_turns()
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert!(turn.agent.as_ref().unwrap().cancelled);
+        assert!(agent_edit_applicable_code(turn).is_none());
+    }
+
+    #[test]
+    fn agent_toggle_off_keeps_phase_one_routing_and_ai_off_hides_it() {
+        let mut state = CoachPaneState {
+            engine: CoachEngine::CliAgent,
+            ..CoachPaneState::default()
+        };
+        // Off by default: every mode is the read-only phase-1 path.
+        assert!(!state.cli_agent_mode);
+        for mode in [
+            CoachMode::Hint,
+            CoachMode::Explain,
+            CoachMode::Code,
+            CoachMode::Ask,
+        ] {
+            assert!(!state.uses_agent_edit(mode));
+        }
+        // On: only CODE becomes an agent edit; HINT, EXPLAIN and ASK stay chat-only.
+        state.cli_agent_mode = true;
+        assert!(state.uses_agent_edit(CoachMode::Code));
+        for mode in [CoachMode::Hint, CoachMode::Explain, CoachMode::Ask] {
+            assert!(!state.uses_agent_edit(mode));
+        }
+        // Mistral Vibe and non-CLI engines never run agent edits.
+        state.cli_tool = crate::settings::CliAgentTool::MistralVibe;
+        assert!(!state.uses_agent_edit(CoachMode::Code));
+        state.cli_tool = crate::settings::CliAgentTool::Claude;
+        state.engine = CoachEngine::External;
+        assert!(!state.uses_agent_edit(CoachMode::Code));
+
+        // ai=off: the remembered toggle is loaded but the Coach (and [AGENT]) never shows
+        // and nothing is spawned.
+        let settings = EditorSettings::parse_text(
+            "ai=off\nai_opted_in=true\nai_engine=cli\nai_cli_tool=claude\nai_cli_cloud_opted_in=true\nai_cli_agent_mode=true\n",
+        );
+        assert!(settings.ai_cli_agent_mode);
+        let opts = LaunchOptions::default();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.coach_allowed = opts.coach_allowed(&settings);
+        assert!(!app.coach_allowed);
+        app.coach.engine = CoachEngine::CliAgent;
+        app.coach.opted_in = true;
+        app.coach.cli_cloud_opted_in = true;
+        app.coach.cli_agent_mode = true;
+        app.coach.open = true;
+        let ctx = egui::Context::default();
+        app.submit_coach_request(CoachMode::Code, "fix it".to_string(), None, &ctx);
+        assert!(!app.coach.streaming);
+        assert!(app.coach.current_turns().is_empty());
     }
 
     #[test]

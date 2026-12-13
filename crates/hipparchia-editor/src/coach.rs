@@ -2,10 +2,12 @@
 //! OpenAI-compatible local/remote streaming client (`ureq`), model discovery
 //! (`GET /v1/models`), and CODE compile-gate verification.
 
+use crate::coach_agent::{run_agent_edit_turn, AgentToolbox, McpLimits, StagedEdit};
 use crate::coach_catalogue::{CoachRefDoc, COACH_API_CARD, COACH_REFERENCE_DOCS};
 use crate::coach_cli::{
     backend_for_tool, discover_cli_binary, probe_cli_tool, run_cli_coach_turn_guarded,
     CliAgentError, CliProbeOutcome, CliTimeouts, CliTurnRequest, SharedOpenCodeSession,
+    AGENT_CLI_TIMEOUTS,
 };
 use crate::coach_format::{is_thinking_capable_model, split_thinking_output};
 use crate::coach_models::{download_model_with_progress, CoachBuiltinModel, ModelDownloadError};
@@ -415,6 +417,17 @@ pub enum CoachEvent {
     },
     Cancelled {
         request_id: u64,
+    },
+    /// Live tool-activity line from an agent edit turn (read, checked docs, compiled, ...).
+    AgentActivity {
+        request_id: u64,
+        line: String,
+    },
+    /// An agent edit turn ended; `staged` is the last proposed edit (built or not).
+    AgentFinished {
+        request_id: u64,
+        full_text: String,
+        staged: Option<StagedEdit>,
     },
 }
 
@@ -1624,6 +1637,48 @@ pub fn retrieve_reference_docs(query: &str, top_k: usize) -> Vec<&'static CoachR
     retrieve_reference_docs_with_priority(query, &HashSet::new(), top_k)
 }
 
+/// Result of the agent `lookup_hipparchia_docs` tool.
+#[derive(Debug, Clone)]
+pub struct DocsLookup {
+    /// API card lines relevant to the query (always includes the card's rules header).
+    pub api_card: String,
+    /// BM25-ranked reference pages.
+    pub docs: Vec<&'static CoachRefDoc>,
+}
+
+impl DocsLookup {
+    /// Plain-text tool result: API card excerpt followed by the reference pages.
+    pub fn to_text(&self) -> String {
+        let mut out = self.api_card.clone();
+        if self.docs.is_empty() {
+            out.push_str("\n\nNo matching reference pages.");
+        } else {
+            out.push_str("\n\nRelevant Hipparchia Reference pages:\n");
+            for doc in &self.docs {
+                out.push_str(&format_ref_doc_full(doc));
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// Docs lookup used by agent mode: the existing `COACH_API_CARD` (trimmed to the query's
+/// identifiers) plus the same BM25 reference retrieval the Coach prompt uses.
+///
+/// Kept behind this one function so the retrieval can be improved later without touching
+/// the agent tool server.
+pub fn lookup_hipparchia_docs(query: &str) -> DocsLookup {
+    const LOOKUP_CARD_BUDGET_TOKENS: usize = 1200;
+    const LOOKUP_TOP_K: usize = 3;
+    let mut idents = HashSet::new();
+    collect_identifiers(query, &mut idents);
+    DocsLookup {
+        api_card: build_trimmed_api_card(&idents, LOOKUP_CARD_BUDGET_TOKENS),
+        docs: retrieve_reference_docs(query, LOOKUP_TOP_K),
+    }
+}
+
 /// Retrieves the top `top_k` Hipparchia reference pages using Okapi BM25 over
 /// the generated `COACH_REFERENCE_DOCS` catalogue, giving an extra boost to
 /// exact symbol matches from `priority_idents` (such as identifiers appearing
@@ -1852,6 +1907,40 @@ pub fn unreachable_server_message(endpoint: &str, detail: &str, engine: CoachEng
             "Cannot reach remote model server at {endpoint} ({detail}). Check the URL, that the server is running, and your network connection."
         )
     }
+}
+
+/// Mode instruction used instead of the CODE instruction when the CLI Agent `[AGENT]`
+/// toggle is on (agent edit mode through Hipparchia's own tools).
+pub const AGENT_MODE_INSTRUCTION: &str = "Mode: AGENT EDIT. You can change the sketch, but only through these Hipparchia tools: read_sketch (the sketch open in the editor, with line numbers), list_diagnostics (current compiler and WGSL shader errors), lookup_hipparchia_docs(query) (the API card and reference pages), compile_sketch(candidate_source) (compile a complete candidate sketch with Hipparchia's own compiler) and propose_sketch_edit(new_source, summary) (stage a complete new sketch for the person to review). You have no shell, no file access and no web access. Work like this: read the sketch, look up any Hipparchia function you are not sure about, then call compile_sketch or propose_sketch_edit with the complete new source. If it does not build, read the errors, fix them and call again until it builds, and always finish with propose_sketch_edit on a version that builds. Keep the change as small as possible and keep the person's names, comments, formatting and style. Follow the API card rules (gray values 0..=127, `highlight()` sets the fill to the spot color and a later `fill()` overrides it, WGSL not GLSL). If nothing needs to change, say so and do not propose an edit. You never apply the edit yourself: the person reviews a diff and clicks [APPLY]. End with 1-3 plain sentences saying what you changed and why, without a code block.";
+
+/// Assembles the prompt for an agent edit turn: the same grounded context as CODE mode
+/// (sketch, diagnostics, API card, BM25 reference pages, history) with the CODE
+/// instruction and example replaced by [`AGENT_MODE_INSTRUCTION`].
+pub fn assemble_agent_prompt(ctx: &CoachPromptContext, context_window: usize) -> AssembledPrompt {
+    let mut code_ctx = ctx.clone();
+    code_ctx.mode = CoachMode::Code;
+    let mut prompt = assemble_prompt_with_budget(&code_ctx, context_window);
+
+    let has_errors = ctx.focused_diagnostic.is_some()
+        || ctx
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error);
+    let has_question = !ctx.question.trim().is_empty();
+    let code_instruction = CoachMode::Code.system_instruction_for(has_errors, has_question);
+    let example_block = format!(
+        "\n\n{}",
+        CoachMode::Code.example_reply_for(has_errors, has_question)
+    );
+
+    let mut system = prompt.system_prompt.clone();
+    if prompt.example_included {
+        system = system.replacen(&example_block, "", 1);
+    }
+    system = system.replacen(code_instruction, AGENT_MODE_INSTRUCTION, 1);
+    prompt.system_prompt = system;
+    prompt.example_included = false;
+    prompt
 }
 
 /// Assembles the grounded system + user prompt for a Coach turn using
@@ -3781,39 +3870,126 @@ where
     }
 }
 
+/// Structured result of compiling a candidate sketch (rustc + naga WGSL) without
+/// touching the user's file or editor buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateCheck {
+    /// `true` only when rustc and the WGSL validator both accept the candidate.
+    pub builds: bool,
+    /// Error diagnostics as reported by rustc or the WGSL validator, empty when `builds` is `true`.
+    pub diagnostics: Vec<CompilerDiagnostic>,
+    /// One-line summary used when no structured diagnostic is available.
+    pub summary: String,
+}
+
+impl CandidateCheck {
+    /// A passing check.
+    pub fn ok() -> Self {
+        Self {
+            builds: true,
+            diagnostics: Vec::new(),
+            summary: "Builds.".to_string(),
+        }
+    }
+
+    /// A failing check that has only a summary (for example, toolchain missing).
+    pub fn failed(summary: impl Into<String>) -> Self {
+        Self {
+            builds: false,
+            diagnostics: Vec::new(),
+            summary: summary.into(),
+        }
+    }
+
+    /// Number of error-level diagnostics (at least 1 for a failing check).
+    pub fn error_count(&self) -> usize {
+        if self.builds {
+            return 0;
+        }
+        self.diagnostics
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .count()
+            .max(1)
+    }
+
+    /// Short `line N: message` text (first error only), matching the CODE gate message.
+    pub fn first_error_text(&self) -> String {
+        self.diagnostics
+            .first()
+            .map(|d| format!("line {}: {}", d.line_start, d.display_headline()))
+            .unwrap_or_else(|| self.summary.clone())
+    }
+
+    /// Multi-line `line N: message` text listing up to `max` diagnostics.
+    pub fn failure_text(&self, max: usize) -> String {
+        if self.builds {
+            return String::new();
+        }
+        if self.diagnostics.is_empty() {
+            return self.summary.clone();
+        }
+        let mut lines: Vec<String> = self
+            .diagnostics
+            .iter()
+            .take(max)
+            .map(|d| format!("line {}: {}", d.line_start, d.display_headline()))
+            .collect();
+        if self.diagnostics.len() > max {
+            lines.push(format!("(+{} more)", self.diagnostics.len() - max));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Compiles a candidate sketch through the editor's real `compile_sketch` path plus the
+/// naga WGSL validator, returning structured diagnostics.
+pub fn check_candidate_sketch(
+    toolchain: &Toolchain,
+    config: &CompilerConfig,
+    candidate_source: &str,
+) -> CandidateCheck {
+    let verify_dir = config.cache_root.join("coach_verify");
+    if let Err(e) = fs::create_dir_all(&verify_dir) {
+        return CandidateCheck::failed(format!("Failed to prepare verify directory: {e}"));
+    }
+    let candidate_path = verify_dir.join("candidate.rs");
+    if let Err(e) = fs::write(&candidate_path, candidate_source) {
+        return CandidateCheck::failed(format!("Failed to write candidate sketch: {e}"));
+    }
+
+    match compile_sketch(toolchain, config, &candidate_path) {
+        Ok(_) => {
+            let wgsl_diags = crate::autocomplete::validate_wgsl_blocks(candidate_source);
+            if wgsl_diags.is_empty() {
+                CandidateCheck::ok()
+            } else {
+                CandidateCheck {
+                    builds: false,
+                    summary: "WGSL shader validation failed.".to_string(),
+                    diagnostics: wgsl_diags,
+                }
+            }
+        }
+        Err(fail) => CandidateCheck {
+            builds: false,
+            diagnostics: fail.diagnostics,
+            summary: fail.summary,
+        },
+    }
+}
+
 /// Compiles a candidate sketch string through the editor's real `compile_sketch` path.
 pub fn compile_candidate_sketch(
     toolchain: &Toolchain,
     config: &CompilerConfig,
     candidate_source: &str,
 ) -> Result<(), String> {
-    let verify_dir = config.cache_root.join("coach_verify");
-    fs::create_dir_all(&verify_dir)
-        .map_err(|e| format!("Failed to prepare verify directory: {e}"))?;
-    let candidate_path = verify_dir.join("candidate.rs");
-    fs::write(&candidate_path, candidate_source)
-        .map_err(|e| format!("Failed to write candidate sketch: {e}"))?;
-
-    match compile_sketch(toolchain, config, &candidate_path) {
-        Ok(_) => {
-            let wgsl_diags = crate::autocomplete::validate_wgsl_blocks(candidate_source);
-            if let Some(first) = wgsl_diags.first() {
-                return Err(format!(
-                    "line {}: {}",
-                    first.line_start,
-                    first.display_headline()
-                ));
-            }
-            Ok(())
-        }
-        Err(fail) => {
-            let detail = fail
-                .diagnostics
-                .first()
-                .map(|d| format!("line {}: {}", d.line_start, d.display_headline()))
-                .unwrap_or(fail.summary);
-            Err(detail)
-        }
+    let check = check_candidate_sketch(toolchain, config, candidate_source);
+    if check.builds {
+        Ok(())
+    } else {
+        Err(check.first_error_text())
     }
 }
 
@@ -4870,6 +5046,7 @@ pub fn spawn_cli_coach_request<F>(
                 conversation_key: &conversation_key,
                 timeouts: CliTimeouts::default(),
                 extra_path: None,
+                agent: None,
             };
 
             let stream_res = run_cli_coach_turn_guarded(
@@ -4954,6 +5131,126 @@ pub fn spawn_cli_coach_request<F>(
                     on_event();
                 }
             }
+        });
+}
+
+/// Spawns a background agent edit turn (CLI Agent with `[AGENT]` on, CODE mode).
+///
+/// Starts Hipparchia's per-turn MCP server, runs the CLI tool with only those tools,
+/// streams the explanation and tool activity, and reports the staged edit. Nothing here
+/// touches the editor buffer: the UI shows the diff and the user decides on `[APPLY]`.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_cli_agent_edit_request<F>(
+    request_id: u64,
+    tool: CliAgentTool,
+    explicit_path: Option<PathBuf>,
+    cloud_opted_in: bool,
+    model: String,
+    conversation_key: String,
+    prompt: AssembledPrompt,
+    toolbox: AgentToolbox,
+    cancel_flag: Arc<AtomicBool>,
+    tx: mpsc::Sender<CoachEvent>,
+    on_event: F,
+) where
+    F: Fn() + Send + Sync + 'static,
+{
+    let on_event = Arc::new(on_event);
+    let _ = thread::Builder::new()
+        .name("hipparchia-coach-cli-agent".into())
+        .spawn(move || {
+            if !cloud_opted_in {
+                let _ = tx.send(CoachEvent::Failed {
+                    request_id,
+                    error: CliAgentError::OptInRequired.to_string(),
+                });
+                on_event();
+                return;
+            }
+            let Some(loc) = discover_cli_binary(tool, explicit_path.as_deref()) else {
+                let _ = tx.send(CoachEvent::Failed {
+                    request_id,
+                    error: CliAgentError::NotInstalled {
+                        tool,
+                        detail: format!("could not find `{}`", tool.binary_name()),
+                    }
+                    .to_string(),
+                });
+                on_event();
+                return;
+            };
+
+            const MIN_REPAINT_INTERVAL: Duration = Duration::from_millis(40);
+            let mut last_repaint: Option<Instant> = None;
+            // Agent turns never reuse the shared read-only OpenCode session.
+            let backend = backend_for_tool(tool, None);
+            let model_opt = (!model.trim().is_empty()).then_some(model.as_str());
+            let req = CliTurnRequest {
+                binary: &loc.path,
+                model: model_opt,
+                prompt: &prompt,
+                conversation_key: &conversation_key,
+                timeouts: AGENT_CLI_TIMEOUTS,
+                extra_path: None,
+                agent: None,
+            };
+
+            let activity_tx = tx.clone();
+            let activity_event = Arc::clone(&on_event);
+            let on_activity = Box::new(move |activity: crate::coach_agent::AgentToolActivity| {
+                let _ = activity_tx.send(CoachEvent::AgentActivity {
+                    request_id,
+                    line: activity.line(),
+                });
+                activity_event();
+            });
+
+            let result = run_agent_edit_turn(
+                backend.as_ref(),
+                &req,
+                toolbox,
+                McpLimits::default(),
+                &cancel_flag,
+                &mut |chunk| {
+                    let _ = tx.send(CoachEvent::Delta {
+                        request_id,
+                        chunk: chunk.to_string(),
+                    });
+                    let now = Instant::now();
+                    let should_repaint = last_repaint
+                        .map(|prev| now.duration_since(prev) >= MIN_REPAINT_INTERVAL)
+                        .unwrap_or(true);
+                    if should_repaint {
+                        last_repaint = Some(now);
+                        on_event();
+                    }
+                },
+                on_activity,
+            );
+
+            if cancel_flag.load(Ordering::Relaxed)
+                || matches!(result, Err(CliAgentError::Cancelled))
+            {
+                let _ = tx.send(CoachEvent::Cancelled { request_id });
+                on_event();
+                return;
+            }
+            match result {
+                Ok(outcome) => {
+                    let _ = tx.send(CoachEvent::AgentFinished {
+                        request_id,
+                        full_text: outcome.explanation,
+                        staged: outcome.staged,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(CoachEvent::Failed {
+                        request_id,
+                        error: err.to_string(),
+                    });
+                }
+            }
+            on_event();
         });
 }
 
@@ -5067,6 +5364,47 @@ pub fn spawn_coach_request<F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_prompt_replaces_code_instruction_and_example() {
+        for (diagnostics, question) in [(Vec::new(), "make the circle bigger"), (Vec::new(), "")] {
+            let ctx = CoachPromptContext {
+                mode: CoachMode::Code,
+                question: question.to_string(),
+                sketch_source: "use hipparchia::prelude::*;\nfn draw() { circle(64.0, 64.0, 40.0); }\nsketch!(fn draw);\n".to_string(),
+                diagnostics,
+                focused_diagnostic: None,
+                history: Vec::new(),
+            };
+            let has_question = !question.is_empty();
+            let code_instruction = CoachMode::Code.system_instruction_for(false, has_question);
+            let code_example = CoachMode::Code.example_reply_for(false, has_question);
+            let agent = assemble_agent_prompt(&ctx, DEFAULT_COACH_CONTEXT_WINDOW);
+            assert!(agent.system_prompt.contains(AGENT_MODE_INSTRUCTION));
+            assert!(!agent.system_prompt.contains(code_instruction));
+            assert!(!agent.system_prompt.contains(code_example));
+            assert!(!agent.example_included);
+            // Same grounding as CODE mode: the API card rules are still there.
+            assert!(agent.system_prompt.contains("Hipparchia API Card"));
+            for tool in crate::coach_agent::AGENT_TOOL_NAMES {
+                assert!(AGENT_MODE_INSTRUCTION.contains(tool), "{tool}");
+            }
+            // The read-only CODE prompt is unchanged by agent mode.
+            let code = assemble_prompt_with_budget(&ctx, DEFAULT_COACH_CONTEXT_WINDOW);
+            assert!(code.system_prompt.contains(code_instruction));
+            assert!(!code.system_prompt.contains(AGENT_MODE_INSTRUCTION));
+        }
+    }
+
+    #[test]
+    fn docs_lookup_returns_card_and_reference_pages() {
+        let lookup = lookup_hipparchia_docs("highlight color blue");
+        assert!(lookup.api_card.contains("Hipparchia API Card"));
+        assert!(!lookup.docs.is_empty());
+        assert!(lookup
+            .to_text()
+            .contains("Relevant Hipparchia Reference pages"));
+    }
     use crate::diagnostics::DiagnosticSeverity;
     use std::io::{Read, Write};
     use std::net::TcpListener;
