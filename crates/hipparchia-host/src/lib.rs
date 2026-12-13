@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hipparchia_core::renderer::{create_device, Offscreen, Renderer};
 use hipparchia_core::{
-    Context, DitherAlgorithm, EllipseMode, GifConfig, GifMode, HighlightColor, PrimitiveTopology,
-    RectMode, StrokeCap, UniformValue, MAX_SIZE,
+    BufferElementKind, Context, DispatchDims, DitherAlgorithm, EllipseMode, GifConfig, GifMode,
+    HighlightColor, PrimitiveTopology, RectMode, StrokeCap, UniformValue, MAX_BUFFER_BYTES,
+    MAX_SIZE,
 };
 use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap};
 
@@ -240,6 +241,7 @@ impl SketchRunner {
                 (cw, ch),
                 &frame_cmds,
                 self.store.data().ctx.images(),
+                self.store.data().ctx.buffers(),
             );
             offscreen.encode_copy(&mut encoder);
             self.queue.submit([encoder.finish()]);
@@ -360,6 +362,7 @@ impl SketchRunner {
                 (cw, ch),
                 &frame_cmds,
                 store.data().ctx.images(),
+                store.data().ctx.buffers(),
             );
             offscreen.encode_copy(&mut encoder);
             self.queue.submit([encoder.finish()]);
@@ -506,6 +509,35 @@ fn read_guest_str(
     let s = std::str::from_utf8(slice)
         .map_err(|_| wasmtime::Error::msg("guest string is not valid UTF-8"))?;
     Ok(s.to_owned())
+}
+
+fn read_guest_bytes(
+    caller: &mut Caller<'_, HostState>,
+    ptr: u32,
+    len: u32,
+    max_len: usize,
+) -> Result<Vec<u8>, wasmtime::Error> {
+    let len = len as usize;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len > max_len {
+        return Err(wasmtime::Error::msg(format!(
+            "guest byte slice length {len} exceeds maximum {max_len}"
+        )));
+    }
+    let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
+        return Err(wasmtime::Error::msg("guest module does not export memory"));
+    };
+    let start = ptr as usize;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| wasmtime::Error::msg("guest pointer overflow"))?;
+    let data = memory.data(&caller);
+    let slice = data
+        .get(start..end)
+        .ok_or_else(|| wasmtime::Error::msg("guest byte slice out of bounds"))?;
+    Ok(slice.to_vec())
 }
 
 fn next_random_seed() -> u64 {
@@ -839,6 +871,44 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
     )?;
     linker.func_wrap(
         M,
+        "hp_shader_uniform_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.shader_uniform(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_shader_set_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.shader_set(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
         "hp_draw_shader",
         |mut c: Caller<'_, HostState>, id: u32| {
             c.data_mut().ctx.draw_shader_id(id);
@@ -896,6 +966,81 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
     )?;
     linker.func_wrap(
         M,
+        "hp_render_shader_uniform_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.render_shader_uniform(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_set_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.render_shader_set(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_buffer",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         buf_id: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut().ctx.render_shader_buffer(id, &name, buf_id);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_set_buffer",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         buf_id: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut().ctx.render_shader_set_buffer(id, &name, buf_id);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_render_shader_highlight",
+        |mut c: Caller<'_, HostState>, id: u32, color: u32| {
+            if let Some(hc) = HighlightColor::from_u32(color) {
+                c.data_mut().ctx.render_shader_highlight(id, hc);
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
         "hp_draw_render_shader",
         |mut c: Caller<'_, HostState>,
          id: u32,
@@ -906,6 +1051,177 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
                 c.data_mut()
                     .ctx
                     .draw_render_shader_id(id, topo, vertex_count, instance_count);
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_draw_render_shader_quads",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         vertex_count: u32,
+         instance_count: u32,
+         size: f32| {
+            c.data_mut()
+                .ctx
+                .draw_render_shader_quads_id(id, vertex_count, instance_count, size);
+        },
+    )?;
+
+    // GPU storage buffers
+    linker.func_wrap(
+        M,
+        "hp_buffer_new",
+        |mut c: Caller<'_, HostState>, elem_kind: u32, count: u32| -> u32 {
+            let Some(kind) = BufferElementKind::from_u32(elem_kind) else {
+                return 0;
+            };
+            let buf = c.data_mut().ctx.buffer_new(kind, count);
+            if buf.is_empty() {
+                0
+            } else {
+                c.data().ctx.buffers().len() as u32
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_buffer_from_bytes",
+        |mut c: Caller<'_, HostState>,
+         elem_kind: u32,
+         ptr: u32,
+         byte_len: u32|
+         -> Result<u32, wasmtime::Error> {
+            let Some(kind) = BufferElementKind::from_u32(elem_kind) else {
+                return Ok(0);
+            };
+            if (byte_len as usize) > MAX_BUFFER_BYTES {
+                let _ = c
+                    .data_mut()
+                    .ctx
+                    .buffer_from_bytes_oversized(kind, byte_len as usize);
+                return Ok(0);
+            }
+            let bytes = read_guest_bytes(&mut c, ptr, byte_len, MAX_BUFFER_BYTES)?;
+            let buf = c.data_mut().ctx.buffer_from_bytes(kind, bytes);
+            if buf.is_empty() {
+                Ok(0)
+            } else {
+                Ok(c.data().ctx.buffers().len() as u32)
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_buffer_write",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         elem_kind: u32,
+         ptr: u32,
+         byte_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let Some(kind) = BufferElementKind::from_u32(elem_kind) else {
+                return Ok(());
+            };
+            if (byte_len as usize) > MAX_BUFFER_BYTES {
+                let elem_count = (byte_len as usize) / kind.byte_stride();
+                c.data_mut()
+                    .ctx
+                    .buffer_write_oversized(id, kind, elem_count);
+                return Ok(());
+            }
+            let bytes = read_guest_bytes(&mut c, ptr, byte_len, MAX_BUFFER_BYTES)?;
+            c.data_mut().ctx.buffer_write(id, kind, bytes);
+            Ok(())
+        },
+    )?;
+
+    // Compute shaders
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_new",
+        |mut c: Caller<'_, HostState>, ptr: u32, len: u32| -> Result<u32, wasmtime::Error> {
+            let src = read_guest_str(&mut c, ptr, len, MAX_GUEST_STR_LEN)?;
+            Ok(c.data_mut().ctx.compute_shader_new(&src))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_uniform_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.compute_shader_uniform(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_set_bytes",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         kind: u32,
+         data_ptr: u32,
+         data_len: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            let bytes = read_guest_bytes(&mut c, data_ptr, data_len, 64)?;
+            if let Some(val) = UniformValue::from_bytes(kind, &bytes) {
+                c.data_mut().ctx.compute_shader_set(id, &name, val);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_buffer",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         buf_id: u32,
+         writable: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut()
+                .ctx
+                .compute_shader_buffer(id, &name, buf_id, writable != 0);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_set_buffer",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         buf_id: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut()
+                .ctx
+                .compute_shader_set_buffer(id, &name, buf_id);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_dispatch_compute",
+        |mut c: Caller<'_, HostState>, id: u32, dims: u32, x: u32, y: u32, z: u32| {
+            if let Some(d) = DispatchDims::from_u32(dims) {
+                c.data_mut().ctx.dispatch_compute_id(id, d, [x, y, z]);
             }
         },
     )?;

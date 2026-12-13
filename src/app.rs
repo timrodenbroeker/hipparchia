@@ -193,6 +193,7 @@ impl<S: Sketch> App<S> {
             (cw, ch),
             &frame_cmds,
             self.h.images(),
+            self.h.buffers(),
         );
 
         // 2) copy (only when recording a GIF) and blit in one submit — live

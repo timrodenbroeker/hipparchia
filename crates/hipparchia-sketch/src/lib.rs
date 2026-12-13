@@ -10,6 +10,7 @@
 //! exported `hp_setup()` and `hp_draw()`.
 
 use std::cell::{Cell, RefCell};
+use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 /// Maximum canvas width and height in pixels.
 pub const MAX_SIZE: u32 = 128;
@@ -169,55 +170,106 @@ mod host {
         pub(crate) fn hp_time() -> f32;
         pub(crate) fn hp_progress() -> f32;
         pub(crate) fn hp_shader_new(src_ptr: *const u8, src_len: u32) -> u32;
-        pub(crate) fn hp_shader_uniform(
+        pub(crate) fn hp_shader_uniform_bytes(
             id: u32,
             name_ptr: *const u8,
             name_len: u32,
             kind: u32,
-            x: f32,
-            y: f32,
-            z: f32,
-            w: f32,
+            data_ptr: *const u8,
+            data_len: u32,
         );
-        pub(crate) fn hp_shader_set(
+        pub(crate) fn hp_shader_set_bytes(
             id: u32,
             name_ptr: *const u8,
             name_len: u32,
             kind: u32,
-            x: f32,
-            y: f32,
-            z: f32,
-            w: f32,
+            data_ptr: *const u8,
+            data_len: u32,
         );
         pub(crate) fn hp_draw_shader(id: u32);
 
         pub(crate) fn hp_render_shader_new(src_ptr: *const u8, src_len: u32) -> u32;
-        pub(crate) fn hp_render_shader_uniform(
+        pub(crate) fn hp_render_shader_uniform_bytes(
             id: u32,
             name_ptr: *const u8,
             name_len: u32,
             kind: u32,
-            x: f32,
-            y: f32,
-            z: f32,
-            w: f32,
+            data_ptr: *const u8,
+            data_len: u32,
         );
-        pub(crate) fn hp_render_shader_set(
+        pub(crate) fn hp_render_shader_set_bytes(
             id: u32,
             name_ptr: *const u8,
             name_len: u32,
             kind: u32,
-            x: f32,
-            y: f32,
-            z: f32,
-            w: f32,
+            data_ptr: *const u8,
+            data_len: u32,
         );
+        pub(crate) fn hp_render_shader_buffer(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            buf_id: u32,
+        );
+        pub(crate) fn hp_render_shader_set_buffer(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            buf_id: u32,
+        );
+        pub(crate) fn hp_render_shader_highlight(id: u32, color: u32);
         pub(crate) fn hp_draw_render_shader(
             id: u32,
             topology: u32,
             vertex_count: u32,
             instance_count: u32,
         );
+        pub(crate) fn hp_draw_render_shader_quads(
+            id: u32,
+            vertex_count: u32,
+            instance_count: u32,
+            size: f32,
+        );
+
+        pub(crate) fn hp_buffer_new(elem_kind: u32, count: u32) -> u32;
+        pub(crate) fn hp_buffer_from_bytes(
+            elem_kind: u32,
+            ptr: *const u8,
+            byte_len: u32,
+        ) -> u32;
+        pub(crate) fn hp_buffer_write(id: u32, elem_kind: u32, ptr: *const u8, byte_len: u32);
+
+        pub(crate) fn hp_compute_shader_new(src_ptr: *const u8, src_len: u32) -> u32;
+        pub(crate) fn hp_compute_shader_uniform_bytes(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            kind: u32,
+            data_ptr: *const u8,
+            data_len: u32,
+        );
+        pub(crate) fn hp_compute_shader_set_bytes(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            kind: u32,
+            data_ptr: *const u8,
+            data_len: u32,
+        );
+        pub(crate) fn hp_compute_shader_buffer(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            buf_id: u32,
+            writable: u32,
+        );
+        pub(crate) fn hp_compute_shader_set_buffer(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            buf_id: u32,
+        );
+        pub(crate) fn hp_dispatch_compute(id: u32, dims: u32, x: u32, y: u32, z: u32);
 
         pub(crate) fn hp_random_seed() -> u64;
         pub(crate) fn hp_set_sketch_name(ptr: *const u8, len: u32);
@@ -296,61 +348,118 @@ mod host {
     pub(crate) unsafe fn hp_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
         unimplemented!("{MSG}")
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn hp_shader_uniform(
+    pub(crate) unsafe fn hp_shader_uniform_bytes(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         kind: u32,
-        x: f32,
-        y: f32,
-        z: f32,
-        w: f32,
+        data_ptr: *const u8,
+        data_len: u32,
     ) { unimplemented!("{MSG}") }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn hp_shader_set(
+    pub(crate) unsafe fn hp_shader_set_bytes(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         kind: u32,
-        x: f32,
-        y: f32,
-        z: f32,
-        w: f32,
+        data_ptr: *const u8,
+        data_len: u32,
     ) { unimplemented!("{MSG}") }
     pub(crate) unsafe fn hp_draw_shader(id: u32) { unimplemented!("{MSG}") }
 
     pub(crate) unsafe fn hp_render_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
         unimplemented!("{MSG}")
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn hp_render_shader_uniform(
+    pub(crate) unsafe fn hp_render_shader_uniform_bytes(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         kind: u32,
-        x: f32,
-        y: f32,
-        z: f32,
-        w: f32,
+        data_ptr: *const u8,
+        data_len: u32,
     ) { unimplemented!("{MSG}") }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn hp_render_shader_set(
+    pub(crate) unsafe fn hp_render_shader_set_bytes(
         id: u32,
         name_ptr: *const u8,
         name_len: u32,
         kind: u32,
-        x: f32,
-        y: f32,
-        z: f32,
-        w: f32,
+        data_ptr: *const u8,
+        data_len: u32,
     ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_render_shader_buffer(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        buf_id: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_render_shader_set_buffer(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        buf_id: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_render_shader_highlight(id: u32, color: u32) {
+        unimplemented!("{MSG}")
+    }
     pub(crate) unsafe fn hp_draw_render_shader(
         id: u32,
         topology: u32,
         vertex_count: u32,
         instance_count: u32,
     ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_draw_render_shader_quads(
+        id: u32,
+        vertex_count: u32,
+        instance_count: u32,
+        size: f32,
+    ) { unimplemented!("{MSG}") }
+
+    pub(crate) unsafe fn hp_buffer_new(elem_kind: u32, count: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_buffer_from_bytes(
+        elem_kind: u32,
+        ptr: *const u8,
+        byte_len: u32,
+    ) -> u32 { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_buffer_write(id: u32, elem_kind: u32, ptr: *const u8, byte_len: u32) {
+        unimplemented!("{MSG}")
+    }
+
+    pub(crate) unsafe fn hp_compute_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    pub(crate) unsafe fn hp_compute_shader_uniform_bytes(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        kind: u32,
+        data_ptr: *const u8,
+        data_len: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_compute_shader_set_bytes(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        kind: u32,
+        data_ptr: *const u8,
+        data_len: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_compute_shader_buffer(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        buf_id: u32,
+        writable: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_compute_shader_set_buffer(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        buf_id: u32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_dispatch_compute(id: u32, dims: u32, x: u32, y: u32, z: u32) {
+        unimplemented!("{MSG}")
+    }
 
     pub(crate) unsafe fn hp_random_seed() -> u64 {
         #[cfg(test)]
@@ -428,20 +537,1389 @@ pub trait ListExt<T> {
     fn random_item(&self) -> Option<&T>;
 }
 
-/// Value of a custom [`PixelShader`] uniform (`f32`, `[f32; 2]`, or `[f32; 4]`).
+// --- High-level numeric value types for GPU buffers and shader uniforms ---
+
+/// 32-bit floating-point scalar value (`f32` in WGSL).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Float(pub f32);
+
+impl Float {
+    /// Construct a [`Float`] from an `f32`.
+    pub fn new(x: f32) -> Self {
+        Self(x)
+    }
+
+    /// Return the underlying `f32` value.
+    pub fn value(self) -> f32 {
+        self.0
+    }
+}
+
+impl From<f32> for Float {
+    fn from(v: f32) -> Self {
+        Self(v)
+    }
+}
+impl From<Float> for f32 {
+    fn from(v: Float) -> Self {
+        v.0
+    }
+}
+impl From<[f32; 1]> for Float {
+    fn from(v: [f32; 1]) -> Self {
+        Self(v[0])
+    }
+}
+impl From<(f32,)> for Float {
+    fn from(v: (f32,)) -> Self {
+        Self(v.0)
+    }
+}
+
+impl Neg for Float {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
+impl Add for Float {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+impl Add<f32> for Float {
+    type Output = Self;
+    fn add(self, rhs: f32) -> Self {
+        Self(self.0 + rhs)
+    }
+}
+impl Add<Float> for f32 {
+    type Output = Float;
+    fn add(self, rhs: Float) -> Float {
+        Float(self + rhs.0)
+    }
+}
+impl AddAssign for Float {
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 += rhs.0;
+    }
+}
+impl AddAssign<f32> for Float {
+    fn add_assign(&mut self, rhs: f32) {
+        self.0 += rhs;
+    }
+}
+impl Sub for Float {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.0)
+    }
+}
+impl Sub<f32> for Float {
+    type Output = Self;
+    fn sub(self, rhs: f32) -> Self {
+        Self(self.0 - rhs)
+    }
+}
+impl Sub<Float> for f32 {
+    type Output = Float;
+    fn sub(self, rhs: Float) -> Float {
+        Float(self - rhs.0)
+    }
+}
+impl SubAssign for Float {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.0 -= rhs.0;
+    }
+}
+impl SubAssign<f32> for Float {
+    fn sub_assign(&mut self, rhs: f32) {
+        self.0 -= rhs;
+    }
+}
+impl Mul for Float {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self(self.0 * rhs.0)
+    }
+}
+impl Mul<f32> for Float {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self(self.0 * rhs)
+    }
+}
+impl Mul<Float> for f32 {
+    type Output = Float;
+    fn mul(self, rhs: Float) -> Float {
+        Float(self * rhs.0)
+    }
+}
+impl MulAssign for Float {
+    fn mul_assign(&mut self, rhs: Self) {
+        self.0 *= rhs.0;
+    }
+}
+impl MulAssign<f32> for Float {
+    fn mul_assign(&mut self, rhs: f32) {
+        self.0 *= rhs;
+    }
+}
+impl Div for Float {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        Self(self.0 / rhs.0)
+    }
+}
+impl Div<f32> for Float {
+    type Output = Self;
+    fn div(self, rhs: f32) -> Self {
+        Self(self.0 / rhs)
+    }
+}
+impl Div<Float> for f32 {
+    type Output = Float;
+    fn div(self, rhs: Float) -> Float {
+        Float(self / rhs.0)
+    }
+}
+impl DivAssign for Float {
+    fn div_assign(&mut self, rhs: Self) {
+        self.0 /= rhs.0;
+    }
+}
+impl DivAssign<f32> for Float {
+    fn div_assign(&mut self, rhs: f32) {
+        self.0 /= rhs;
+    }
+}
+
+/// 2-component `f32` vector (`vec2f` in WGSL).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Float2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Alias for [`Float2`].
+pub type Vec2 = Float2;
+
+impl Float2 {
+    /// Construct a [`Float2`] from `x` and `y` components.
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    /// Euclidean length of this vector.
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+
+    /// Unit-length vector in the same direction (or zero vector if length is `0`).
+    pub fn normalize(self) -> Self {
+        let len = self.length();
+        if len > 0.0 {
+            self / len
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Dot product with `other`.
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+
+    /// Convert to `[x, y]`.
+    pub fn to_array(self) -> [f32; 2] {
+        [self.x, self.y]
+    }
+}
+
+impl From<f32> for Float2 {
+    fn from(v: f32) -> Self {
+        Self { x: v, y: v }
+    }
+}
+impl From<[f32; 2]> for Float2 {
+    fn from(v: [f32; 2]) -> Self {
+        Self { x: v[0], y: v[1] }
+    }
+}
+impl From<Float2> for [f32; 2] {
+    fn from(v: Float2) -> Self {
+        [v.x, v.y]
+    }
+}
+impl From<(f32, f32)> for Float2 {
+    fn from(v: (f32, f32)) -> Self {
+        Self { x: v.0, y: v.1 }
+    }
+}
+impl From<Float2> for (f32, f32) {
+    fn from(v: Float2) -> Self {
+        (v.x, v.y)
+    }
+}
+
+impl Neg for Float2 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y)
+    }
+}
+impl Add for Float2 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+impl Add<f32> for Float2 {
+    type Output = Self;
+    fn add(self, rhs: f32) -> Self {
+        Self::new(self.x + rhs, self.y + rhs)
+    }
+}
+impl Add<Float2> for f32 {
+    type Output = Float2;
+    fn add(self, rhs: Float2) -> Float2 {
+        Float2::new(self + rhs.x, self + rhs.y)
+    }
+}
+impl AddAssign for Float2 {
+    fn add_assign(&mut self, rhs: Self) {
+        self.x += rhs.x;
+        self.y += rhs.y;
+    }
+}
+impl AddAssign<f32> for Float2 {
+    fn add_assign(&mut self, rhs: f32) {
+        self.x += rhs;
+        self.y += rhs;
+    }
+}
+impl Sub for Float2 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+impl Sub<f32> for Float2 {
+    type Output = Self;
+    fn sub(self, rhs: f32) -> Self {
+        Self::new(self.x - rhs, self.y - rhs)
+    }
+}
+impl Sub<Float2> for f32 {
+    type Output = Float2;
+    fn sub(self, rhs: Float2) -> Float2 {
+        Float2::new(self - rhs.x, self - rhs.y)
+    }
+}
+impl SubAssign for Float2 {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.x -= rhs.x;
+        self.y -= rhs.y;
+    }
+}
+impl SubAssign<f32> for Float2 {
+    fn sub_assign(&mut self, rhs: f32) {
+        self.x -= rhs;
+        self.y -= rhs;
+    }
+}
+impl Mul for Float2 {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(self.x * rhs.x, self.y * rhs.y)
+    }
+}
+impl Mul<f32> for Float2 {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs)
+    }
+}
+impl Mul<Float2> for f32 {
+    type Output = Float2;
+    fn mul(self, rhs: Float2) -> Float2 {
+        Float2::new(self * rhs.x, self * rhs.y)
+    }
+}
+impl MulAssign for Float2 {
+    fn mul_assign(&mut self, rhs: Self) {
+        self.x *= rhs.x;
+        self.y *= rhs.y;
+    }
+}
+impl MulAssign<f32> for Float2 {
+    fn mul_assign(&mut self, rhs: f32) {
+        self.x *= rhs;
+        self.y *= rhs;
+    }
+}
+impl Div for Float2 {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        Self::new(self.x / rhs.x, self.y / rhs.y)
+    }
+}
+impl Div<f32> for Float2 {
+    type Output = Self;
+    fn div(self, rhs: f32) -> Self {
+        Self::new(self.x / rhs, self.y / rhs)
+    }
+}
+impl Div<Float2> for f32 {
+    type Output = Float2;
+    fn div(self, rhs: Float2) -> Float2 {
+        Float2::new(self / rhs.x, self / rhs.y)
+    }
+}
+impl DivAssign for Float2 {
+    fn div_assign(&mut self, rhs: Self) {
+        self.x /= rhs.x;
+        self.y /= rhs.y;
+    }
+}
+impl DivAssign<f32> for Float2 {
+    fn div_assign(&mut self, rhs: f32) {
+        self.x /= rhs;
+        self.y /= rhs;
+    }
+}
+
+/// 3-component `f32` vector (`vec3f` in WGSL; padded to 16 bytes in GPU buffers).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Float3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// Alias for [`Float3`].
+pub type Vec3 = Float3;
+
+impl Float3 {
+    /// Construct a [`Float3`] from `x`, `y`, and `z` components.
+    pub fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    /// Euclidean length of this vector.
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+    }
+
+    /// Unit-length vector in the same direction (or zero vector if length is `0`).
+    pub fn normalize(self) -> Self {
+        let len = self.length();
+        if len > 0.0 {
+            self / len
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Dot product with `other`.
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    /// Cross product `self × other`.
+    pub fn cross(self, other: Self) -> Self {
+        Self {
+            x: self.y * other.z - self.z * other.y,
+            y: self.z * other.x - self.x * other.z,
+            z: self.x * other.y - self.y * other.x,
+        }
+    }
+
+    /// Convert to `[x, y, z]`.
+    pub fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+}
+
+impl From<f32> for Float3 {
+    fn from(v: f32) -> Self {
+        Self { x: v, y: v, z: v }
+    }
+}
+impl From<[f32; 3]> for Float3 {
+    fn from(v: [f32; 3]) -> Self {
+        Self {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+        }
+    }
+}
+impl From<Float3> for [f32; 3] {
+    fn from(v: Float3) -> Self {
+        [v.x, v.y, v.z]
+    }
+}
+impl From<(f32, f32, f32)> for Float3 {
+    fn from(v: (f32, f32, f32)) -> Self {
+        Self {
+            x: v.0,
+            y: v.1,
+            z: v.2,
+        }
+    }
+}
+impl From<Float3> for (f32, f32, f32) {
+    fn from(v: Float3) -> Self {
+        (v.x, v.y, v.z)
+    }
+}
+
+impl Neg for Float3 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y, -self.z)
+    }
+}
+impl Add for Float3 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
+}
+impl Add<f32> for Float3 {
+    type Output = Self;
+    fn add(self, rhs: f32) -> Self {
+        Self::new(self.x + rhs, self.y + rhs, self.z + rhs)
+    }
+}
+impl Add<Float3> for f32 {
+    type Output = Float3;
+    fn add(self, rhs: Float3) -> Float3 {
+        Float3::new(self + rhs.x, self + rhs.y, self + rhs.z)
+    }
+}
+impl AddAssign for Float3 {
+    fn add_assign(&mut self, rhs: Self) {
+        self.x += rhs.x;
+        self.y += rhs.y;
+        self.z += rhs.z;
+    }
+}
+impl AddAssign<f32> for Float3 {
+    fn add_assign(&mut self, rhs: f32) {
+        self.x += rhs;
+        self.y += rhs;
+        self.z += rhs;
+    }
+}
+impl Sub for Float3 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+}
+impl Sub<f32> for Float3 {
+    type Output = Self;
+    fn sub(self, rhs: f32) -> Self {
+        Self::new(self.x - rhs, self.y - rhs, self.z - rhs)
+    }
+}
+impl Sub<Float3> for f32 {
+    type Output = Float3;
+    fn sub(self, rhs: Float3) -> Float3 {
+        Float3::new(self - rhs.x, self - rhs.y, self - rhs.z)
+    }
+}
+impl SubAssign for Float3 {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.x -= rhs.x;
+        self.y -= rhs.y;
+        self.z -= rhs.z;
+    }
+}
+impl SubAssign<f32> for Float3 {
+    fn sub_assign(&mut self, rhs: f32) {
+        self.x -= rhs;
+        self.y -= rhs;
+        self.z -= rhs;
+    }
+}
+impl Mul for Float3 {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(self.x * rhs.x, self.y * rhs.y, self.z * rhs.z)
+    }
+}
+impl Mul<f32> for Float3 {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
+    }
+}
+impl Mul<Float3> for f32 {
+    type Output = Float3;
+    fn mul(self, rhs: Float3) -> Float3 {
+        Float3::new(self * rhs.x, self * rhs.y, self * rhs.z)
+    }
+}
+impl MulAssign for Float3 {
+    fn mul_assign(&mut self, rhs: Self) {
+        self.x *= rhs.x;
+        self.y *= rhs.y;
+        self.z *= rhs.z;
+    }
+}
+impl MulAssign<f32> for Float3 {
+    fn mul_assign(&mut self, rhs: f32) {
+        self.x *= rhs;
+        self.y *= rhs;
+        self.z *= rhs;
+    }
+}
+impl Div for Float3 {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        Self::new(self.x / rhs.x, self.y / rhs.y, self.z / rhs.z)
+    }
+}
+impl Div<f32> for Float3 {
+    type Output = Self;
+    fn div(self, rhs: f32) -> Self {
+        Self::new(self.x / rhs, self.y / rhs, self.z / rhs)
+    }
+}
+impl Div<Float3> for f32 {
+    type Output = Float3;
+    fn div(self, rhs: Float3) -> Float3 {
+        Float3::new(self / rhs.x, self / rhs.y, self / rhs.z)
+    }
+}
+impl DivAssign for Float3 {
+    fn div_assign(&mut self, rhs: Self) {
+        self.x /= rhs.x;
+        self.y /= rhs.y;
+        self.z /= rhs.z;
+    }
+}
+impl DivAssign<f32> for Float3 {
+    fn div_assign(&mut self, rhs: f32) {
+        self.x /= rhs;
+        self.y /= rhs;
+        self.z /= rhs;
+    }
+}
+
+/// 4-component `f32` vector (`vec4f` in WGSL).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Float4 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+/// Alias for [`Float4`].
+pub type Vec4 = Float4;
+
+impl Float4 {
+    /// Construct a [`Float4`] from `x`, `y`, `z`, and `w` components.
+    pub fn new(x: f32, y: f32, z: f32, w: f32) -> Self {
+        Self { x, y, z, w }
+    }
+
+    /// Euclidean length of this vector.
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt()
+    }
+
+    /// Unit-length vector in the same direction (or zero vector if length is `0`).
+    pub fn normalize(self) -> Self {
+        let len = self.length();
+        if len > 0.0 {
+            self / len
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Dot product with `other`.
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+    }
+
+    /// Convert to `[x, y, z, w]`.
+    pub fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
+    }
+}
+
+impl From<f32> for Float4 {
+    fn from(v: f32) -> Self {
+        Self {
+            x: v,
+            y: v,
+            z: v,
+            w: v,
+        }
+    }
+}
+impl From<[f32; 4]> for Float4 {
+    fn from(v: [f32; 4]) -> Self {
+        Self {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+            w: v[3],
+        }
+    }
+}
+impl From<Float4> for [f32; 4] {
+    fn from(v: Float4) -> Self {
+        [v.x, v.y, v.z, v.w]
+    }
+}
+impl From<(f32, f32, f32, f32)> for Float4 {
+    fn from(v: (f32, f32, f32, f32)) -> Self {
+        Self {
+            x: v.0,
+            y: v.1,
+            z: v.2,
+            w: v.3,
+        }
+    }
+}
+impl From<Float4> for (f32, f32, f32, f32) {
+    fn from(v: Float4) -> Self {
+        (v.x, v.y, v.z, v.w)
+    }
+}
+
+impl Neg for Float4 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y, -self.z, -self.w)
+    }
+}
+impl Add for Float4 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(
+            self.x + rhs.x,
+            self.y + rhs.y,
+            self.z + rhs.z,
+            self.w + rhs.w,
+        )
+    }
+}
+impl Add<f32> for Float4 {
+    type Output = Self;
+    fn add(self, rhs: f32) -> Self {
+        Self::new(self.x + rhs, self.y + rhs, self.z + rhs, self.w + rhs)
+    }
+}
+impl Add<Float4> for f32 {
+    type Output = Float4;
+    fn add(self, rhs: Float4) -> Float4 {
+        Float4::new(self + rhs.x, self + rhs.y, self + rhs.z, self + rhs.w)
+    }
+}
+impl AddAssign for Float4 {
+    fn add_assign(&mut self, rhs: Self) {
+        self.x += rhs.x;
+        self.y += rhs.y;
+        self.z += rhs.z;
+        self.w += rhs.w;
+    }
+}
+impl AddAssign<f32> for Float4 {
+    fn add_assign(&mut self, rhs: f32) {
+        self.x += rhs;
+        self.y += rhs;
+        self.z += rhs;
+        self.w += rhs;
+    }
+}
+impl Sub for Float4 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(
+            self.x - rhs.x,
+            self.y - rhs.y,
+            self.z - rhs.z,
+            self.w - rhs.w,
+        )
+    }
+}
+impl Sub<f32> for Float4 {
+    type Output = Self;
+    fn sub(self, rhs: f32) -> Self {
+        Self::new(self.x - rhs, self.y - rhs, self.z - rhs, self.w - rhs)
+    }
+}
+impl Sub<Float4> for f32 {
+    type Output = Float4;
+    fn sub(self, rhs: Float4) -> Float4 {
+        Float4::new(self - rhs.x, self - rhs.y, self - rhs.z, self - rhs.w)
+    }
+}
+impl SubAssign for Float4 {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.x -= rhs.x;
+        self.y -= rhs.y;
+        self.z -= rhs.z;
+        self.w -= rhs.w;
+    }
+}
+impl SubAssign<f32> for Float4 {
+    fn sub_assign(&mut self, rhs: f32) {
+        self.x -= rhs;
+        self.y -= rhs;
+        self.z -= rhs;
+        self.w -= rhs;
+    }
+}
+impl Mul for Float4 {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(
+            self.x * rhs.x,
+            self.y * rhs.y,
+            self.z * rhs.z,
+            self.w * rhs.w,
+        )
+    }
+}
+impl Mul<f32> for Float4 {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs, self.z * rhs, self.w * rhs)
+    }
+}
+impl Mul<Float4> for f32 {
+    type Output = Float4;
+    fn mul(self, rhs: Float4) -> Float4 {
+        Float4::new(self * rhs.x, self * rhs.y, self * rhs.z, self * rhs.w)
+    }
+}
+impl MulAssign for Float4 {
+    fn mul_assign(&mut self, rhs: Self) {
+        self.x *= rhs.x;
+        self.y *= rhs.y;
+        self.z *= rhs.z;
+        self.w *= rhs.w;
+    }
+}
+impl MulAssign<f32> for Float4 {
+    fn mul_assign(&mut self, rhs: f32) {
+        self.x *= rhs;
+        self.y *= rhs;
+        self.z *= rhs;
+        self.w *= rhs;
+    }
+}
+impl Div for Float4 {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        Self::new(
+            self.x / rhs.x,
+            self.y / rhs.y,
+            self.z / rhs.z,
+            self.w / rhs.w,
+        )
+    }
+}
+impl Div<f32> for Float4 {
+    type Output = Self;
+    fn div(self, rhs: f32) -> Self {
+        Self::new(self.x / rhs, self.y / rhs, self.z / rhs, self.w / rhs)
+    }
+}
+impl Div<Float4> for f32 {
+    type Output = Float4;
+    fn div(self, rhs: Float4) -> Float4 {
+        Float4::new(self / rhs.x, self / rhs.y, self / rhs.z, self / rhs.w)
+    }
+}
+impl DivAssign for Float4 {
+    fn div_assign(&mut self, rhs: Self) {
+        self.x /= rhs.x;
+        self.y /= rhs.y;
+        self.z /= rhs.z;
+        self.w /= rhs.w;
+    }
+}
+impl DivAssign<f32> for Float4 {
+    fn div_assign(&mut self, rhs: f32) {
+        self.x /= rhs;
+        self.y /= rhs;
+        self.z /= rhs;
+        self.w /= rhs;
+    }
+}
+
+/// 2×2 column-major `f32` matrix (`mat2x2f` in WGSL; 16 bytes in GPU buffers).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Matrix2 {
+    pub cols: [Float2; 2],
+}
+
+/// Alias for [`Matrix2`].
+pub type Float2x2 = Matrix2;
+
+impl Matrix2 {
+    /// Construct a [`Matrix2`] from two column vectors (matching WGSL `mat2x2f(c0, c1)`).
+    pub fn new(c0: Float2, c1: Float2) -> Self {
+        Self { cols: [c0, c1] }
+    }
+
+    /// Return the 2×2 identity matrix.
+    pub fn identity() -> Self {
+        Self::new(Float2::new(1.0, 0.0), Float2::new(0.0, 1.0))
+    }
+
+    /// Return the transpose of this matrix.
+    pub fn transpose(self) -> Self {
+        Self::new(
+            Float2::new(self.cols[0].x, self.cols[1].x),
+            Float2::new(self.cols[0].y, self.cols[1].y),
+        )
+    }
+
+    /// Convert to column-major `[[f32; 2]; 2]`.
+    pub fn to_cols_array_2d(self) -> [[f32; 2]; 2] {
+        [self.cols[0].to_array(), self.cols[1].to_array()]
+    }
+}
+
+impl From<f32> for Matrix2 {
+    fn from(diag: f32) -> Self {
+        Self::new(Float2::new(diag, 0.0), Float2::new(0.0, diag))
+    }
+}
+impl From<[Float2; 2]> for Matrix2 {
+    fn from(cols: [Float2; 2]) -> Self {
+        Self { cols }
+    }
+}
+impl From<(Float2, Float2)> for Matrix2 {
+    fn from(cols: (Float2, Float2)) -> Self {
+        Self::new(cols.0, cols.1)
+    }
+}
+impl From<[[f32; 2]; 2]> for Matrix2 {
+    fn from(cols: [[f32; 2]; 2]) -> Self {
+        Self::new(Float2::from(cols[0]), Float2::from(cols[1]))
+    }
+}
+impl From<[f32; 4]> for Matrix2 {
+    fn from(v: [f32; 4]) -> Self {
+        Self::new(Float2::new(v[0], v[1]), Float2::new(v[2], v[3]))
+    }
+}
+impl Mul<Float2> for Matrix2 {
+    type Output = Float2;
+    fn mul(self, rhs: Float2) -> Float2 {
+        self.cols[0] * rhs.x + self.cols[1] * rhs.y
+    }
+}
+impl Mul<Matrix2> for Matrix2 {
+    type Output = Matrix2;
+    fn mul(self, rhs: Matrix2) -> Matrix2 {
+        Matrix2::new(self * rhs.cols[0], self * rhs.cols[1])
+    }
+}
+
+/// 3×3 column-major `f32` matrix (`mat3x3f` in WGSL; columns 16-byte aligned, 48 bytes in GPU buffers).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Matrix3 {
+    pub cols: [Float3; 3],
+}
+
+/// Alias for [`Matrix3`].
+pub type Float3x3 = Matrix3;
+
+impl Matrix3 {
+    /// Construct a [`Matrix3`] from three column vectors (matching WGSL `mat3x3f(c0, c1, c2)`).
+    pub fn new(c0: Float3, c1: Float3, c2: Float3) -> Self {
+        Self { cols: [c0, c1, c2] }
+    }
+
+    /// Return the 3×3 identity matrix.
+    pub fn identity() -> Self {
+        Self::new(
+            Float3::new(1.0, 0.0, 0.0),
+            Float3::new(0.0, 1.0, 0.0),
+            Float3::new(0.0, 0.0, 1.0),
+        )
+    }
+
+    /// Return the transpose of this matrix.
+    pub fn transpose(self) -> Self {
+        Self::new(
+            Float3::new(self.cols[0].x, self.cols[1].x, self.cols[2].x),
+            Float3::new(self.cols[0].y, self.cols[1].y, self.cols[2].y),
+            Float3::new(self.cols[0].z, self.cols[1].z, self.cols[2].z),
+        )
+    }
+
+    /// Convert to column-major `[[f32; 3]; 3]`.
+    pub fn to_cols_array_2d(self) -> [[f32; 3]; 3] {
+        [
+            self.cols[0].to_array(),
+            self.cols[1].to_array(),
+            self.cols[2].to_array(),
+        ]
+    }
+}
+
+impl From<f32> for Matrix3 {
+    fn from(diag: f32) -> Self {
+        Self::new(
+            Float3::new(diag, 0.0, 0.0),
+            Float3::new(0.0, diag, 0.0),
+            Float3::new(0.0, 0.0, diag),
+        )
+    }
+}
+impl From<[Float3; 3]> for Matrix3 {
+    fn from(cols: [Float3; 3]) -> Self {
+        Self { cols }
+    }
+}
+impl From<(Float3, Float3, Float3)> for Matrix3 {
+    fn from(cols: (Float3, Float3, Float3)) -> Self {
+        Self::new(cols.0, cols.1, cols.2)
+    }
+}
+impl From<[[f32; 3]; 3]> for Matrix3 {
+    fn from(cols: [[f32; 3]; 3]) -> Self {
+        Self::new(
+            Float3::from(cols[0]),
+            Float3::from(cols[1]),
+            Float3::from(cols[2]),
+        )
+    }
+}
+impl From<[f32; 9]> for Matrix3 {
+    fn from(v: [f32; 9]) -> Self {
+        Self::new(
+            Float3::new(v[0], v[1], v[2]),
+            Float3::new(v[3], v[4], v[5]),
+            Float3::new(v[6], v[7], v[8]),
+        )
+    }
+}
+impl Mul<Float3> for Matrix3 {
+    type Output = Float3;
+    fn mul(self, rhs: Float3) -> Float3 {
+        self.cols[0] * rhs.x + self.cols[1] * rhs.y + self.cols[2] * rhs.z
+    }
+}
+impl Mul<Matrix3> for Matrix3 {
+    type Output = Matrix3;
+    fn mul(self, rhs: Matrix3) -> Matrix3 {
+        Matrix3::new(self * rhs.cols[0], self * rhs.cols[1], self * rhs.cols[2])
+    }
+}
+
+/// 4×4 column-major `f32` matrix (`mat4x4f` in WGSL; 64 bytes in GPU buffers).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Matrix4 {
+    pub cols: [Float4; 4],
+}
+
+/// Alias for [`Matrix4`].
+pub type Float4x4 = Matrix4;
+
+impl Matrix4 {
+    /// Construct a [`Matrix4`] from four column vectors (matching WGSL `mat4x4f(c0, c1, c2, c3)`).
+    pub fn new(c0: Float4, c1: Float4, c2: Float4, c3: Float4) -> Self {
+        Self {
+            cols: [c0, c1, c2, c3],
+        }
+    }
+
+    /// Return the 4×4 identity matrix.
+    pub fn identity() -> Self {
+        Self::new(
+            Float4::new(1.0, 0.0, 0.0, 0.0),
+            Float4::new(0.0, 1.0, 0.0, 0.0),
+            Float4::new(0.0, 0.0, 1.0, 0.0),
+            Float4::new(0.0, 0.0, 0.0, 1.0),
+        )
+    }
+
+    /// Return the transpose of this matrix.
+    pub fn transpose(self) -> Self {
+        Self::new(
+            Float4::new(
+                self.cols[0].x,
+                self.cols[1].x,
+                self.cols[2].x,
+                self.cols[3].x,
+            ),
+            Float4::new(
+                self.cols[0].y,
+                self.cols[1].y,
+                self.cols[2].y,
+                self.cols[3].y,
+            ),
+            Float4::new(
+                self.cols[0].z,
+                self.cols[1].z,
+                self.cols[2].z,
+                self.cols[3].z,
+            ),
+            Float4::new(
+                self.cols[0].w,
+                self.cols[1].w,
+                self.cols[2].w,
+                self.cols[3].w,
+            ),
+        )
+    }
+
+    /// Convert to column-major `[[f32; 4]; 4]`.
+    pub fn to_cols_array_2d(self) -> [[f32; 4]; 4] {
+        [
+            self.cols[0].to_array(),
+            self.cols[1].to_array(),
+            self.cols[2].to_array(),
+            self.cols[3].to_array(),
+        ]
+    }
+}
+
+impl From<f32> for Matrix4 {
+    fn from(diag: f32) -> Self {
+        Self::new(
+            Float4::new(diag, 0.0, 0.0, 0.0),
+            Float4::new(0.0, diag, 0.0, 0.0),
+            Float4::new(0.0, 0.0, diag, 0.0),
+            Float4::new(0.0, 0.0, 0.0, diag),
+        )
+    }
+}
+impl From<[Float4; 4]> for Matrix4 {
+    fn from(cols: [Float4; 4]) -> Self {
+        Self { cols }
+    }
+}
+impl From<(Float4, Float4, Float4, Float4)> for Matrix4 {
+    fn from(cols: (Float4, Float4, Float4, Float4)) -> Self {
+        Self::new(cols.0, cols.1, cols.2, cols.3)
+    }
+}
+impl From<[[f32; 4]; 4]> for Matrix4 {
+    fn from(cols: [[f32; 4]; 4]) -> Self {
+        Self::new(
+            Float4::from(cols[0]),
+            Float4::from(cols[1]),
+            Float4::from(cols[2]),
+            Float4::from(cols[3]),
+        )
+    }
+}
+impl From<[f32; 16]> for Matrix4 {
+    fn from(v: [f32; 16]) -> Self {
+        Self::new(
+            Float4::new(v[0], v[1], v[2], v[3]),
+            Float4::new(v[4], v[5], v[6], v[7]),
+            Float4::new(v[8], v[9], v[10], v[11]),
+            Float4::new(v[12], v[13], v[14], v[15]),
+        )
+    }
+}
+impl Mul<Float4> for Matrix4 {
+    type Output = Float4;
+    fn mul(self, rhs: Float4) -> Float4 {
+        self.cols[0] * rhs.x
+            + self.cols[1] * rhs.y
+            + self.cols[2] * rhs.z
+            + self.cols[3] * rhs.w
+    }
+}
+impl Mul<Matrix4> for Matrix4 {
+    type Output = Matrix4;
+    fn mul(self, rhs: Matrix4) -> Matrix4 {
+        Matrix4::new(
+            self * rhs.cols[0],
+            self * rhs.cols[1],
+            self * rhs.cols[2],
+            self * rhs.cols[3],
+        )
+    }
+}
+
+// --- GPU storage buffers ---
+
+const MAX_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+mod private {
+    pub trait BufferElementSealed: Copy {
+        const KIND: u32;
+        const STRIDE: usize;
+        fn append_wgsl_bytes(self, out: &mut Vec<u8>);
+    }
+}
+
+/// Sealed trait for value types stored in a GPU [`Buffer`].
+///
+/// Implemented for [`Float`], [`Float2`], [`Float3`], [`Float4`], [`Matrix2`],
+/// [`Matrix3`], and [`Matrix4`] (and their aliases [`Vec2`], [`Vec3`], [`Vec4`],
+/// [`Float2x2`], [`Float3x3`], [`Float4x4`]).
+pub trait BufferElement: Copy + private::BufferElementSealed {}
+
+fn push_f32_le(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+impl private::BufferElementSealed for Float {
+    const KIND: u32 = 0;
+    const STRIDE: usize = 4;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        push_f32_le(out, self.0);
+    }
+}
+impl BufferElement for Float {}
+
+impl private::BufferElementSealed for Float2 {
+    const KIND: u32 = 1;
+    const STRIDE: usize = 8;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        push_f32_le(out, self.x);
+        push_f32_le(out, self.y);
+    }
+}
+impl BufferElement for Float2 {}
+
+impl private::BufferElementSealed for Float3 {
+    const KIND: u32 = 2;
+    const STRIDE: usize = 16;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        push_f32_le(out, self.x);
+        push_f32_le(out, self.y);
+        push_f32_le(out, self.z);
+        push_f32_le(out, 0.0);
+    }
+}
+impl BufferElement for Float3 {}
+
+impl private::BufferElementSealed for Float4 {
+    const KIND: u32 = 3;
+    const STRIDE: usize = 16;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        push_f32_le(out, self.x);
+        push_f32_le(out, self.y);
+        push_f32_le(out, self.z);
+        push_f32_le(out, self.w);
+    }
+}
+impl BufferElement for Float4 {}
+
+impl private::BufferElementSealed for Matrix2 {
+    const KIND: u32 = 4;
+    const STRIDE: usize = 16;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        for col in self.cols {
+            push_f32_le(out, col.x);
+            push_f32_le(out, col.y);
+        }
+    }
+}
+impl BufferElement for Matrix2 {}
+
+impl private::BufferElementSealed for Matrix3 {
+    const KIND: u32 = 5;
+    const STRIDE: usize = 48;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        for col in self.cols {
+            push_f32_le(out, col.x);
+            push_f32_le(out, col.y);
+            push_f32_le(out, col.z);
+            push_f32_le(out, 0.0);
+        }
+    }
+}
+impl BufferElement for Matrix3 {}
+
+impl private::BufferElementSealed for Matrix4 {
+    const KIND: u32 = 6;
+    const STRIDE: usize = 64;
+    fn append_wgsl_bytes(self, out: &mut Vec<u8>) {
+        for col in self.cols {
+            push_f32_le(out, col.x);
+            push_f32_le(out, col.y);
+            push_f32_le(out, col.z);
+            push_f32_le(out, col.w);
+        }
+    }
+}
+impl BufferElement for Matrix4 {}
+
+/// Handle to a host-owned GPU storage buffer shared between [`ComputeShader`]
+/// and [`RenderShader`] without GPU-to-CPU readback.
+#[derive(Clone, Debug, Default)]
+pub struct Buffer {
+    id: u32,
+    len: u32,
+}
+
+impl Buffer {
+    /// Allocate a zero-initialized GPU storage buffer of `count` elements of type `T`.
+    pub fn new<T: BufferElement>(count: u32) -> Self {
+        let id = unsafe { hp_buffer_new(T::KIND, count) };
+        Self {
+            id,
+            len: if id != 0 { count } else { 0 },
+        }
+    }
+
+    /// Allocate a GPU storage buffer initialized with the contents of `data`.
+    pub fn from_slice<T: BufferElement>(data: &[T]) -> Self {
+        let Some(byte_len) = data.len().checked_mul(T::STRIDE) else {
+            let _ = unsafe {
+                hp_buffer_from_bytes(T::KIND, std::ptr::null(), (MAX_BUFFER_BYTES as u32) + 1)
+            };
+            return Self::default();
+        };
+        if byte_len > MAX_BUFFER_BYTES {
+            let _ = unsafe {
+                hp_buffer_from_bytes(T::KIND, std::ptr::null(), (MAX_BUFFER_BYTES as u32) + 1)
+            };
+            return Self::default();
+        }
+        let mut bytes = Vec::with_capacity(byte_len);
+        for &item in data {
+            item.append_wgsl_bytes(&mut bytes);
+        }
+        let id = unsafe { hp_buffer_from_bytes(T::KIND, bytes.as_ptr(), bytes.len() as u32) };
+        Self {
+            id,
+            len: if id != 0 { data.len() as u32 } else { 0 },
+        }
+    }
+
+    /// Upload `data` into this buffer starting at element 0, ordered with
+    /// `dispatch` and `draw_*` calls.
+    pub fn write<T: BufferElement>(&self, data: &[T]) {
+        if data.is_empty() {
+            return;
+        }
+        let Some(byte_len) = data.len().checked_mul(T::STRIDE) else {
+            unsafe {
+                hp_buffer_write(
+                    self.id,
+                    T::KIND,
+                    std::ptr::null(),
+                    (MAX_BUFFER_BYTES as u32) + 1,
+                );
+            }
+            return;
+        };
+        if byte_len > MAX_BUFFER_BYTES {
+            unsafe {
+                hp_buffer_write(
+                    self.id,
+                    T::KIND,
+                    std::ptr::null(),
+                    (MAX_BUFFER_BYTES as u32) + 1,
+                );
+            }
+            return;
+        }
+        let mut bytes = Vec::with_capacity(byte_len);
+        for &item in data {
+            item.append_wgsl_bytes(&mut bytes);
+        }
+        unsafe {
+            hp_buffer_write(self.id, T::KIND, bytes.as_ptr(), bytes.len() as u32);
+        }
+    }
+
+    /// Number of elements in this buffer (`0` for [`Buffer::default`] or failed allocations).
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// Whether this buffer contains zero elements.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`,
+/// `mat3x3f`, or `mat4x4f`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UniformValue {
     Float(f32),
     Vec2([f32; 2]),
+    Vec3([f32; 3]),
     Vec4([f32; 4]),
+    Mat2([[f32; 2]; 2]),
+    Mat3([[f32; 3]; 3]),
+    Mat4([[f32; 4]; 4]),
 }
 
 impl UniformValue {
-    fn to_raw(self) -> (u32, f32, f32, f32, f32) {
+    fn to_bytes(self) -> (u32, Vec<u8>) {
+        let mut out = Vec::new();
         match self {
-            UniformValue::Float(x) => (0, x, 0.0, 0.0, 0.0),
-            UniformValue::Vec2([x, y]) => (1, x, y, 0.0, 0.0),
-            UniformValue::Vec4([x, y, z, w]) => (2, x, y, z, w),
+            UniformValue::Float(x) => {
+                push_f32_le(&mut out, x);
+                (0, out)
+            }
+            UniformValue::Vec2(v) => {
+                for x in v {
+                    push_f32_le(&mut out, x);
+                }
+                (1, out)
+            }
+            UniformValue::Vec4(v) => {
+                for x in v {
+                    push_f32_le(&mut out, x);
+                }
+                (2, out)
+            }
+            UniformValue::Vec3(v) => {
+                for x in v {
+                    push_f32_le(&mut out, x);
+                }
+                (3, out)
+            }
+            UniformValue::Mat2(cols) => {
+                for col in cols {
+                    for x in col {
+                        push_f32_le(&mut out, x);
+                    }
+                }
+                (4, out)
+            }
+            UniformValue::Mat3(cols) => {
+                for col in cols {
+                    for x in col {
+                        push_f32_le(&mut out, x);
+                    }
+                }
+                (5, out)
+            }
+            UniformValue::Mat4(cols) => {
+                for col in cols {
+                    for x in col {
+                        push_f32_le(&mut out, x);
+                    }
+                }
+                (6, out)
+            }
         }
     }
 }
@@ -451,16 +1929,54 @@ impl From<f32> for UniformValue {
         UniformValue::Float(v)
     }
 }
-
 impl From<[f32; 2]> for UniformValue {
     fn from(v: [f32; 2]) -> Self {
         UniformValue::Vec2(v)
     }
 }
-
+impl From<[f32; 3]> for UniformValue {
+    fn from(v: [f32; 3]) -> Self {
+        UniformValue::Vec3(v)
+    }
+}
 impl From<[f32; 4]> for UniformValue {
     fn from(v: [f32; 4]) -> Self {
         UniformValue::Vec4(v)
+    }
+}
+impl From<Float> for UniformValue {
+    fn from(v: Float) -> Self {
+        UniformValue::Float(v.0)
+    }
+}
+impl From<Float2> for UniformValue {
+    fn from(v: Float2) -> Self {
+        UniformValue::Vec2(v.to_array())
+    }
+}
+impl From<Float3> for UniformValue {
+    fn from(v: Float3) -> Self {
+        UniformValue::Vec3(v.to_array())
+    }
+}
+impl From<Float4> for UniformValue {
+    fn from(v: Float4) -> Self {
+        UniformValue::Vec4(v.to_array())
+    }
+}
+impl From<Matrix2> for UniformValue {
+    fn from(v: Matrix2) -> Self {
+        UniformValue::Mat2(v.to_cols_array_2d())
+    }
+}
+impl From<Matrix3> for UniformValue {
+    fn from(v: Matrix3) -> Self {
+        UniformValue::Mat3(v.to_cols_array_2d())
+    }
+}
+impl From<Matrix4> for UniformValue {
+    fn from(v: Matrix4) -> Self {
+        UniformValue::Mat4(v.to_cols_array_2d())
     }
 }
 
@@ -482,14 +1998,21 @@ impl PixelShader {
         Self { id }
     }
 
-    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or
-    /// `[f32; 4]`) and return `self` for builder chaining.
+    /// Declare a custom uniform with its initial value and return `self` for
+    /// builder chaining.
     pub fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
         if self.id != 0 {
             let n = name.into();
-            let (kind, x, y, z, w) = value.into().to_raw();
+            let (kind, bytes) = value.into().to_bytes();
             unsafe {
-                hp_shader_uniform(self.id, n.as_ptr(), n.len() as u32, kind, x, y, z, w);
+                hp_shader_uniform_bytes(
+                    self.id,
+                    n.as_ptr(),
+                    n.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
             }
         }
         self
@@ -498,19 +2021,26 @@ impl PixelShader {
     /// Update the value of a previously declared custom uniform.
     pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
         if self.id != 0 {
-            let (kind, x, y, z, w) = value.into().to_raw();
+            let (kind, bytes) = value.into().to_bytes();
             unsafe {
-                hp_shader_set(self.id, name.as_ptr(), name.len() as u32, kind, x, y, z, w);
+                hp_shader_set_bytes(
+                    self.id,
+                    name.as_ptr(),
+                    name.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
             }
         }
     }
 }
 
-/// Custom WGSL vertex + fragment shader drawn with points, lines, or triangles
-/// in canvas-pixel coordinates.
+/// Custom WGSL vertex + fragment shader drawn with points, lines, triangles, or
+/// sized quads in canvas-pixel coordinates.
 ///
 /// Mirrors `hipparchia::RenderShader`; shader validation, compilation, and
-/// uniform storage are handled by the host runtime.
+/// uniform/buffer storage are handled by the host runtime.
 #[derive(Clone, Debug, Default)]
 pub struct RenderShader {
     id: u32,
@@ -526,14 +2056,21 @@ impl RenderShader {
         Self { id }
     }
 
-    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or
-    /// `[f32; 4]`) and return `self` for builder chaining.
+    /// Declare a custom uniform with its initial value and return `self` for
+    /// builder chaining.
     pub fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
         if self.id != 0 {
             let n = name.into();
-            let (kind, x, y, z, w) = value.into().to_raw();
+            let (kind, bytes) = value.into().to_bytes();
             unsafe {
-                hp_render_shader_uniform(self.id, n.as_ptr(), n.len() as u32, kind, x, y, z, w);
+                hp_render_shader_uniform_bytes(
+                    self.id,
+                    n.as_ptr(),
+                    n.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
             }
         }
         self
@@ -542,9 +2079,139 @@ impl RenderShader {
     /// Update the value of a previously declared custom uniform.
     pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
         if self.id != 0 {
-            let (kind, x, y, z, w) = value.into().to_raw();
+            let (kind, bytes) = value.into().to_bytes();
             unsafe {
-                hp_render_shader_set(self.id, name.as_ptr(), name.len() as u32, kind, x, y, z, w);
+                hp_render_shader_set_bytes(
+                    self.id,
+                    name.as_ptr(),
+                    name.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
+            }
+        }
+    }
+
+    /// Bind a GPU [`Buffer`] read-only under `<name>: array<T>` and return
+    /// `self` for builder chaining.
+    pub fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            unsafe {
+                hp_render_shader_buffer(self.id, n.as_ptr(), n.len() as u32, buf.id);
+            }
+        }
+        self
+    }
+
+    /// Swap a previously declared buffer binding to another [`Buffer`] of the
+    /// same element type without recompiling.
+    pub fn set_buffer(&mut self, name: &str, buf: &Buffer) {
+        if self.id != 0 {
+            unsafe {
+                hp_render_shader_set_buffer(self.id, name.as_ptr(), name.len() as u32, buf.id);
+            }
+        }
+    }
+
+    /// Render fragment output in the sketch's spot highlight color (locked once
+    /// per sketch, matching [`highlight`]).
+    pub fn highlight(self, color: HighlightColor) -> Self {
+        if self.id != 0 {
+            unsafe {
+                hp_render_shader_highlight(self.id, color as u32);
+            }
+        }
+        self
+    }
+}
+
+/// Custom WGSL compute shader executed with [`dispatch`], [`dispatch_2d`], or
+/// [`dispatch_3d`].
+///
+/// Mirrors `hipparchia::ComputeShader`; shader validation, compilation, and
+/// uniform/buffer storage are handled by the host runtime.
+#[derive(Clone, Debug, Default)]
+pub struct ComputeShader {
+    id: u32,
+}
+
+impl ComputeShader {
+    /// Compile a new [`ComputeShader`] from WGSL source defining `fn main(id: vec3u)`.
+    pub fn new(source: impl Into<String>) -> Self {
+        let s = source.into();
+        let id = unsafe { hp_compute_shader_new(s.as_ptr(), s.len() as u32) };
+        Self { id }
+    }
+
+    /// Declare a custom uniform with its initial value and return `self` for
+    /// builder chaining.
+    pub fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            let (kind, bytes) = value.into().to_bytes();
+            unsafe {
+                hp_compute_shader_uniform_bytes(
+                    self.id,
+                    n.as_ptr(),
+                    n.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
+            }
+        }
+        self
+    }
+
+    /// Update the value of a previously declared custom uniform.
+    pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
+        if self.id != 0 {
+            let (kind, bytes) = value.into().to_bytes();
+            unsafe {
+                hp_compute_shader_set_bytes(
+                    self.id,
+                    name.as_ptr(),
+                    name.len() as u32,
+                    kind,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
+            }
+        }
+    }
+
+    /// Bind a GPU [`Buffer`] read-write (`var<storage, read_write> <name>: array<T>`)
+    /// and return `self` for builder chaining.
+    pub fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            unsafe {
+                hp_compute_shader_buffer(self.id, n.as_ptr(), n.len() as u32, buf.id, 1);
+            }
+        }
+        self
+    }
+
+    /// Bind a GPU [`Buffer`] read-only (`var<storage, read> <name>: array<T>`)
+    /// and return `self` for builder chaining.
+    pub fn buffer_read(self, name: impl Into<String>, buf: &Buffer) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            unsafe {
+                hp_compute_shader_buffer(self.id, n.as_ptr(), n.len() as u32, buf.id, 0);
+            }
+        }
+        self
+    }
+
+    /// Swap a previously declared buffer binding to another [`Buffer`] of the
+    /// same element type, preserving its access mode without recompiling.
+    pub fn set_buffer(&mut self, name: &str, buf: &Buffer) {
+        if self.id != 0 {
+            unsafe {
+                hp_compute_shader_set_buffer(self.id, name.as_ptr(), name.len() as u32, buf.id);
             }
         }
     }
@@ -884,6 +2551,48 @@ pub fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instan
     }
 }
 
+/// Expand each of `count` vertices into a square of `quad_size` canvas pixels
+/// centered on the vertex, copying its `Varyings` to all four corners.
+pub fn draw_quads(shader: &RenderShader, count: u32, quad_size: f32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader_quads(shader.id, count, 1, quad_size) };
+    }
+}
+
+/// Instanced sized-quad draw: expands each `(index, instance)` vertex into a
+/// square of `quad_size` canvas pixels centered on the vertex.
+pub fn draw_quads_instanced(
+    shader: &RenderShader,
+    vertex_count: u32,
+    instances: u32,
+    quad_size: f32,
+) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader_quads(shader.id, vertex_count, instances, quad_size) };
+    }
+}
+
+/// Run `shader` for 1D compute invocations `id.x in 0..count` (`id.y = 0, id.z = 0`).
+pub fn dispatch(shader: &ComputeShader, count: u32) {
+    if shader.id != 0 {
+        unsafe { hp_dispatch_compute(shader.id, 0, count, 1, 1) };
+    }
+}
+
+/// Run `shader` for 2D compute invocations `id.x in 0..w`, `id.y in 0..h` (`id.z = 0`).
+pub fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32) {
+    if shader.id != 0 {
+        unsafe { hp_dispatch_compute(shader.id, 1, w, h, 1) };
+    }
+}
+
+/// Run `shader` for 3D compute invocations `id.x in 0..x`, `id.y in 0..y`, `id.z in 0..z`.
+pub fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32) {
+    if shader.id != 0 {
+        unsafe { hp_dispatch_compute(shader.id, 2, x, y, z) };
+    }
+}
+
 /// Whether a GIF recording is currently active.
 pub fn is_recording_gif() -> bool {
     unsafe { hp_is_recording_gif() != 0 }
@@ -932,16 +2641,18 @@ macro_rules! sketch {
 /// Convenience import for sketches: `use hipparchia::prelude::*;`
 pub mod prelude {
     pub use crate::{
-        background, circle, cos, dither, draw_lines, draw_lines_instanced, draw_points,
-        draw_points_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
+        background, circle, cos, dispatch, dispatch_2d, dispatch_3d, dither, draw_lines,
+        draw_lines_instanced, draw_points, draw_points_instanced, draw_quads,
+        draw_quads_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
         ellipse_mode, exit, fill, frame_count, height, highlight, image, image_size,
         is_recording_gif, line, list, log, map, mouse_pressed, mouse_x, mouse_y, no_fill,
         no_stroke, pop, progress, push, random, random_max, random_range, random_unit, rect,
         rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, sin, size, sketch, square,
         stroke, stroke_cap, stroke_weight, tan, time, translate, update_and_draw, width, zoom,
-        DitherAlgorithm, EllipseMode, GifMode, HighlightColor, List, ListExt, PixelShader,
-        RectMode, RenderShader, Sketch, StrokeCap, Thing, ThingListExt, UniformValue, GRAY_LEVELS,
-        MAX_SIZE,
+        Buffer, BufferElement, ComputeShader, DitherAlgorithm, EllipseMode, Float, Float2,
+        Float2x2, Float3, Float3x3, Float4, Float4x4, GifMode, HighlightColor, List, ListExt,
+        Matrix2, Matrix3, Matrix4, PixelShader, RectMode, RenderShader, Sketch, StrokeCap, Thing,
+        ThingListExt, UniformValue, Vec2, Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
     };
 }
 

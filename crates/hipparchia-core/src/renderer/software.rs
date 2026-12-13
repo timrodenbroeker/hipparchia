@@ -369,9 +369,10 @@ pub fn render_frame_to_rgba_cpu(
                 images,
                 image_assets,
             ),
-            RenderStep::Shader(_) | RenderStep::Render(_) => {
+            RenderStep::Shader(_) | RenderStep::Render(_) | RenderStep::Compute(_) => {
                 skipped_shaders = true;
             }
+            RenderStep::BufferWrite { .. } => {}
         }
     }
     if let Some((algo, colors)) = frame.dither {
@@ -430,6 +431,7 @@ mod tests {
                 (cw, ch),
                 &frame,
                 h.images(),
+                h.buffers(),
             )
             .expect("GPU render failed");
             let (cpu, _) = render_frame_to_rgba_cpu((cw, ch), &frame, h.images());

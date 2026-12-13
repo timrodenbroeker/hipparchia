@@ -959,3 +959,151 @@ sketch!(RenderDemo);
     runner.step().expect("frame 1 after reset");
     assert_eq!(px(runner.frame().rgba, 9, 9), [255, 255, 255, 255]);
 }
+
+
+#[test]
+fn wasm_compute_buffer_reset_and_gif_export_isolation() {
+    let code = r##"
+use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct CounterCompute {
+    state: Buffer,
+    init: ComputeShader,
+    step: ComputeShader,
+    render: RenderShader,
+}
+
+impl Sketch for CounterCompute {
+    fn setup(&mut self) {
+        size(16, 16);
+        self.state = Buffer::new::<Float>(1);
+        self.init = ComputeShader::new(
+            r#"
+            fn main(id: vec3u) {
+                state[0] = 0.0;
+            }
+            "#,
+        )
+        .buffer("state", &self.state);
+        self.step = ComputeShader::new(
+            r#"
+            fn main(id: vec3u) {
+                state[0] = state[0] + 1.0;
+            }
+            "#,
+        )
+        .buffer("state", &self.state);
+        self.render = RenderShader::new(
+            r#"
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                return Vertex(vec2f(8.0, 8.0));
+            }
+            fn fragment() -> vec4f {
+                let g = clamp(state[0] / 10.0, 0.0, 1.0);
+                return vec4f(vec3f(g), 1.0);
+            }
+            "#,
+        )
+        .buffer("state", &self.state);
+        dispatch(&self.init, 1);
+    }
+
+    fn draw(&mut self) {
+        background(0);
+        dispatch(&self.step, 1);
+        draw_quads(&self.render, 1, 8.0);
+    }
+}
+
+sketch!(CounterCompute);
+"##;
+
+    let wasm = compile_inline_wasm(code, "hipparchia", "compute-buffer-isolation");
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, repo_root()).expect("load ok");
+    runner.setup().expect("setup ok");
+    assert!(runner.take_logs().is_empty());
+
+    let center_r = |rgba: &[u8]| -> u8 { rgba[(8 * 16 + 8) * 4] };
+
+    // Step live preview 5 times -> state[0] == 5.0 -> ~0.5 -> ~128
+    for _ in 0..5 {
+        runner.step().expect("step ok");
+    }
+    let live_f5 = center_r(runner.frame().rgba);
+    assert!(
+        (live_f5 as i32 - 128).abs() <= 4,
+        "live frame 5 expected ~128, got {live_f5}"
+    );
+
+    // Export a 3-frame GIF (runs in its own isolated Context with its own GPU buffers)
+    let dir = temp_test_dir("compute-isolation-gif");
+    let gif_path = dir.join("out.gif");
+    runner
+        .export_gif(&gif_path, 15, 3)
+        .expect("export_gif ok");
+    let file = std::fs::File::open(&gif_path).expect("open gif");
+    let decoder =
+        image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).expect("decode gif");
+    let frames = image::AnimationDecoder::into_frames(decoder)
+        .collect_frames()
+        .expect("collect frames");
+    assert_eq!(frames.len(), 3);
+    // Export frame 1 must start at state[0] == 1.0 (~26), NOT 6.0!
+    let exp_f1 = frames[0].buffer().get_pixel(8, 8).0[0];
+    assert!(
+        (exp_f1 as i32 - 26).abs() <= 4,
+        "export frame 1 expected ~26, got {exp_f1}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Live preview step 6 MUST continue from state[0] == 5 -> 6 (~153), untouched by export_gif!
+    runner.step().expect("step 6 ok");
+    let live_f6 = center_r(runner.frame().rgba);
+    assert!(
+        (live_f6 as i32 - 153).abs() <= 4,
+        "live frame 6 must remain isolated from export_gif (expected ~153, got {live_f6})"
+    );
+
+    // Reset must drop old GPU buffers and restart cleanly at state[0] == 1 (~26)
+    runner.reset().expect("reset ok");
+    runner.setup().expect("setup after reset");
+    runner.step().expect("frame 1 after reset");
+    let reset_f1 = center_r(runner.frame().rgba);
+    assert!(
+        (reset_f1 as i32 - 26).abs() <= 4,
+        "frame 1 after reset expected ~26, got {reset_f1}"
+    );
+}
+
+#[test]
+fn wasm_example_compute_particles_runs_cleanly() {
+    let root = repo_root();
+    let wasm = compile_wasm_sketch(
+        &root.join("examples/compute_particles.rs"),
+        "hipparchia",
+        "compute-particles",
+    );
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, &root).expect("load compute_particles");
+    runner.setup().expect("setup ok");
+    assert!(
+        runner.take_logs().is_empty(),
+        "compute_particles should have zero shader/buffer errors"
+    );
+
+    runner.step().expect("frame 1 ok");
+    let f1 = runner.frame().rgba.to_vec();
+    // Should contain bright particle pixels above background gray(6) (~12)
+    assert!(
+        f1.as_chunks::<4>().0.iter().any(|px| px[0] > 50),
+        "compute_particles frame 1 should render visible particles"
+    );
+    runner.step().expect("frame 2 ok");
+    assert_ne!(
+        f1,
+        runner.frame().rgba,
+        "particles should move between frame 1 and frame 2"
+    );
+}

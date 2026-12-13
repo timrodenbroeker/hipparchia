@@ -98,21 +98,34 @@ impl Context {
         self.do_fill = true;
     }
 
+    /// Lock the sketch's spot highlight color on first call (or return the
+    /// already-locked color, logging once if a different color was requested).
+    pub(crate) fn lock_highlight_color(&mut self, color: HighlightColor) -> HighlightColor {
+        match self.highlight_color {
+            None => {
+                self.highlight_color = Some(color);
+                color
+            }
+            Some(locked) => {
+                if locked != color && !self.highlight_color_warned {
+                    self.highlight_color_warned = true;
+                    self.report_diagnostic(format!(
+                        "highlight: spot color already locked to {locked:?}; ignoring {color:?}"
+                    ));
+                }
+                locked
+            }
+        }
+    }
+
     /// Set the fill to a spot color (like Processing's `fill(#00ff00)`):
     /// `h.highlight(HighlightColor::Blue)` fills pure blue `#0000ff`, and so
     /// on. The spot color can be chosen **only once per sketch** — the first
     /// call locks it and later calls keep that color (they still re-enable
     /// filling, so calling `highlight` every frame in `draw` is fine).
     pub fn highlight(&mut self, color: HighlightColor) {
-        match self.highlight_color {
-            None => self.highlight_color = Some(color),
-            Some(locked) if locked != color && !self.highlight_color_warned => {
-                self.highlight_color_warned = true;
-                eprintln!("highlight: spot color already locked to {locked:?}; ignoring {color:?}");
-            }
-            _ => {}
-        }
-        self.fill = self.highlight_color.unwrap().rgba();
+        let locked = self.lock_highlight_color(color);
+        self.fill = locked.rgba();
         self.fill_is_highlight = true;
         self.do_fill = true;
     }

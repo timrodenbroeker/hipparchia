@@ -5,7 +5,7 @@
 //   - crates/hipparchia-core/src/shader_lib.wgsl
 // Do not edit by hand; run `node scripts/generate-completions.mjs`.
 
-export const COACH_API_CARD: string = "Hipparchia API Card (Rust + WGSL, offline creative coding framework):\nRules: canvas max 128x128; gray 0..=127 (u8) + 1 HighlightColor (`highlight()` sets the fill to the spot color, and calling `fill()` afterward overrides it back to gray); 128 KB GIF budget; `use hipparchia::prelude::*;`; stateful sketches use `#[derive(Default)] struct Name { ... } impl Sketch for Name { fn setup(&mut self) {} fn draw(&mut self) {} } sketch!(Name);` or stateless `fn draw() {} sketch!(fn draw);`; coordinates/sizes are `f32`; trig (`sin`/`cos`/`tan`/`rotate`) uses degrees; shaders use WGSL (not GLSL) with `fn shade(uv: vec2f, color: vec4f) -> vec4f`.\n\nRust prelude:\n- const GRAY_LEVELS: u8 = 128\n- type List<T> = Vec<T>\n- const MAX_SIZE: u32 = 128\n- fn background(gray: u8)\n- fn circle(x: f32, y: f32, d: f32)\n- fn cos(x: f32) -> f32\n- fn dither(algorithm: DitherAlgorithm, colors: u8)\n- fn draw_lines(shader: &RenderShader, vertex_count: u32)\n- fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn draw_points(shader: &RenderShader, count: u32)\n- fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn draw_shader(shader: &PixelShader)\n- fn draw_triangles(shader: &RenderShader, vertex_count: u32)\n- fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn dur(frames: u64)\n- fn ellipse(x: f32, y: f32, w: f32, h: f32)\n- fn ellipse_mode(mode: EllipseMode)\n- fn exit()\n- fn fill(gray: u8)\n- fn frame_count() -> u64\n- fn height() -> u32\n- fn highlight(color: HighlightColor) // sets fill to spot color; calling fill() afterward overrides it back to gray\n- fn image(path: &str, x: f32, y: f32)\n- fn image_size(path: &str, x: f32, y: f32, w: f32, h: f32)\n- fn is_recording_gif() -> bool\n- fn line(x1: f32, y1: f32, x2: f32, y2: f32)\n- list![item1, item2, ...]\n- fn log(msg: impl std::fmt::Display)\n- fn map(value: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32) -> f32\n- fn mouse_pressed() -> bool\n- fn mouse_x() -> f32\n- fn mouse_y() -> f32\n- fn no_fill()\n- fn no_stroke()\n- fn pop()\n- fn progress() -> f32\n- fn push()\n- fn random(high: f32) -> f32\n- fn random_max(high: f32) -> f32\n- fn random_range(low: f32, high: f32) -> f32\n- fn random_unit() -> f32\n- fn rect(x: f32, y: f32, w: f32, h: f32)\n- fn rect_mode(mode: RectMode)\n- fn rotate(angle: f32)\n- fn save_gif(fps: u16, frames: u64, mode: GifMode)\n- fn save_gif_to(path: &str, fps: u16, frames: u64, mode: GifMode) -> std::io::Result<()>\n- fn scale(x: f32, y: f32)\n- fn scale_uniform(s: f32)\n- fn sin(x: f32) -> f32\n- fn size(w: u32, h: u32)\n- sketch!(Name); | sketch!(fn draw);\n- fn square(x: f32, y: f32, extent: f32)\n- fn stroke(gray: u8)\n- fn stroke_cap(cap: StrokeCap)\n- fn stroke_weight(w: f32)\n- fn tan(x: f32) -> f32\n- fn time() -> f32\n- fn translate(x: f32, y: f32)\n- fn update_and_draw(things: &mut List<Box<dyn Thing>>)\n- fn width() -> u32\n- fn zoom(factor: f32)\n\nEnums & constructors:\n- DitherAlgorithm: Bayer, Floyd\n- EllipseMode: Center, Corner, Corners, Radius\n- GifMode: EveryFrame, OnKey\n- HighlightColor: Blue, Cyan, Green, Magenta, Red, Yellow\n- PixelShader: PixelShader::default() -> PixelShader, PixelShader::new(source: impl Into<String>) -> Self\n- RectMode: Center, Corner, Corners, Radius\n- RenderShader: RenderShader::default() -> RenderShader, RenderShader::new(source: impl Into<String>) -> Self\n- StrokeCap: Rect\n- UniformValue: Float, Vec2, Vec4\n\nMethods (List<T>, Thing, PixelShader, RenderShader):\n- List: add(&mut self, item: T); clear(&mut self); is_empty(&self) -> bool; iter(&self) -> Iter<'_, T>; iter_mut(&mut self) -> IterMut<'_, T>; len(&self) -> usize; pop(&mut self) -> Option<T>; push(&mut self, value: T); random_item(&self) -> Option<&T>; remove_where<F>(&mut self, predicate: F); retain<F>(&mut self, f: F); size(&self) -> usize\n- PixelShader: set(&mut self, name: &str, value: impl Into<UniformValue>); uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self\n- RenderShader: set(&mut self, name: &str, value: impl Into<UniformValue>); uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self\n- Sketch: draw(&mut self); setup(&mut self)\n- Thing: draw(&self); update(&mut self)\n- ThingList: add_thing<T: Thing + 'static>(&mut self, thing: T)\n\nWGSL uniforms (`u`):\n- u.resolution: vec2f, u.mouse: vec2f, u.time: f32, u.frame: f32, u.mouse_pressed: f32, u.progress: f32\n\nWGSL helpers (auto-available in PixelShader):\n- WGSL canvas: canvas(uv: vec2f) -> vec4f\n- WGSL hash: hash11(p_in: f32) -> f32; hash21(p_in: vec2f) -> f32; hash31(p_in: vec3f) -> f32; hash12(p_in: f32) -> vec2f; hash22(p_in: vec2f) -> vec2f; hash32(p_in: vec3f) -> vec2f; hash13(p_in: f32) -> vec3f; hash23(p_in: vec2f) -> vec3f; hash33(p_in: vec3f) -> vec3f\n- WGSL noise: simplex2d(v: vec2f) -> f32; simplex3d(v: vec3f) -> f32; simplex4d(v: vec4f) -> f32; perlin2d(P: vec2f) -> f32; perlin3d(P: vec3f) -> f32; value_noise2d(p: vec2f) -> f32; value_noise3d(p: vec3f) -> f32; worley2d(p: vec2f) -> vec2f; worley3d(p: vec3f) -> vec2f\n- WGSL fractal: fbm2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; fbm3d(p: vec3f, octaves: i32, lacunarity: f32, gain: f32) -> f32; ridged2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; turbulence2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; domain_warp2d(p: vec2f, strength: f32, octaves: i32, lacunarity: f32, gain: f32) -> f32; simplex_loop2d(p: vec2f, progress: f32, radius: f32) -> f32; fbm_loop2d(p: vec2f, progress: f32, radius: f32, octaves: i32, lacunarity: f32, gain: f32) -> f32\n- WGSL math: remap(value: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32) -> f32; rotate2d(p: vec2f, angle: f32) -> vec2f; to_polar(p: vec2f) -> vec2f; from_polar(polar: vec2f) -> vec2f; pingpong(t: f32, length_val: f32) -> f32; luminance(color: vec3f) -> f32; ease_in_quad(t_in: f32) -> f32; ease_out_quad(t_in: f32) -> f32; ease_in_out_quad(t_in: f32) -> f32; ease_in_cubic(t_in: f32) -> f32; ease_out_cubic(t_in: f32) -> f32; ease_in_out_cubic(t_in: f32) -> f32; ease_in_sine(t_in: f32) -> f32; ease_out_sine(t_in: f32) -> f32; ease_in_out_sine(t_in: f32) -> f32; ease_in_expo(t_in: f32) -> f32; ease_out_expo(t_in: f32) -> f32; ease_in_out_expo(t_in: f32) -> f32\n- WGSL SDF: sdf_circle(p: vec2f, radius: f32) -> f32; sdf_box(p: vec2f, half_size: vec2f) -> f32; sdf_rounded_box(p: vec2f, half_size: vec2f, radius: f32) -> f32; sdf_segment(p: vec2f, a: vec2f, b: vec2f) -> f32; sdf_ring(p: vec2f, radius: f32, thickness: f32) -> f32\n- WGSL SDF ops: sdf_union(d1: f32, d2: f32) -> f32; sdf_intersect(d1: f32, d2: f32) -> f32; sdf_subtract(d1: f32, d2: f32) -> f32; sdf_xor(d1: f32, d2: f32) -> f32; sdf_smooth_union(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_union_exp(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_intersect(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_subtract(d1: f32, d2: f32, k: f32) -> f32; sdf_round(d: f32, radius: f32) -> f32; sdf_onion(d: f32, thickness: f32) -> f32; sdf_fill(d: f32, feather: f32) -> f32\n- WGSL SDF space: sdf_translate(p: vec2f, offset: vec2f) -> vec2f; sdf_rotate(p: vec2f, angle: f32) -> vec2f; sdf_scale_point(p: vec2f, s: f32) -> vec2f; sdf_scale_dist(d: f32, s: f32) -> f32; sdf_mirror_x(p: vec2f) -> vec2f; sdf_mirror_y(p: vec2f) -> vec2f; sdf_mirror(p: vec2f) -> vec2f; sdf_repeat(p: vec2f, spacing: vec2f) -> vec2f; sdf_repeat_limited(p: vec2f, spacing: vec2f, limit: vec2f) -> vec2f";
+export const COACH_API_CARD: string = "Hipparchia API Card (Rust + WGSL, offline creative coding framework):\nRules: canvas max 128x128; gray 0..=127 (u8) + 1 HighlightColor (`highlight()` sets the fill to the spot color, and calling `fill()` afterward overrides it back to gray); 128 KB GIF budget; `use hipparchia::prelude::*;`; stateful sketches use `#[derive(Default)] struct Name { ... } impl Sketch for Name { fn setup(&mut self) {} fn draw(&mut self) {} } sketch!(Name);` or stateless `fn draw() {} sketch!(fn draw);`; coordinates/sizes are `f32`; trig (`sin`/`cos`/`tan`/`rotate`) uses degrees; shaders use WGSL (not GLSL) with `fn shade(uv: vec2f, color: vec4f) -> vec4f`.\n\nRust prelude:\n- type Float2x2 = Matrix2\n- type Float3x3 = Matrix3\n- type Float4x4 = Matrix4\n- const GRAY_LEVELS: u8 = 128\n- type List<T> = Vec<T>\n- const MAX_SIZE: u32 = 128\n- type Vec2 = Float2\n- type Vec3 = Float3\n- type Vec4 = Float4\n- fn background(gray: u8)\n- fn circle(x: f32, y: f32, d: f32)\n- fn cos(x: f32) -> f32\n- fn dispatch(shader: &ComputeShader, count: u32)\n- fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32)\n- fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32)\n- fn dither(algorithm: DitherAlgorithm, colors: u8)\n- fn draw_lines(shader: &RenderShader, vertex_count: u32)\n- fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn draw_points(shader: &RenderShader, count: u32)\n- fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn draw_quads(shader: &RenderShader, count: u32, quad_size: f32)\n- fn draw_quads_instanced(shader: &RenderShader, vertex_count: u32, instances: u32, quad_size: f32)\n- fn draw_shader(shader: &PixelShader)\n- fn draw_triangles(shader: &RenderShader, vertex_count: u32)\n- fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)\n- fn dur(frames: u64)\n- fn ellipse(x: f32, y: f32, w: f32, h: f32)\n- fn ellipse_mode(mode: EllipseMode)\n- fn exit()\n- fn fill(gray: u8)\n- fn frame_count() -> u64\n- fn height() -> u32\n- fn highlight(color: HighlightColor) // sets fill to spot color; calling fill() afterward overrides it back to gray\n- fn image(path: &str, x: f32, y: f32)\n- fn image_size(path: &str, x: f32, y: f32, w: f32, h: f32)\n- fn is_recording_gif() -> bool\n- fn line(x1: f32, y1: f32, x2: f32, y2: f32)\n- list![item1, item2, ...]\n- fn log(msg: impl std::fmt::Display)\n- fn map(value: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32) -> f32\n- fn mouse_pressed() -> bool\n- fn mouse_x() -> f32\n- fn mouse_y() -> f32\n- fn no_fill()\n- fn no_stroke()\n- fn pop()\n- fn progress() -> f32\n- fn push()\n- fn random(high: f32) -> f32\n- fn random_max(high: f32) -> f32\n- fn random_range(low: f32, high: f32) -> f32\n- fn random_unit() -> f32\n- fn rect(x: f32, y: f32, w: f32, h: f32)\n- fn rect_mode(mode: RectMode)\n- fn rotate(angle: f32)\n- fn save_gif(fps: u16, frames: u64, mode: GifMode)\n- fn save_gif_to(path: &str, fps: u16, frames: u64, mode: GifMode) -> std::io::Result<()>\n- fn scale(x: f32, y: f32)\n- fn scale_uniform(s: f32)\n- fn sin(x: f32) -> f32\n- fn size(w: u32, h: u32)\n- sketch!(Name); | sketch!(fn draw);\n- fn square(x: f32, y: f32, extent: f32)\n- fn stroke(gray: u8)\n- fn stroke_cap(cap: StrokeCap)\n- fn stroke_weight(w: f32)\n- fn tan(x: f32) -> f32\n- fn time() -> f32\n- fn translate(x: f32, y: f32)\n- fn update_and_draw(things: &mut List<Box<dyn Thing>>)\n- fn width() -> u32\n- fn zoom(factor: f32)\n\nEnums & constructors:\n- Buffer: Buffer::default() -> Buffer, Buffer::from_slice<T: BufferElement>(data: &[T]) -> Self, Buffer::new<T: BufferElement>(count: u32) -> Self\n- ComputeShader: ComputeShader::default() -> ComputeShader, ComputeShader::new(source: impl Into<String>) -> Self\n- DitherAlgorithm: Bayer, Floyd\n- EllipseMode: Center, Corner, Corners, Radius\n- Float: Float::default() -> Float, Float::new(x: f32) -> Self\n- Float2: Float2::default() -> Float2, Float2::new(x: f32, y: f32) -> Self\n- Float3: Float3::default() -> Float3, Float3::new(x: f32, y: f32, z: f32) -> Self\n- Float4: Float4::default() -> Float4, Float4::new(x: f32, y: f32, z: f32, w: f32) -> Self\n- GifMode: EveryFrame, OnKey\n- HighlightColor: Blue, Cyan, Green, Magenta, Red, Yellow\n- Matrix2: Matrix2::default() -> Matrix2, Matrix2::identity() -> Self, Matrix2::new(c0: Float2, c1: Float2) -> Self\n- Matrix3: Matrix3::default() -> Matrix3, Matrix3::identity() -> Self, Matrix3::new(c0: Float3, c1: Float3, c2: Float3) -> Self\n- Matrix4: Matrix4::default() -> Matrix4, Matrix4::identity() -> Self, Matrix4::new(c0: Float4, c1: Float4, c2: Float4, c3: Float4) -> Self\n- PixelShader: PixelShader::default() -> PixelShader, PixelShader::new(source: impl Into<String>) -> Self\n- RectMode: Center, Corner, Corners, Radius\n- RenderShader: RenderShader::default() -> RenderShader, RenderShader::new(source: impl Into<String>) -> Self\n- StrokeCap: Rect\n- UniformValue: Float, Mat2, Mat3, Mat4, Vec2, Vec3, Vec4\n\nMethods (List<T>, Thing, PixelShader, RenderShader):\n- Buffer: is_empty(&self) -> bool; len(&self) -> u32; write<T: BufferElement>(&self, data: &[T])\n- ComputeShader: buffer(self, name: impl Into<String>, buf: &Buffer) -> Self; buffer_read(self, name: impl Into<String>, buf: &Buffer) -> Self; set(&mut self, name: &str, value: impl Into<UniformValue>); set_buffer(&mut self, name: &str, buf: &Buffer); uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self\n- Float: value(self) -> f32\n- Float2: dot(self, other: Self) -> f32; length(self) -> f32; normalize(self) -> Self; to_array(self) -> [f32; 2]\n- Float3: cross(self, other: Self) -> Self; dot(self, other: Self) -> f32; length(self) -> f32; normalize(self) -> Self; to_array(self) -> [f32; 3]\n- Float4: dot(self, other: Self) -> f32; length(self) -> f32; normalize(self) -> Self; to_array(self) -> [f32; 4]\n- List: add(&mut self, item: T); clear(&mut self); is_empty(&self) -> bool; iter(&self) -> Iter<'_, T>; iter_mut(&mut self) -> IterMut<'_, T>; len(&self) -> usize; pop(&mut self) -> Option<T>; push(&mut self, value: T); random_item(&self) -> Option<&T>; remove_where<F>(&mut self, predicate: F); retain<F>(&mut self, f: F); size(&self) -> usize\n- Matrix2: to_cols_array_2d(self) -> [[f32; 2]; 2]; transpose(self) -> Self\n- Matrix3: to_cols_array_2d(self) -> [[f32; 3]; 3]; transpose(self) -> Self\n- Matrix4: to_cols_array_2d(self) -> [[f32; 4]; 4]; transpose(self) -> Self\n- PixelShader: set(&mut self, name: &str, value: impl Into<UniformValue>); uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self\n- RenderShader: buffer(self, name: impl Into<String>, buf: &Buffer) -> Self; highlight(self, color: HighlightColor) -> Self; set(&mut self, name: &str, value: impl Into<UniformValue>); set_buffer(&mut self, name: &str, buf: &Buffer); uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self\n- Sketch: draw(&mut self); setup(&mut self)\n- Thing: draw(&self); update(&mut self)\n- ThingList: add_thing<T: Thing + 'static>(&mut self, thing: T)\n\nWGSL uniforms (`u`):\n- u.resolution: vec2f, u.mouse: vec2f, u.time: f32, u.frame: f32, u.mouse_pressed: f32, u.progress: f32\n\nWGSL helpers (auto-available in PixelShader):\n- WGSL canvas: canvas(uv: vec2f) -> vec4f\n- WGSL hash: hash11(p_in: f32) -> f32; hash21(p_in: vec2f) -> f32; hash31(p_in: vec3f) -> f32; hash12(p_in: f32) -> vec2f; hash22(p_in: vec2f) -> vec2f; hash32(p_in: vec3f) -> vec2f; hash13(p_in: f32) -> vec3f; hash23(p_in: vec2f) -> vec3f; hash33(p_in: vec3f) -> vec3f\n- WGSL noise: simplex2d(v: vec2f) -> f32; simplex3d(v: vec3f) -> f32; simplex4d(v: vec4f) -> f32; perlin2d(P: vec2f) -> f32; perlin3d(P: vec3f) -> f32; value_noise2d(p: vec2f) -> f32; value_noise3d(p: vec3f) -> f32; worley2d(p: vec2f) -> vec2f; worley3d(p: vec3f) -> vec2f\n- WGSL fractal: fbm2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; fbm3d(p: vec3f, octaves: i32, lacunarity: f32, gain: f32) -> f32; ridged2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; turbulence2d(p: vec2f, octaves: i32, lacunarity: f32, gain: f32) -> f32; domain_warp2d(p: vec2f, strength: f32, octaves: i32, lacunarity: f32, gain: f32) -> f32; simplex_loop2d(p: vec2f, progress: f32, radius: f32) -> f32; fbm_loop2d(p: vec2f, progress: f32, radius: f32, octaves: i32, lacunarity: f32, gain: f32) -> f32\n- WGSL math: remap(value: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32) -> f32; rotate2d(p: vec2f, angle: f32) -> vec2f; to_polar(p: vec2f) -> vec2f; from_polar(polar: vec2f) -> vec2f; pingpong(t: f32, length_val: f32) -> f32; luminance(color: vec3f) -> f32; ease_in_quad(t_in: f32) -> f32; ease_out_quad(t_in: f32) -> f32; ease_in_out_quad(t_in: f32) -> f32; ease_in_cubic(t_in: f32) -> f32; ease_out_cubic(t_in: f32) -> f32; ease_in_out_cubic(t_in: f32) -> f32; ease_in_sine(t_in: f32) -> f32; ease_out_sine(t_in: f32) -> f32; ease_in_out_sine(t_in: f32) -> f32; ease_in_expo(t_in: f32) -> f32; ease_out_expo(t_in: f32) -> f32; ease_in_out_expo(t_in: f32) -> f32\n- WGSL SDF: sdf_circle(p: vec2f, radius: f32) -> f32; sdf_box(p: vec2f, half_size: vec2f) -> f32; sdf_rounded_box(p: vec2f, half_size: vec2f, radius: f32) -> f32; sdf_segment(p: vec2f, a: vec2f, b: vec2f) -> f32; sdf_ring(p: vec2f, radius: f32, thickness: f32) -> f32\n- WGSL SDF ops: sdf_union(d1: f32, d2: f32) -> f32; sdf_intersect(d1: f32, d2: f32) -> f32; sdf_subtract(d1: f32, d2: f32) -> f32; sdf_xor(d1: f32, d2: f32) -> f32; sdf_smooth_union(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_union_exp(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_intersect(d1: f32, d2: f32, k: f32) -> f32; sdf_smooth_subtract(d1: f32, d2: f32, k: f32) -> f32; sdf_round(d: f32, radius: f32) -> f32; sdf_onion(d: f32, thickness: f32) -> f32; sdf_fill(d: f32, feather: f32) -> f32\n- WGSL SDF space: sdf_translate(p: vec2f, offset: vec2f) -> vec2f; sdf_rotate(p: vec2f, angle: f32) -> vec2f; sdf_scale_point(p: vec2f, s: f32) -> vec2f; sdf_scale_dist(d: f32, s: f32) -> f32; sdf_mirror_x(p: vec2f) -> vec2f; sdf_mirror_y(p: vec2f) -> vec2f; sdf_mirror(p: vec2f) -> vec2f; sdf_repeat(p: vec2f, spacing: vec2f) -> vec2f; sdf_repeat_limited(p: vec2f, spacing: vec2f, limit: vec2f) -> vec2f";
 
 export interface CoachRefDoc {
   readonly slug: string;
@@ -28,6 +28,24 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/background/"
   },
   {
+    "slug": "buffer",
+    "title": "Buffer",
+    "category": "Post-processing",
+    "description": "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback.",
+    "arguments": "",
+    "body": "A `Buffer` stores an array of high-level value types (`Float`, `Float2`,\n`Float3`, `Float4`, `Matrix2`, `Matrix3`, `Matrix4` or their aliases) on the\nGPU. Layout follows WGSL storage-buffer rules automatically (`Float3` occupies\n16 bytes, `Matrix3` columns are 16-byte aligned for 48 bytes total, and\n`Matrix4` occupies 64 bytes).\n\n```rust\nuse hipparchia::prelude::*;\n\nlet particles = Buffer::new::<Float4>(1000);\nlet points = Buffer::from_slice(&[\n    Float2::new(32.0, 64.0),\n    Float2::new(96.0, 64.0),\n]);...",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/buffer/"
+  },
+  {
+    "slug": "buffer_element",
+    "title": "BufferElement",
+    "category": "Post-processing",
+    "description": "Sealed trait implemented for the seven GPU value types storable in a Buffer (Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4).",
+    "arguments": "",
+    "body": "`BufferElement` marks types that can be stored in a GPU [`Buffer`](../buffer/)\nvia `Buffer::new::<T>`, `Buffer::from_slice`, and `Buffer::write`.\n\nImplemented for: [`Float`](../float/), [`Float2`](../float2/) (`Vec2`),\n[`Float3`](../float3/) (`Vec3`), [`Float4`](../float4/) (`Vec4`),\n[`Matrix2`](../matrix2/) (`Float2x2`), [`Matrix3`](../matrix3/) (`Float3x3`),\nand [`Matrix4`](../matrix4/) (`Float4x4`).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/buffer_element/"
+  },
+  {
     "slug": "circle",
     "title": "circle",
     "category": "Shapes",
@@ -37,6 +55,15 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/circle/"
   },
   {
+    "slug": "compute_shader",
+    "title": "ComputeShader",
+    "category": "Post-processing",
+    "description": "Compile a custom WGSL compute shader (`fn main(id: vec3u)`) for GPU-side simulations and buffer updates.",
+    "arguments": "",
+    "body": "A `ComputeShader` runs custom WGSL compute passes on GPU [`Buffer`](../buffer/)s\nwithout GPU-to-CPU readback. Write a plain `fn main(id: vec3u)` function —\nHipparchia supplies `@compute`, workgroup sizes (`64` for 1D, `8x8` for 2D,\n`4x4x4` for 3D), and an automatic bounds check so `id` never exceeds the\ndispatched invocation count.\n\n```rust\nuse hipparchia::prelude::*;\n\nlet particles = Buffer::new::<Float4>(1000);\nlet step = ComputeShader::new(r#\"\n    fn main(id: vec3u) {\n        let p = particles[id.x];...",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/compute_shader/"
+  },
+  {
     "slug": "cos",
     "title": "cos",
     "category": "Math",
@@ -44,6 +71,33 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "arguments": "x: f32 (degrees)",
     "body": "",
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/cos/"
+  },
+  {
+    "slug": "dispatch",
+    "title": "dispatch",
+    "category": "Post-processing",
+    "description": "Run a ComputeShader for 1D invocations `id.x` in `0..count` (`id.y = 0`, `id.z = 0`).",
+    "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), count: u32 (number of 1D invocations (not workgroups; capped at 262,144))",
+    "body": "```rust\ndispatch(&self.step, 1000);\n```\n\nExecutes in exact call order with `Buffer::write`, other `dispatch*` calls, and\n`draw_*` calls. Allowed in both `setup()` and `draw()`. See\n[ComputeShader](../compute_shader/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/dispatch/"
+  },
+  {
+    "slug": "dispatch_2d",
+    "title": "dispatch_2d",
+    "category": "Post-processing",
+    "description": "Run a ComputeShader for 2D invocations `id.x` in `0..width` and `id.y` in `0..height` (`id.z = 0`).",
+    "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), w: u32 (invocations along X), h: u32 (invocations along Y (`w * h` capped at 262,144))",
+    "body": "```rust\ndispatch_2d(&self.grid, 64, 64);\n```\n\nUses an `8x8` workgroup size with automatic bounds checking. Allowed in both\n`setup()` and `draw()`. See [ComputeShader](../compute_shader/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/dispatch_2d/"
+  },
+  {
+    "slug": "dispatch_3d",
+    "title": "dispatch_3d",
+    "category": "Post-processing",
+    "description": "Run a ComputeShader for 3D invocations `id.x` in `0..x`, `id.y` in `0..y`, `id.z` in `0..z`.",
+    "arguments": "shader: &ComputeShader (the ComputeShader created with ComputeShader::new(...)), x: u32 (invocations along X), y: u32 (invocations along Y), z: u32 (invocations along Z (`x * y * z` capped at 262,144))",
+    "body": "```rust\ndispatch_3d(&self.volume, 16, 16, 16);\n```\n\nUses a `4x4x4` workgroup size with automatic bounds checking. Allowed in both\n`setup()` and `draw()`. See [ComputeShader](../compute_shader/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/dispatch_3d/"
   },
   {
     "slug": "dither",
@@ -98,6 +152,24 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`)), instances: u32 (number of instances (`instance` in `0..instances`))",
     "body": "```rust\ndraw_points_instanced(&self.points, 1, 2048);\n```\n\nInvokes `vertex(index, instance)` for every `(index, instance)` pair. See\n[RenderShader](../render_shader/) for the WGSL `vertex`/`fragment` contract and\nbuilt-in uniforms.",
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/draw_points_instanced/"
+  },
+  {
+    "slug": "draw_quads",
+    "title": "draw_quads",
+    "category": "Post-processing",
+    "description": "Expand each vertex of a RenderShader into a square of `size` canvas pixels centered on the vertex.",
+    "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), count: u32 (number of quad centers to draw (`index` in `0..count`, `instance = 0`)), quad_size: f32 (side length of each square in canvas pixels)",
+    "body": "```rust\ndraw_quads(&self.dots, 256, 4.0);\n```\n\nExpands every vertex returned by `vertex(index, 0)` into a `size × size` square\ncentered on `pos`, copying its `Varyings` to all four corners. Plain\n[`draw_points`](../draw_points/) stays 1×1 pixel. See\n[RenderShader](../render_shader/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/draw_quads/"
+  },
+  {
+    "slug": "draw_quads_instanced",
+    "title": "draw_quads_instanced",
+    "category": "Post-processing",
+    "description": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels.",
+    "arguments": "shader: &RenderShader (the RenderShader created with RenderShader::new(...)), vertex_count: u32 (vertices per instance (`index` in `0..vertex_count`)), instances: u32 (number of instances (`instance` in `0..instances`)), quad_size: f32 (side length of each square in canvas pixels)",
+    "body": "```rust\ndraw_quads_instanced(&self.particles, 1, 1000, 3.0);\n```\n\nExpands each `(index, instance)` vertex into a centered `size × size` square,\ncopying its `Varyings` to all four corners. See\n[RenderShader](../render_shader/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/draw_quads_instanced/"
   },
   {
     "slug": "draw_shader",
@@ -170,6 +242,69 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "arguments": "gray: u8 (gray level 0..=127)",
     "body": "",
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/fill/"
+  },
+  {
+    "slug": "float",
+    "title": "Float",
+    "category": "Math",
+    "description": "32-bit floating-point scalar value type (`f32` in WGSL) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Float` wraps a single `f32` (`Float::new(x)` or `Float(x)`), with `Default`\n(`0.0`), `From<f32>`, arithmetic (`+`, `-`, `*`, `/`) with `Float` and `f32`,\nand direct support in [`Buffer`](../buffer/) (`array<f32>`) and shader\n`.uniform()` / `.set()`.\n\n```rust\nlet buf = Buffer::from_slice(&[Float::new(0.25), Float::from(0.75)]);\n```",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float/"
+  },
+  {
+    "slug": "float2",
+    "title": "Float2",
+    "category": "Math",
+    "description": "2-component `f32` vector (`vec2f` in WGSL, aliased as Vec2) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Float2` (also exported as [`Vec2`](../vec2/)) holds `(x, y)` with\n`Float2::new(x, y)`, `Default` (zeros), `From` for `f32` / `[f32; 2]` /\n`(f32, f32)`, component-wise `+ - * /` with vectors and scalars, `length()`,\n`normalize()`, and `dot()`. Occupies 8 bytes per element in a\n[`Buffer`](../buffer/) (`array<vec2f>`) and is accepted by `.uniform()` /\n`.set()`.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float2/"
+  },
+  {
+    "slug": "float2x2",
+    "title": "Float2x2",
+    "category": "Math",
+    "description": "Type alias for Matrix2 (`mat2x2f` in WGSL).",
+    "arguments": "",
+    "body": "`Float2x2` is an alias for [`Matrix2`](../matrix2/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float2x2/"
+  },
+  {
+    "slug": "float3",
+    "title": "Float3",
+    "category": "Math",
+    "description": "3-component `f32` vector (`vec3f` in WGSL, aliased as Vec3) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Float3` (also exported as [`Vec3`](../vec3/)) holds `(x, y, z)` with\n`Float3::new(x, y, z)`, `Default` (zeros), `From` for `f32` / `[f32; 3]` /\n`(f32, f32, f32)`, component-wise `+ - * /` with vectors and scalars,\n`length()`, `normalize()`, `dot()`, and `cross()`. Following WGSL storage-buffer\nrules, each `Float3` occupies 16 bytes in a [`Buffer`](../buffer/)\n(`array<vec3f>`).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float3/"
+  },
+  {
+    "slug": "float3x3",
+    "title": "Float3x3",
+    "category": "Math",
+    "description": "Type alias for Matrix3 (`mat3x3f` in WGSL).",
+    "arguments": "",
+    "body": "`Float3x3` is an alias for [`Matrix3`](../matrix3/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float3x3/"
+  },
+  {
+    "slug": "float4",
+    "title": "Float4",
+    "category": "Math",
+    "description": "4-component `f32` vector (`vec4f` in WGSL, aliased as Vec4) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Float4` (also exported as [`Vec4`](../vec4/)) holds `(x, y, z, w)` with\n`Float4::new(x, y, z, w)`, `Default` (zeros), `From` for `f32` / `[f32; 4]` /\n`(f32, f32, f32, f32)`, component-wise `+ - * /` with vectors and scalars,\n`length()`, `normalize()`, and `dot()`. Occupies 16 bytes per element in a\n[`Buffer`](../buffer/) (`array<vec4f>`).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float4/"
+  },
+  {
+    "slug": "float4x4",
+    "title": "Float4x4",
+    "category": "Math",
+    "description": "Type alias for Matrix4 (`mat4x4f` in WGSL).",
+    "arguments": "",
+    "body": "`Float4x4` is an alias for [`Matrix4`](../matrix4/).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/float4x4/"
   },
   {
     "slug": "frame_count",
@@ -296,6 +431,33 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "arguments": "value: f32 (input value), from_min: f32 (input range start), from_max: f32 (input range end), to_min: f32 (output range start), to_max: f32 (output range end)",
     "body": "",
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/map/"
+  },
+  {
+    "slug": "matrix2",
+    "title": "Matrix2",
+    "category": "Math",
+    "description": "2×2 column-major `f32` matrix (`mat2x2f` in WGSL, aliased as Float2x2) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Matrix2` (also exported as [`Float2x2`](../float2x2/)) stores two [`Float2`](../float2/)\ncolumns with `Matrix2::new(c0, c1)`, `Matrix2::identity()`, `Default` (zeros),\n`From` for `f32` / arrays / tuples, matrix `*` matrix, matrix `*` `Float2`, and\n`transpose()`. Occupies 16 bytes in a [`Buffer`](../buffer/) (`array<mat2x2f>`)\nand is accepted by `.uniform()` / `.set()`.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/matrix2/"
+  },
+  {
+    "slug": "matrix3",
+    "title": "Matrix3",
+    "category": "Math",
+    "description": "3×3 column-major `f32` matrix (`mat3x3f` in WGSL, aliased as Float3x3) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Matrix3` (also exported as [`Float3x3`](../float3x3/)) stores three [`Float3`](../float3/)\ncolumns with `Matrix3::new(c0, c1, c2)`, `Matrix3::identity()`, `Default`\n(zeros), `From` for `f32` / arrays / tuples, matrix `*` matrix, matrix `*`\n`Float3`, and `transpose()`. Following WGSL layout rules, each column is\n16-byte aligned (48 bytes total in a [`Buffer`](../buffer/) or uniform).",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/matrix3/"
+  },
+  {
+    "slug": "matrix4",
+    "title": "Matrix4",
+    "category": "Math",
+    "description": "4×4 column-major `f32` matrix (`mat4x4f` in WGSL, aliased as Float4x4) for GPU buffers and shader uniforms.",
+    "arguments": "",
+    "body": "`Matrix4` (also exported as [`Float4x4`](../float4x4/)) stores four [`Float4`](../float4/)\ncolumns with `Matrix4::new(c0, c1, c2, c3)`, `Matrix4::identity()`, `Default`\n(zeros), `From` for `f32` / arrays / tuples, matrix `*` matrix, matrix `*`\n`Float4`, and `transpose()`. Occupies 64 bytes in a [`Buffer`](../buffer/)\n(`array<mat4x4f>`) and is accepted by `.uniform()` / `.set()`.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/matrix4/"
   },
   {
     "slug": "max_size",
@@ -602,6 +764,33 @@ export const COACH_REFERENCE_DOCS: ReadonlyArray<CoachRefDoc> = [
     "arguments": "things: &mut List<Box<dyn Thing>> (mixed list of Thing objects)",
     "body": "```rust\nfn draw(&mut self) {\n    background(0);\n    update_and_draw(&mut self.things);\n}\n```\n\nSee [`Thing`](/reference/thing/) for a complete example with `add_thing()`.",
     "url": "https://timrodenbroeker.github.io/hipparchia/reference/update_and_draw/"
+  },
+  {
+    "slug": "vec2",
+    "title": "Vec2",
+    "category": "Math",
+    "description": "Type alias for Float2 (`vec2f` in WGSL).",
+    "arguments": "",
+    "body": "`Vec2` is an alias for [`Float2`](../float2/). Use `Vec2` and `Float2`\ninterchangeably for vector math, [`Buffer`](../buffer/) elements, and shader\nuniforms.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/vec2/"
+  },
+  {
+    "slug": "vec3",
+    "title": "Vec3",
+    "category": "Math",
+    "description": "Type alias for Float3 (`vec3f` in WGSL).",
+    "arguments": "",
+    "body": "`Vec3` is an alias for [`Float3`](../float3/). Use `Vec3` and `Float3`\ninterchangeably for vector math, [`Buffer`](../buffer/) elements, and shader\nuniforms.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/vec3/"
+  },
+  {
+    "slug": "vec4",
+    "title": "Vec4",
+    "category": "Math",
+    "description": "Type alias for Float4 (`vec4f` in WGSL).",
+    "arguments": "",
+    "body": "`Vec4` is an alias for [`Float4`](../float4/). Use `Vec4` and `Float4`\ninterchangeably for vector math, [`Buffer`](../buffer/) elements, and shader\nuniforms.",
+    "url": "https://timrodenbroeker.github.io/hipparchia/reference/vec4/"
   },
   {
     "slug": "width",

@@ -504,23 +504,30 @@ export function parseSketchLib(source) {
     }
   }
 
-  // PixelShader and RenderShader derive Default
-  methods.push({
-    owner: "PixelShader",
-    label: "default",
-    kind: "fn",
-    isStatic: true,
-    signature: "PixelShader::default() -> PixelShader",
-    doc: "Empty pass-through placeholder shader (for #[derive(Default)] sketch fields).",
-  });
-  methods.push({
-    owner: "RenderShader",
-    label: "default",
-    kind: "fn",
-    isStatic: true,
-    signature: "RenderShader::default() -> RenderShader",
-    doc: "Empty placeholder render shader (for #[derive(Default)] sketch fields).",
-  });
+  // Shader, buffer, and value types derive Default
+  const defaultTypes = [
+    ["PixelShader", "Empty pass-through placeholder shader (for #[derive(Default)] sketch fields)."],
+    ["RenderShader", "Empty placeholder render shader (for #[derive(Default)] sketch fields)."],
+    ["ComputeShader", "Empty placeholder compute shader (for #[derive(Default)] sketch fields)."],
+    ["Buffer", "Empty placeholder GPU storage buffer (for #[derive(Default)] sketch fields)."],
+    ["Float", "Zero scalar Float(0.0)."],
+    ["Float2", "Zero 2D vector (0.0, 0.0)."],
+    ["Float3", "Zero 3D vector (0.0, 0.0, 0.0)."],
+    ["Float4", "Zero 4D vector (0.0, 0.0, 0.0, 0.0)."],
+    ["Matrix2", "Zero 2x2 matrix."],
+    ["Matrix3", "Zero 3x3 matrix."],
+    ["Matrix4", "Zero 4x4 matrix."],
+  ];
+  for (const [owner, doc] of defaultTypes) {
+    methods.push({
+      owner,
+      label: "default",
+      kind: "fn",
+      isStatic: true,
+      signature: `${owner}::default() -> ${owner}`,
+      doc,
+    });
+  }
 
   // Verify every prelude symbol was extracted
   const missing = [...preludeNames].filter((name) => !symbols.has(name));

@@ -85,20 +85,71 @@ macro_rules! check_prelude_api {
                 let _: fn(f32, f32) = scale;
                 let _: fn(f32) = scale_uniform;
 
-                // Post-processing, shaders & GIF
+                // Post-processing, shaders, compute, buffers, value types & GIF
                 let _: fn(DitherAlgorithm, u8) = dither;
                 let _: fn(&PixelShader) = draw_shader;
                 let _: fn(&RenderShader, u32) = draw_points;
                 let _: fn(&RenderShader, u32) = draw_lines;
                 let _: fn(&RenderShader, u32) = draw_triangles;
+                let _: fn(&RenderShader, u32, f32) = draw_quads;
                 let _: fn(&RenderShader, u32, u32) = draw_points_instanced;
                 let _: fn(&RenderShader, u32, u32) = draw_lines_instanced;
                 let _: fn(&RenderShader, u32, u32) = draw_triangles_instanced;
+                let _: fn(&RenderShader, u32, u32, f32) = draw_quads_instanced;
+                let _: fn(&ComputeShader, u32) = dispatch;
+                let _: fn(&ComputeShader, u32, u32) = dispatch_2d;
+                let _: fn(&ComputeShader, u32, u32, u32) = dispatch_3d;
+
+                // Value types & aliases
+                let f1 = Float::new(1.0) + 2.0;
+                let f2: Vec2 = Float2::new(1.0, 2.0).normalize();
+                let f3: Vec3 = Float3::new(1.0, 0.0, 0.0).cross(Vec3::new(0.0, 1.0, 0.0));
+                let f4: Vec4 = Float4::from((1.0, 2.0, 3.0, 4.0));
+                let m2: Float2x2 = Matrix2::identity().transpose();
+                let m3: Float3x3 = Matrix3::identity() * Matrix3::from(2.0);
+                let m4: Float4x4 = Matrix4::identity();
+                let _: f32 = f2.length() + f2.dot(f2) + f3.length() + f4.dot(f4);
+                let _: Float2 = m2 * f2;
+                let _: Float3 = m3 * f3;
+                let _: Float4 = m4 * f4;
+
                 let _ = UniformValue::from(1.0_f32);
                 let _ = UniformValue::from([1.0_f32, 2.0]);
+                let _ = UniformValue::from([1.0_f32, 2.0, 3.0]);
                 let _ = UniformValue::from([1.0_f32, 2.0, 3.0, 4.0]);
+                let _ = UniformValue::from(f1);
+                let _ = UniformValue::from(f2);
+                let _ = UniformValue::from(f3);
+                let _ = UniformValue::from(f4);
+                let _ = UniformValue::from(m2);
+                let _ = UniformValue::from(m3);
+                let _ = UniformValue::from(m4);
+
+                fn assert_buf_elem<T: BufferElement>() {}
+                assert_buf_elem::<Float>();
+                assert_buf_elem::<Float2>();
+                assert_buf_elem::<Float3>();
+                assert_buf_elem::<Float4>();
+                assert_buf_elem::<Matrix2>();
+                assert_buf_elem::<Matrix3>();
+                assert_buf_elem::<Matrix4>();
+
+                let buf = Buffer::default();
+                let _: u32 = buf.len();
+                let _: bool = buf.is_empty();
+                let _: fn(u32) -> Buffer = Buffer::new::<Float4>;
+                let _: fn(&[Float4]) -> Buffer = Buffer::from_slice::<Float4>;
+                let _: fn(&Buffer, &[Float4]) = Buffer::write::<Float4>;
+
                 let _ = PixelShader::default();
-                let _ = RenderShader::default();
+                let mut rs = RenderShader::default()
+                    .buffer("p", &buf)
+                    .highlight(HighlightColor::Cyan);
+                rs.set_buffer("p", &buf);
+                let mut cs = ComputeShader::default()
+                    .buffer("a", &buf)
+                    .buffer_read("b", &buf);
+                cs.set_buffer("a", &buf);
                 let _: fn(u16, u64, GifMode) = save_gif;
                 let _: fn(&str, u16, u64, GifMode) -> std::io::Result<()> = save_gif_to;
                 let _: fn() -> bool = is_recording_gif;

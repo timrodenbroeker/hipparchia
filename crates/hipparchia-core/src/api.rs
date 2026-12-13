@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::dither::DitherAlgorithm;
 use crate::gif::GifMode;
 use crate::modes::{EllipseMode, RectMode};
-use crate::shader::{PixelShader, RenderShader};
+use crate::shader::{ComputeShader, PixelShader, RenderShader};
 
 thread_local! {
     static CURRENT_CTX: RefCell<Option<Context>> = const { RefCell::new(None) };
@@ -48,7 +48,7 @@ pub fn with_context<R>(ctx: &mut Context, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn with_current_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
+pub(crate) fn with_current_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
     CURRENT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
         let ctx = borrow.as_mut().expect(NO_CONTEXT_MSG);
@@ -307,6 +307,41 @@ pub fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances:
 /// Instanced triangle-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
 pub fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
     with_current_ctx(|ctx| ctx.draw_triangles_instanced(shader, vertex_count, instances));
+}
+
+/// Expand each of `count` vertices into a square of `quad_size` canvas pixels centered
+/// on the vertex, copying its `Varyings` to all four corners.
+pub fn draw_quads(shader: &RenderShader, count: u32, quad_size: f32) {
+    with_current_ctx(|ctx| ctx.draw_quads(shader, count, quad_size));
+}
+
+/// Instanced sized-quad draw: expands each `(index, instance)` vertex into a
+/// square of `quad_size` canvas pixels centered on the vertex.
+pub fn draw_quads_instanced(
+    shader: &RenderShader,
+    vertex_count: u32,
+    instances: u32,
+    quad_size: f32,
+) {
+    with_current_ctx(|ctx| ctx.draw_quads_instanced(shader, vertex_count, instances, quad_size));
+}
+
+/// Run `shader` for 1D compute invocations `id.x in 0..count` (`id.y = 0, id.z = 0`).
+/// Valid in both `setup()` and `draw()`.
+pub fn dispatch(shader: &ComputeShader, count: u32) {
+    with_current_ctx(|ctx| ctx.dispatch(shader, count));
+}
+
+/// Run `shader` for 2D compute invocations `id.x in 0..w`, `id.y in 0..h` (`id.z = 0`).
+/// Valid in both `setup()` and `draw()`.
+pub fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32) {
+    with_current_ctx(|ctx| ctx.dispatch_2d(shader, w, h));
+}
+
+/// Run `shader` for 3D compute invocations `id.x in 0..x`, `id.y in 0..y`, `id.z in 0..z`.
+/// Valid in both `setup()` and `draw()`.
+pub fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32) {
+    with_current_ctx(|ctx| ctx.dispatch_3d(shader, x, y, z));
 }
 
 // --- GIF export ---

@@ -169,9 +169,10 @@ impl Offscreen {
     }
 }
 
-/// Render a complete ordered [`FrameCommands`] (geometry + mid-frame pixel
-/// shaders) into a fresh offscreen target and read the pixels back.
+/// Render a complete ordered [`FrameCommands`] (geometry + shaders + compute)
+/// into a fresh offscreen target and read the pixels back.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub fn render_frame_to_rgba(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -179,6 +180,7 @@ pub fn render_frame_to_rgba(
     size: (u32, u32),
     frame: &FrameCommands,
     image_assets: &[crate::image::Image],
+    buffers: &[crate::buffer::HostBuffer],
 ) -> Result<Vec<u8>, String> {
     let offscreen = Offscreen::new(device, size);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -193,6 +195,7 @@ pub fn render_frame_to_rgba(
         size,
         frame,
         image_assets,
+        buffers,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);
@@ -200,6 +203,7 @@ pub fn render_frame_to_rgba(
 }
 
 /// Async version of [`render_frame_to_rgba`] for WebGPU in the browser and async hosts.
+#[allow(clippy::too_many_arguments)]
 pub async fn render_frame_to_rgba_async(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -207,6 +211,7 @@ pub async fn render_frame_to_rgba_async(
     size: (u32, u32),
     frame: &FrameCommands,
     image_assets: &[crate::image::Image],
+    buffers: &[crate::buffer::HostBuffer],
 ) -> Result<Vec<u8>, String> {
     let offscreen = Offscreen::new(device, size);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -221,6 +226,7 @@ pub async fn render_frame_to_rgba_async(
         size,
         frame,
         image_assets,
+        buffers,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);
