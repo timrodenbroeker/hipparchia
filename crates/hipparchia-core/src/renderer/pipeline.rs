@@ -356,7 +356,7 @@ pub struct Renderer {
     /// built-in fullscreen copy pipeline for `texture_to_canvas`
     tex_to_canvas_bgl: wgpu::BindGroupLayout,
     tex_to_canvas_pipeline: wgpu::RenderPipeline,
-    /// lazily created canvas copy read by PixelShader and Bayer dither passes
+    /// lazily created canvas copy read by PixelShader, Bayer, and BlueNoise dither passes
     scratch: Option<ScratchTarget>,
     /// lazily created R8Unorm highlight mask written by geometry passes
     mask: Option<MaskTarget>,
@@ -364,7 +364,7 @@ pub struct Renderer {
     depth: Option<DepthTarget>,
     /// scratch read copies for read-write textures bound to ComputeShader passes
     compute_tex_copies: Vec<ScratchTarget>,
-    /// GPU post-process dithering pipelines (Bayer fragment + Floyd compute)
+    /// GPU post-process dithering pipelines (Bayer/BlueNoise fragment + Floyd compute)
     dither: GpuDither,
 }
 

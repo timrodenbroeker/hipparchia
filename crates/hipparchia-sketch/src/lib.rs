@@ -52,6 +52,8 @@ pub enum DitherAlgorithm {
     Floyd = 0,
     /// Ordered dithering with a 4x4 Bayer matrix (regular pattern).
     Bayer = 1,
+    /// Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).
+    BlueNoise = 2,
 }
 
 /// When GIF frames are recorded.

@@ -94,9 +94,9 @@ at the canvas size into an offscreen RGBA8 texture; the window shows that
 texture scaled by `zoom` (nearest-neighbor blit), and an active `save_gif`
 recording reads the same texture back and appends it as a GIF frame (NeuQuant
 palette). Gray level `g` is rendered as intensity `g / 127`. `dither()` runs
-on the GPU (Bayer as a fragment pass, Floyd-Steinberg as a compute pass) using
-the renderer's highlight mask before the window blit and GIF readback, with a
-byte-identical CPU fallback when WebGPU is unavailable.
+on the GPU (Bayer and BlueNoise as fragment passes, Floyd-Steinberg as a compute
+pass) using the renderer's highlight mask before the window blit and GIF readback,
+with a byte-identical CPU fallback when WebGPU is unavailable.
 
 `hipparchia::run_headless(sketch, path, fps, frames)` runs the same pipeline
 without a window — used by the automated tests and for CI.

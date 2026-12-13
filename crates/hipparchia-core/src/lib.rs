@@ -9,6 +9,7 @@ pub mod buffer;
 mod color;
 mod context;
 pub mod dither;
+mod dither_blue_noise;
 mod gif;
 pub mod gif_optimize;
 pub mod image;

@@ -539,6 +539,7 @@ test("completion_catalogue.rs and completion_catalogue.ts match generator verbat
   }
   assert.ok(RUST_PATH_ITEMS.some((p) => p.owner === "HighlightColor" && p.label === "Red"));
   assert.ok(RUST_PATH_ITEMS.some((p) => p.owner === "DitherAlgorithm" && p.label === "Bayer"));
+  assert.ok(RUST_PATH_ITEMS.some((p) => p.owner === "DitherAlgorithm" && p.label === "BlueNoise"));
   assert.ok(RUST_PATH_ITEMS.some((p) => p.owner === "PixelShader" && p.label === "new"));
   assert.ok(RUST_METHOD_ITEMS.some((m) => m.owner === "List" && m.label === "add"));
   assert.ok(RUST_METHOD_ITEMS.some((m) => m.owner === "ThingList" && m.label === "add_thing"));
