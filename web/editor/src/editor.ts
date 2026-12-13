@@ -3853,6 +3853,17 @@ function openLocalFileDialog(): void {
 }
 
 // GIF export & 128 KB budget preview + Optimize tab (matches crates/hipparchia-editor/src/gif_export.rs)
+function syncRangeTrackFill(input: HTMLInputElement): void {
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 100;
+  const val = Number(input.value);
+  const pct =
+    max > min && Number.isFinite(val)
+      ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+      : 0;
+  input.style.setProperty("--range-pct", `${pct.toFixed(2)}%`);
+}
+
 function renderGifPreviewModal(): void {
   if (!gifPreview) return;
   const p = gifPreview;
@@ -3902,6 +3913,7 @@ function renderGifPreviewModal(): void {
       btn.classList.toggle("is-active", Math.abs(currentSpeed - mult) < 0.08);
     });
   gifOptDelayInput.value = String(Math.min(1000, Math.max(10, delayMs)));
+  syncRangeTrackFill(gifOptDelayInput);
   gifOptDelayVal.textContent = `${delayMs} ms`;
 
   gifOptimizePanel
@@ -3914,6 +3926,7 @@ function renderGifPreviewModal(): void {
   gifOptSkipVal.textContent = `(${computeOutputFrameCount(p.srcFrames, p.options.frameSkip)}f)`;
 
   gifOptColorsInput.value = String(p.options.colors);
+  syncRangeTrackFill(gifOptColorsInput);
   gifOptColorsVal.textContent = `${p.options.colors} grays`;
 
   gifOptimizePanel
@@ -3933,7 +3946,9 @@ function renderGifPreviewModal(): void {
   gifOptScaleVal.textContent = `(${scaledDims.width}x${scaledDims.height})`;
 
   gifOptLossyInput.value = String(p.options.lossy);
+  syncRangeTrackFill(gifOptLossyInput);
   gifOptLossyVal.textContent = p.options.lossy === 0 ? "off" : String(p.options.lossy);
+  gifOptLossyVal.classList.toggle("muted", p.options.lossy === 0);
 
   btnGifOptDiff.classList.toggle("is-active", p.options.frameDiff);
   btnGifOptDiff.setAttribute("aria-pressed", String(p.options.frameDiff));
@@ -5199,6 +5214,7 @@ function bindEvents(): void {
     });
 
   gifOptDelayInput.addEventListener("input", () => {
+    syncRangeTrackFill(gifOptDelayInput);
     if (!gifPreview) return;
     const ms = Number.parseInt(gifOptDelayInput.value, 10) || 10;
     gifPreview.options.delayCs = Math.max(1, Math.min(100, Math.round(ms / 10)));
@@ -5224,6 +5240,7 @@ function bindEvents(): void {
     });
 
   gifOptColorsInput.addEventListener("input", () => {
+    syncRangeTrackFill(gifOptColorsInput);
     if (!gifPreview) return;
     const colors = Math.max(2, Math.min(128, Number.parseInt(gifOptColorsInput.value, 10) || 128));
     gifPreview.options.colors = colors;
@@ -5255,6 +5272,7 @@ function bindEvents(): void {
     });
 
   gifOptLossyInput.addEventListener("input", () => {
+    syncRangeTrackFill(gifOptLossyInput);
     if (!gifPreview) return;
     gifPreview.options.lossy = Math.max(
       0,
