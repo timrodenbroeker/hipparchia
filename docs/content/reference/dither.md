@@ -1,6 +1,6 @@
 ---
 category: "Post-processing"
-example_gif: "/gifs/dither.gif"
+example_gif: "/gifs/ref/dither.gif"
 title: "dither"
 description: "Enable dithering as a post-process: the rendered canvas is quantized to the given number of gray levels before it is shown in the window and recorded into the GIF. Call once in setup."
 arguments:

@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/clear_depth.gif"
 title: "clear_depth"
 description: "Clear the 3D depth buffer mid-frame for clip-space RenderShader draws."
 ---

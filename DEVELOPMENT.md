@@ -61,13 +61,22 @@ the local `crates/hipparchia-sketch` crate automatically.
 ## Adding a sketch
 
 Sketches are plain Rust files in `examples/`. Cargo autodiscovers
-`examples/*.rs`, so no `Cargo.toml` registration is needed:
+`examples/*.rs`, so no `Cargo.toml` registration is needed. Two naming
+conventions apply:
 
-```
-examples/my_sketch.rs
-```
+- **`examples/ref_<name>.rs`** — minimal 128×128 demo sketch for the reference
+  page `docs/content/reference/<name>.md` (loaded automatically by
+  `docs/layouts/reference/single.html`). To add one: create
+  `examples/ref_<name>.rs` (`size(128, 128)`, `dur(30)`,
+  `save_gif(15, 30, GifMode::EveryFrame)`), render and commit its GIF to
+  `docs/static/gifs/ref/<name>.gif`, and set
+  `example_gif: "/gifs/ref/<name>.gif"` in the reference page's front matter.
+- **`examples/<name>.rs`** — larger standalone demos listed under **Examples**
+  on the docs site. To add one: create `examples/<name>.rs`, render and commit
+  its GIF to `docs/static/gifs/<name>.gif`, and add a page in
+  `docs/content/examples/<name>.md` pointing to both.
 
-Then `cargo run --example my_sketch` works.
+Run any sketch with `cargo run --example <name>`.
 
 ## Adding a command
 

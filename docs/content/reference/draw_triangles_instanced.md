@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/draw_triangles_instanced.gif"
 title: "draw_triangles_instanced"
 description: "Draw instanced triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`)."
 arguments:

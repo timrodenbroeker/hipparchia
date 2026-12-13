@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/draw_triangles.gif"
 title: "draw_triangles"
 description: "Draw triangles (3 vertices per triangle) using a compiled RenderShader (`TriangleList`)."
 arguments:

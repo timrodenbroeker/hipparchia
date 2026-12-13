@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/canvas_to_texture_new.gif"
 title: "canvas_to_texture_new"
 description: "Copy the current canvas (grey + highlight layer) in draw order into a freshly allocated Texture."
 ---

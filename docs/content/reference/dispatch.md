@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/dispatch.gif"
 title: "dispatch"
 description: "Run a ComputeShader for 1D invocations `id.x` in `0..count` (`id.y = 0`, `id.z = 0`)."
 arguments:

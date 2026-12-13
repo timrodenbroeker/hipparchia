@@ -1,5 +1,6 @@
 ---
 category: "GPU"
+example_gif: "/gifs/ref/texture.gif"
 title: "Texture"
 description: "Host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha for use in shaders."
 ---
