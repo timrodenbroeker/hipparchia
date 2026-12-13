@@ -181,12 +181,142 @@ export class HipparchiaCore {
         wasm.hipparchiacore_begin_frame(this.__wbg_ptr);
     }
     /**
+     * @param {number} elem_kind
+     * @param {Uint8Array | number[]} bytes
+     * @returns {number}
+     */
+    buffer_from_bytes(elem_kind, bytes) {
+        const val2 = +elem_kind;
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hipparchiacore_buffer_from_bytes(this.__wbg_ptr, val2, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} elem_kind
+     * @param {number} byte_len
+     * @returns {number}
+     */
+    buffer_from_bytes_oversized(elem_kind, byte_len) {
+        const ret = wasm.hipparchiacore_buffer_from_bytes_oversized(this.__wbg_ptr, elem_kind, byte_len);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} elem_kind
+     * @param {number} count
+     * @returns {number}
+     */
+    buffer_new(elem_kind, count) {
+        const ret = wasm.hipparchiacore_buffer_new(this.__wbg_ptr, elem_kind, count);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} id
+     * @param {number} elem_kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    buffer_write(id, elem_kind, bytes) {
+        const val2 = +id;
+        const val3 = +elem_kind;
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_buffer_write(this.__wbg_ptr, val2, val3, ptr0, len0);
+    }
+    /**
+     * @param {number} id
+     * @param {number} elem_kind
+     * @param {number} byte_len
+     */
+    buffer_write_oversized(id, elem_kind, byte_len) {
+        wasm.hipparchiacore_buffer_write_oversized(this.__wbg_ptr, id, elem_kind, byte_len);
+    }
+    /**
      * @param {number} x
      * @param {number} y
      * @param {number} d
      */
     circle(x, y, d) {
         wasm.hipparchiacore_circle(this.__wbg_ptr, x, y, d);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} buf_id
+     * @param {boolean} writable
+     */
+    compute_shader_buffer(id, name, buf_id, writable) {
+        const val2 = +id;
+        const val3 = +buf_id;
+        const val4 = +writable;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_compute_shader_buffer(this.__wbg_ptr, val2, ptr0, len0, val3, val4);
+    }
+    /**
+     * @param {string} source
+     * @returns {number}
+     */
+    compute_shader_new(source) {
+        const ptr0 = passStringToWasm0(source, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hipparchiacore_compute_shader_new(this.__wbg_ptr, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} buf_id
+     */
+    compute_shader_set_buffer(id, name, buf_id) {
+        const val2 = +id;
+        const val3 = +buf_id;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_compute_shader_set_buffer(this.__wbg_ptr, val2, ptr0, len0, val3);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    compute_shader_set_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_compute_shader_set_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    compute_shader_uniform_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_compute_shader_uniform_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
     }
     /**
      * Asynchronously create a core runtime. When `prefer_webgpu` is `true`,
@@ -200,6 +330,16 @@ export class HipparchiaCore {
     static create(width, height, prefer_webgpu) {
         const ret = wasm.hipparchiacore_create(width, height, prefer_webgpu);
         return ret;
+    }
+    /**
+     * @param {number} id
+     * @param {number} dims
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     */
+    dispatch_compute_id(id, dims, x, y, z) {
+        wasm.hipparchiacore_dispatch_compute_id(this.__wbg_ptr, id, dims, x, y, z);
     }
     /**
      * @param {DitherAlgorithm} algorithm
@@ -223,6 +363,15 @@ export class HipparchiaCore {
      */
     draw_render_shader_id(id, topology, vertex_count, instance_count) {
         wasm.hipparchiacore_draw_render_shader_id(this.__wbg_ptr, id, topology, vertex_count, instance_count);
+    }
+    /**
+     * @param {number} id
+     * @param {number} vertex_count
+     * @param {number} instance_count
+     * @param {number} size
+     */
+    draw_render_shader_quads_id(id, vertex_count, instance_count, size) {
+        wasm.hipparchiacore_draw_render_shader_quads_id(this.__wbg_ptr, id, vertex_count, instance_count, size);
     }
     /**
      * @param {number} id
@@ -521,6 +670,25 @@ export class HipparchiaCore {
         }
     }
     /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} buf_id
+     */
+    render_shader_buffer(id, name, buf_id) {
+        const val2 = +id;
+        const val3 = +buf_id;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_render_shader_buffer(this.__wbg_ptr, val2, ptr0, len0, val3);
+    }
+    /**
+     * @param {number} id
+     * @param {number} color
+     */
+    render_shader_highlight_raw(id, color) {
+        wasm.hipparchiacore_render_shader_highlight_raw(this.__wbg_ptr, id, color);
+    }
+    /**
      * @param {string} source
      * @returns {number}
      */
@@ -529,6 +697,40 @@ export class HipparchiaCore {
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.hipparchiacore_render_shader_new(this.__wbg_ptr, ptr0, len0);
         return ret >>> 0;
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} buf_id
+     */
+    render_shader_set_buffer(id, name, buf_id) {
+        const val2 = +id;
+        const val3 = +buf_id;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_render_shader_set_buffer(this.__wbg_ptr, val2, ptr0, len0, val3);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    render_shader_set_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_render_shader_set_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
     }
     /**
      * @param {number} id
@@ -549,6 +751,28 @@ export class HipparchiaCore {
         const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         const len0 = WASM_VECTOR_LEN;
         wasm.hipparchiacore_render_shader_set_raw(this.__wbg_ptr, val2, ptr0, len0, val3, val4, val5, val6, val7);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    render_shader_uniform_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_render_shader_uniform_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
     }
     /**
      * @param {number} id
@@ -690,6 +914,28 @@ export class HipparchiaCore {
      * @param {number} id
      * @param {string} name
      * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    shader_set_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_shader_set_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
      * @param {number} x
      * @param {number} y
      * @param {number} z
@@ -705,6 +951,28 @@ export class HipparchiaCore {
         const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         const len0 = WASM_VECTOR_LEN;
         wasm.hipparchiacore_shader_set_raw(this.__wbg_ptr, val2, ptr0, len0, val3, val4, val5, val6, val7);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} kind
+     * @param {Uint8Array | number[]} bytes
+     */
+    shader_uniform_bytes(id, name, kind, bytes) {
+        const val3 = +id;
+        const val4 = +kind;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.hipparchiacore_shader_uniform_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
     }
     /**
      * @param {number} id
@@ -974,6 +1242,29 @@ export function tan_deg(x) {
 }
 
 /**
+ * Validate a user WGSL `ComputeShader` snippet with `naga` using the exact same
+ * wrapping and built-in helper library as `ComputeShader::new`.
+ * @param {string} source
+ * @param {string} uniforms_spec
+ * @returns {WgslValidationError | undefined}
+ */
+export function validate_compute_wgsl_shader(source, uniforms_spec) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(source, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(uniforms_spec, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.validate_compute_wgsl_shader(ptr0, len0, ptr1, len1);
+    return ret === 0 ? undefined : WgslValidationError.__wrap(ret);
+}
+
+/**
  * Validate a user WGSL `RenderShader` snippet with `naga` using the exact same
  * wrapping, `Varyings` flattening, and built-in helper library as `RenderShader::new`.
  *
@@ -1079,6 +1370,9 @@ function __wbg_get_imports() {
         __wbg_call_a410eb4b59ed5965: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.call(arg1, arg2);
             return ret;
+        }, arguments); },
+        __wbg_copyBufferToBuffer_68f9e808541e0f9a: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
+            arg0.copyBufferToBuffer(arg1, arg2, arg3, arg4, arg5);
         }, arguments); },
         __wbg_copyTextureToBuffer_30230ca392aebf94: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             arg0.copyTextureToBuffer(arg1, arg2, arg3);
@@ -1249,7 +1543,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_4605(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_4700(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1875,18 +2169,18 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 807, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3313);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3407);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 853, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_4627);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 855, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_4722);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 807, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3313_93);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3407_113);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -1926,22 +2220,22 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3313(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_3313(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_3407(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_3407(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_3313_93(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_3313_93(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_3407_113(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_3407_113(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_4605(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_4605(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_4700(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_4700(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_4627(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_4722(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_4627(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_4722(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

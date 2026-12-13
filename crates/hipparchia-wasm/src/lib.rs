@@ -15,8 +15,8 @@ use hipparchia_core::renderer::{
     create_device_async, render_frame_to_rgba_cpu, Offscreen, Renderer,
 };
 use hipparchia_core::{
-    validate_render_wgsl, validate_wgsl, Context, MemoryGifEncoder, PrimitiveTopology,
-    UniformValue, GRAY_LEVELS, MAX_SIZE,
+    validate_compute_wgsl, validate_render_wgsl, validate_wgsl, BufferElementKind, Context,
+    DispatchDims, MemoryGifEncoder, PrimitiveTopology, UniformValue, GRAY_LEVELS, MAX_SIZE,
 };
 use wasm_bindgen::prelude::*;
 
@@ -606,6 +606,18 @@ impl HipparchiaCore {
         }
     }
 
+    pub fn shader_uniform_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.shader_uniform(id, name, val);
+        }
+    }
+
+    pub fn shader_set_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.shader_set(id, name, val);
+        }
+    }
+
     pub fn draw_shader_id(&mut self, id: u32) {
         self.ctx.draw_shader_id(id);
     }
@@ -646,6 +658,32 @@ impl HipparchiaCore {
         }
     }
 
+    pub fn render_shader_uniform_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.render_shader_uniform(id, name, val);
+        }
+    }
+
+    pub fn render_shader_set_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.render_shader_set(id, name, val);
+        }
+    }
+
+    pub fn render_shader_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
+        self.ctx.render_shader_buffer(id, name, buf_id);
+    }
+
+    pub fn render_shader_set_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
+        self.ctx.render_shader_set_buffer(id, name, buf_id);
+    }
+
+    pub fn render_shader_highlight_raw(&mut self, id: u32, color: u32) {
+        if let Some(hc) = hipparchia_core::HighlightColor::from_u32(color) {
+            self.ctx.render_shader_highlight(id, hc);
+        }
+    }
+
     pub fn draw_render_shader_id(
         &mut self,
         id: u32,
@@ -656,6 +694,96 @@ impl HipparchiaCore {
         if let Some(topo) = PrimitiveTopology::from_u32(topology) {
             self.ctx
                 .draw_render_shader_id(id, topo, vertex_count, instance_count);
+        }
+    }
+
+    pub fn draw_render_shader_quads_id(
+        &mut self,
+        id: u32,
+        vertex_count: u32,
+        instance_count: u32,
+        size: f32,
+    ) {
+        self.ctx
+            .draw_render_shader_quads_id(id, vertex_count, instance_count, size);
+    }
+
+    // --- GPU storage buffers & compute shaders ---
+
+    pub fn buffer_new(&mut self, elem_kind: u32, count: u32) -> u32 {
+        let Some(kind) = BufferElementKind::from_u32(elem_kind) else {
+            return 0;
+        };
+        let buf = self.ctx.buffer_new(kind, count);
+        if buf.is_empty() {
+            0
+        } else {
+            self.ctx.buffers().len() as u32
+        }
+    }
+
+    pub fn buffer_from_bytes(&mut self, elem_kind: u32, bytes: &[u8]) -> u32 {
+        let Some(kind) = BufferElementKind::from_u32(elem_kind) else {
+            return 0;
+        };
+        let buf = self.ctx.buffer_from_bytes(kind, bytes.to_vec());
+        if buf.is_empty() {
+            0
+        } else {
+            self.ctx.buffers().len() as u32
+        }
+    }
+
+    pub fn buffer_from_bytes_oversized(&mut self, elem_kind: u32, byte_len: u32) -> u32 {
+        if let Some(kind) = BufferElementKind::from_u32(elem_kind) {
+            let _ = self
+                .ctx
+                .buffer_from_bytes_oversized(kind, byte_len as usize);
+        }
+        0
+    }
+
+    pub fn buffer_write(&mut self, id: u32, elem_kind: u32, bytes: &[u8]) {
+        if let Some(kind) = BufferElementKind::from_u32(elem_kind) {
+            self.ctx.buffer_write(id, kind, bytes.to_vec());
+        }
+    }
+
+    pub fn buffer_write_oversized(&mut self, id: u32, elem_kind: u32, byte_len: u32) {
+        if let Some(kind) = BufferElementKind::from_u32(elem_kind) {
+            let elem_count = (byte_len as usize) / kind.byte_stride();
+            self.ctx.buffer_write_oversized(id, kind, elem_count);
+        }
+    }
+
+    pub fn compute_shader_new(&mut self, source: &str) -> u32 {
+        self.ctx.compute_shader_new(source)
+    }
+
+    pub fn compute_shader_uniform_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.compute_shader_uniform(id, name, val);
+        }
+    }
+
+    pub fn compute_shader_set_bytes(&mut self, id: u32, name: &str, kind: u32, bytes: &[u8]) {
+        if let Some(val) = UniformValue::from_bytes(kind, bytes) {
+            self.ctx.compute_shader_set(id, name, val);
+        }
+    }
+
+    pub fn compute_shader_buffer(&mut self, id: u32, name: &str, buf_id: u32, writable: bool) {
+        self.ctx
+            .compute_shader_buffer(id, name, buf_id, writable);
+    }
+
+    pub fn compute_shader_set_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
+        self.ctx.compute_shader_set_buffer(id, name, buf_id);
+    }
+
+    pub fn dispatch_compute_id(&mut self, id: u32, dims: u32, x: u32, y: u32, z: u32) {
+        if let Some(d) = DispatchDims::from_u32(dims) {
+            self.ctx.dispatch_compute_id(id, d, [x, y, z]);
         }
     }
 
@@ -703,6 +831,7 @@ impl HipparchiaCore {
                 (cw, ch),
                 &frame_cmds,
                 self.ctx.images(),
+                self.ctx.buffers(),
             );
             offscreen.encode_copy(&mut encoder);
             gpu.queue.submit([encoder.finish()]);
@@ -830,7 +959,11 @@ fn parse_uniforms_spec(spec: &str) -> Vec<(String, UniformValue)> {
         }
         let val = match ty {
             "vec2f" => UniformValue::Vec2([0.0, 0.0]),
+            "vec3f" => UniformValue::Vec3([0.0, 0.0, 0.0]),
             "vec4f" => UniformValue::Vec4([0.0, 0.0, 0.0, 0.0]),
+            "mat2x2f" => UniformValue::Mat2([[0.0; 2]; 2]),
+            "mat3x3f" => UniformValue::Mat3([[0.0; 3]; 3]),
+            "mat4x4f" => UniformValue::Mat4([[0.0; 4]; 4]),
             _ => UniformValue::Float(0.0),
         };
         out.push((name.to_string(), val));
@@ -868,6 +1001,24 @@ pub fn validate_render_wgsl_shader(
 ) -> Option<WgslValidationError> {
     let uniforms = parse_uniforms_spec(uniforms_spec);
     match validate_render_wgsl(source, &uniforms) {
+        Ok(()) => None,
+        Err(err) => Some(WgslValidationError {
+            message: err.message,
+            line: err.line.map(|n| n as u32),
+            column: err.column.map(|n| n as u32),
+        }),
+    }
+}
+
+/// Validate a user WGSL `ComputeShader` snippet with `naga` using the exact same
+/// wrapping and built-in helper library as `ComputeShader::new`.
+#[wasm_bindgen]
+pub fn validate_compute_wgsl_shader(
+    source: &str,
+    uniforms_spec: &str,
+) -> Option<WgslValidationError> {
+    let uniforms = parse_uniforms_spec(uniforms_spec);
+    match validate_compute_wgsl(source, &uniforms, &[]) {
         Ok(()) => None,
         Err(err) => Some(WgslValidationError {
             message: err.message,
@@ -1042,5 +1193,32 @@ mod tests {
         assert_eq!(err.line(), Some(2));
         assert!(err.column().is_some());
         assert!(!err.message().is_empty());
+    }
+
+    #[test]
+    fn cpu_core_skips_compute_shader_once_and_validates_compute_wgsl() {
+        let mut core = HipparchiaCore::new(16, 16);
+        let buf = core.buffer_new(3, 8);
+        assert!(buf > 0);
+        let cs = core.compute_shader_new("fn main(id: vec3u) { pts[id.x] = vec4f(1.0); }\n");
+        core.compute_shader_buffer(cs, "pts", buf, true);
+        core.report_pending_shader_errors();
+        assert!(core.take_logs().is_empty());
+
+        for _ in 0..3 {
+            core.begin_frame();
+            core.background(0);
+            core.dispatch_compute_id(cs, 0, 8, 1, 1);
+            let rgba = core.render_frame_cpu();
+            assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        }
+        let logs = core.take_logs();
+        assert_eq!(logs.len(), 1, "CPU fallback notice must fire once, got: {logs:?}");
+        assert!(logs[0].contains("ComputeShader"), "got: {}", logs[0]);
+
+        assert!(validate_compute_wgsl_shader("fn main(id: vec3u) {}\n", "").is_none());
+        let err = validate_compute_wgsl_shader("fn main(id: vec3u) {\n    workgroupBarrier();\n}\n", "")
+            .expect("expected barrier error");
+        assert_eq!(err.line(), Some(2));
     }
 }

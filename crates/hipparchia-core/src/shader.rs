@@ -13,11 +13,16 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::context::Context;
+use crate::values::{Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4};
 
+pub use crate::shader_compute::{
+    validate_compute_wgsl, ComputeDispatch, ComputeShader, DispatchDims, MAX_COMPUTE_INVOCATIONS,
+    MAX_FRAME_COMPUTE_INVOCATIONS,
+};
 pub use crate::shader_render::{
-    pixel_to_clip, validate_render_wgsl, PrimitiveTopology, RenderShader, RenderShaderDraw,
-    MAX_DRAW_INSTANCES, MAX_DRAW_TOTAL_VERTICES, MAX_DRAW_VERTICES, MAX_FRAME_VERTICES,
-    MAX_GPU_PASSES_PER_FRAME, MAX_VARYING_FIELDS,
+    pixel_to_clip, validate_render_wgsl, validate_render_wgsl_with_buffers, PrimitiveTopology,
+    RenderShader, RenderShaderDraw, MAX_DRAW_INSTANCES, MAX_DRAW_TOTAL_VERTICES,
+    MAX_DRAW_VERTICES, MAX_FRAME_VERTICES, MAX_GPU_PASSES_PER_FRAME, MAX_VARYING_FIELDS,
 };
 
 /// Default policy for issue #1: `draw_shader` leaves highlight pixels unchanged
@@ -122,6 +127,9 @@ pub const BUILTIN_SHADER_LIB_NAMES: &[&str] = match BUILTIN_HELPER_NAMES.split_f
 /// Maximum number of custom `.uniform(...)` fields per shader.
 pub const MAX_CUSTOM_UNIFORMS: usize = 64;
 
+/// Maximum WGSL source length in bytes (64 KiB) for any shader.
+pub const MAX_WGSL_SOURCE_BYTES: usize = 64 * 1024;
+
 const BUILTIN_UNIFORM_FIELDS: &[&str] = &[
     "resolution",
     "mouse",
@@ -142,6 +150,7 @@ pub(crate) static NEXT_SHADER_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) enum ShaderKind {
     Pixel,
     Render,
+    Compute,
 }
 
 impl ShaderKind {
@@ -149,11 +158,12 @@ impl ShaderKind {
         match self {
             ShaderKind::Pixel => "pixel shader error",
             ShaderKind::Render => "render shader error",
+            ShaderKind::Compute => "compute shader error",
         }
     }
 }
 
-/// Deduplicated runtime cap category for shader draw limits.
+/// Deduplicated runtime cap category for shader draw, compute, and buffer limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ShaderLimitKind {
     DrawVertices,
@@ -161,17 +171,37 @@ pub(crate) enum ShaderLimitKind {
     DrawTotalVertices,
     FrameGpuPasses,
     FrameVertices,
+    ComputeInvocations,
+    FrameComputeInvocations,
+    BufferSize,
+    BufferTotalBytes,
+    BufferCount,
+    BufferZeroLength,
+    BufferWriteType,
+    BufferWriteBounds,
+    BufferWriteEmpty,
+    BufferAliasing,
+    BufferUnbound,
 }
 
-/// Value of a custom [`PixelShader`] uniform (`f32`, `vec2f`, or `vec4f`).
+/// Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`,
+/// `mat3x3f`, or `mat4x4f`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UniformValue {
     /// WGSL `f32`
     Float(f32),
     /// WGSL `vec2f`
     Vec2([f32; 2]),
+    /// WGSL `vec3f`
+    Vec3([f32; 3]),
     /// WGSL `vec4f`
     Vec4([f32; 4]),
+    /// WGSL `mat2x2f` (column-major)
+    Mat2([[f32; 2]; 2]),
+    /// WGSL `mat3x3f` (column-major)
+    Mat3([[f32; 3]; 3]),
+    /// WGSL `mat4x4f` (column-major)
+    Mat4([[f32; 4]; 4]),
 }
 
 impl UniformValue {
@@ -180,7 +210,11 @@ impl UniformValue {
         match self {
             UniformValue::Float(_) => "f32",
             UniformValue::Vec2(_) => "vec2f",
+            UniformValue::Vec3(_) => "vec3f",
             UniformValue::Vec4(_) => "vec4f",
+            UniformValue::Mat2(_) => "mat2x2f",
+            UniformValue::Mat3(_) => "mat3x3f",
+            UniformValue::Mat4(_) => "mat4x4f",
         }
     }
 
@@ -189,7 +223,11 @@ impl UniformValue {
         match self {
             UniformValue::Float(_) => 4,
             UniformValue::Vec2(_) => 8,
+            UniformValue::Vec3(_) => 16,
             UniformValue::Vec4(_) => 16,
+            UniformValue::Mat2(_) => 8,
+            UniformValue::Mat3(_) => 16,
+            UniformValue::Mat4(_) => 16,
         }
     }
 
@@ -198,7 +236,11 @@ impl UniformValue {
         match self {
             UniformValue::Float(_) => 4,
             UniformValue::Vec2(_) => 8,
+            UniformValue::Vec3(_) => 12,
             UniformValue::Vec4(_) => 16,
+            UniformValue::Mat2(_) => 16,
+            UniformValue::Mat3(_) => 48,
+            UniformValue::Mat4(_) => 64,
         }
     }
 
@@ -208,26 +250,134 @@ impl UniformValue {
             (self, other),
             (UniformValue::Float(_), UniformValue::Float(_))
                 | (UniformValue::Vec2(_), UniformValue::Vec2(_))
+                | (UniformValue::Vec3(_), UniformValue::Vec3(_))
                 | (UniformValue::Vec4(_), UniformValue::Vec4(_))
+                | (UniformValue::Mat2(_), UniformValue::Mat2(_))
+                | (UniformValue::Mat3(_), UniformValue::Mat3(_))
+                | (UniformValue::Mat4(_), UniformValue::Mat4(_))
         )
     }
 
-    /// Decode from the stable wasm ABI (`kind`: 0 = f32, 1 = vec2, 2 = vec4).
+    /// Decode from the legacy 4-float wasm ABI (`kind`: 0 = f32, 1 = vec2, 2 = vec4, 3 = vec3).
     pub fn from_raw(kind: u32, x: f32, y: f32, z: f32, w: f32) -> Option<Self> {
         match kind {
             0 => Some(UniformValue::Float(x)),
             1 => Some(UniformValue::Vec2([x, y])),
             2 => Some(UniformValue::Vec4([x, y, z, w])),
+            3 => Some(UniformValue::Vec3([x, y, z])),
             _ => None,
         }
     }
 
-    /// Encode into the stable wasm ABI `(kind, x, y, z, w)`.
+    /// Encode scalar/vector variants into the legacy 4-float wasm ABI `(kind, x, y, z, w)`.
     pub fn to_raw(self) -> (u32, f32, f32, f32, f32) {
         match self {
             UniformValue::Float(x) => (0, x, 0.0, 0.0, 0.0),
             UniformValue::Vec2([x, y]) => (1, x, y, 0.0, 0.0),
             UniformValue::Vec4([x, y, z, w]) => (2, x, y, z, w),
+            UniformValue::Vec3([x, y, z]) => (3, x, y, z, 0.0),
+            UniformValue::Mat2(_) | UniformValue::Mat3(_) | UniformValue::Mat4(_) => {
+                (self.kind_id(), 0.0, 0.0, 0.0, 0.0)
+            }
+        }
+    }
+
+    /// Stable numeric kind tag for the wasm byte ABI.
+    pub fn kind_id(self) -> u32 {
+        match self {
+            UniformValue::Float(_) => 0,
+            UniformValue::Vec2(_) => 1,
+            UniformValue::Vec4(_) => 2,
+            UniformValue::Vec3(_) => 3,
+            UniformValue::Mat2(_) => 4,
+            UniformValue::Mat3(_) => 5,
+            UniformValue::Mat4(_) => 6,
+        }
+    }
+
+    /// Encode all 7 variants into tightly packed little-endian `f32` bytes for the wasm ABI.
+    pub fn to_bytes(self) -> (u32, Vec<u8>) {
+        let mut out = Vec::new();
+        let mut push = |v: f32| out.extend_from_slice(&v.to_le_bytes());
+        match self {
+            UniformValue::Float(x) => push(x),
+            UniformValue::Vec2(v) => {
+                for x in v {
+                    push(x);
+                }
+            }
+            UniformValue::Vec3(v) => {
+                for x in v {
+                    push(x);
+                }
+            }
+            UniformValue::Vec4(v) => {
+                for x in v {
+                    push(x);
+                }
+            }
+            UniformValue::Mat2(cols) => {
+                for col in cols {
+                    for x in col {
+                        push(x);
+                    }
+                }
+            }
+            UniformValue::Mat3(cols) => {
+                for col in cols {
+                    for x in col {
+                        push(x);
+                    }
+                }
+            }
+            UniformValue::Mat4(cols) => {
+                for col in cols {
+                    for x in col {
+                        push(x);
+                    }
+                }
+            }
+        }
+        (self.kind_id(), out)
+    }
+
+    /// Decode any of the 7 variants from `(kind, le_f32_bytes)`.
+    pub fn from_bytes(kind: u32, bytes: &[u8]) -> Option<Self> {
+        let read_f32 = |idx: usize| -> Option<f32> {
+            let start = idx * 4;
+            let arr: [u8; 4] = bytes.get(start..start + 4)?.try_into().ok()?;
+            Some(f32::from_le_bytes(arr))
+        };
+        match kind {
+            0 if bytes.len() == 4 => Some(UniformValue::Float(read_f32(0)?)),
+            1 if bytes.len() == 8 => Some(UniformValue::Vec2([read_f32(0)?, read_f32(1)?])),
+            2 if bytes.len() == 16 => Some(UniformValue::Vec4([
+                read_f32(0)?,
+                read_f32(1)?,
+                read_f32(2)?,
+                read_f32(3)?,
+            ])),
+            3 if bytes.len() == 12 => Some(UniformValue::Vec3([
+                read_f32(0)?,
+                read_f32(1)?,
+                read_f32(2)?,
+            ])),
+            4 if bytes.len() == 16 => Some(UniformValue::Mat2([
+                [read_f32(0)?, read_f32(1)?],
+                [read_f32(2)?, read_f32(3)?],
+            ])),
+            5 if bytes.len() == 36 => Some(UniformValue::Mat3([
+                [read_f32(0)?, read_f32(1)?, read_f32(2)?],
+                [read_f32(3)?, read_f32(4)?, read_f32(5)?],
+                [read_f32(6)?, read_f32(7)?, read_f32(8)?],
+            ])),
+            6 if bytes.len() == 64 => Some(UniformValue::Mat4([
+                [read_f32(0)?, read_f32(1)?, read_f32(2)?, read_f32(3)?],
+                [read_f32(4)?, read_f32(5)?, read_f32(6)?, read_f32(7)?],
+                [read_f32(8)?, read_f32(9)?, read_f32(10)?, read_f32(11)?],
+                [read_f32(12)?, read_f32(13)?, read_f32(14)?, read_f32(15)?],
+            ])),
+            _ => None,
         }
     }
 }
@@ -244,9 +394,57 @@ impl From<[f32; 2]> for UniformValue {
     }
 }
 
+impl From<[f32; 3]> for UniformValue {
+    fn from(v: [f32; 3]) -> Self {
+        UniformValue::Vec3(v)
+    }
+}
+
 impl From<[f32; 4]> for UniformValue {
     fn from(v: [f32; 4]) -> Self {
         UniformValue::Vec4(v)
+    }
+}
+
+impl From<Float> for UniformValue {
+    fn from(v: Float) -> Self {
+        UniformValue::Float(v.0)
+    }
+}
+
+impl From<Float2> for UniformValue {
+    fn from(v: Float2) -> Self {
+        UniformValue::Vec2(v.to_array())
+    }
+}
+
+impl From<Float3> for UniformValue {
+    fn from(v: Float3) -> Self {
+        UniformValue::Vec3(v.to_array())
+    }
+}
+
+impl From<Float4> for UniformValue {
+    fn from(v: Float4) -> Self {
+        UniformValue::Vec4(v.to_array())
+    }
+}
+
+impl From<Matrix2> for UniformValue {
+    fn from(v: Matrix2) -> Self {
+        UniformValue::Mat2(v.to_cols_array_2d())
+    }
+}
+
+impl From<Matrix3> for UniformValue {
+    fn from(v: Matrix3) -> Self {
+        UniformValue::Mat3(v.to_cols_array_2d())
+    }
+}
+
+impl From<Matrix4> for UniformValue {
+    fn from(v: Matrix4) -> Self {
+        UniformValue::Mat4(v.to_cols_array_2d())
     }
 }
 
@@ -551,16 +749,65 @@ pub(crate) fn pack_uniform_buffer(
                 write_f32(&mut buf, off, x);
                 write_f32(&mut buf, off + 4, y);
             }
+            UniformValue::Vec3([x, y, z]) => {
+                write_f32(&mut buf, off, x);
+                write_f32(&mut buf, off + 4, y);
+                write_f32(&mut buf, off + 8, z);
+            }
             UniformValue::Vec4([x, y, z, w]) => {
                 write_f32(&mut buf, off, x);
                 write_f32(&mut buf, off + 4, y);
                 write_f32(&mut buf, off + 8, z);
                 write_f32(&mut buf, off + 12, w);
             }
+            UniformValue::Mat2(cols) => {
+                for (c, col) in cols.iter().enumerate() {
+                    let base = off + c * 8;
+                    write_f32(&mut buf, base, col[0]);
+                    write_f32(&mut buf, base + 4, col[1]);
+                }
+            }
+            UniformValue::Mat3(cols) => {
+                for (c, col) in cols.iter().enumerate() {
+                    let base = off + c * 16;
+                    write_f32(&mut buf, base, col[0]);
+                    write_f32(&mut buf, base + 4, col[1]);
+                    write_f32(&mut buf, base + 8, col[2]);
+                    // 4 bytes padding at base + 12 (already zeroed)
+                }
+            }
+            UniformValue::Mat4(cols) => {
+                for (c, col) in cols.iter().enumerate() {
+                    let base = off + c * 16;
+                    write_f32(&mut buf, base, col[0]);
+                    write_f32(&mut buf, base + 4, col[1]);
+                    write_f32(&mut buf, base + 8, col[2]);
+                    write_f32(&mut buf, base + 12, col[3]);
+                }
+            }
         }
     }
 
     buf
+}
+
+pub(crate) fn validate_source_length(
+    user_source: &str,
+    kind: ShaderKind,
+) -> Result<(), ShaderError> {
+    if user_source.len() > MAX_WGSL_SOURCE_BYTES {
+        return Err(ShaderError {
+            kind,
+            message: format!(
+                "WGSL source length ({} bytes) exceeds maximum {MAX_WGSL_SOURCE_BYTES} bytes (64 KiB)",
+                user_source.len()
+            ),
+            line: None,
+            column: None,
+            snippet: None,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_uniforms(
@@ -890,6 +1137,7 @@ pub(crate) fn wrap_and_validate(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
 ) -> Result<WrappedWgsl, ShaderError> {
+    validate_source_length(user_source, ShaderKind::Pixel)?;
     validate_uniforms(uniforms, ShaderKind::Pixel)?;
     if let Some((builtin, byte_pos)) = find_builtin_helper_collision(user_source) {
         let (line, col, snippet) = byte_offset_to_line_col(user_source, byte_pos);
@@ -1128,6 +1376,11 @@ impl Context {
                 .iter()
                 .filter_map(|s| s.error().map(|e| (s.cache_key(), e.clone()))),
         );
+        errors.extend(
+            self.host_compute_shaders
+                .iter()
+                .filter_map(|s| s.error().map(|e| (s.cache_key(), e.clone()))),
+        );
         for (key, err) in errors {
             self.report_shader_error_once(key, &err);
         }
@@ -1139,7 +1392,7 @@ impl Context {
         if !self.cpu_shader_notice_emitted {
             self.cpu_shader_notice_emitted = true;
             self.report_diagnostic(
-                "shader notice: WebGPU is unavailable (running on CPU software fallback); WGSL shaders (PixelShader, RenderShader) are skipped and the canvas is left unchanged."
+                "shader notice: WebGPU is unavailable (running on CPU software fallback); WGSL shaders (PixelShader, RenderShader, ComputeShader) are skipped and the canvas is left unchanged."
                     .to_string(),
             );
         }
@@ -1440,7 +1693,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.rect(20.0, 4.0, 8.0, 8.0);
 
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                 .expect("render failed");
 
             let px = |x: u32, y: u32| -> [u8; 4] {
@@ -1484,7 +1737,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.rect(0.0, 0.0, 16.0, 32.0);
             h.draw_shader(&flip);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                 .expect("flip render");
             let left = ((16 * 32 + 4) * 4) as usize;
             let right = ((16 * 32 + 28) * 4) as usize;
@@ -1520,7 +1773,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&color_shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                 .expect("uniforms render");
             // 0.299 * 127 = 37.973 -> round = 38 -> 38/127 * 255 = 76.299 -> 76
             let p = &rgba[0..4];
@@ -1550,7 +1803,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
                 h.background(100);
                 h.draw_shader(&broken);
                 let frame = h.take_frame_commands();
-                let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images())
+                let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images(), h.buffers())
                     .expect("render with broken shader must not fail");
                 // Canvas still has background(100) (~201)
                 assert!((rgba[0] as i32 - 201).abs() <= 1);
@@ -1639,7 +1892,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                 .expect("noise helper render");
             for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
                 assert_eq!(px, &[255, 255, 255, 255], "noise/hash/loop invariant failed at pixel {i}");
@@ -1653,17 +1906,17 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.frame_count = 1; // progress = 0.0
             h.draw_shader(&vis);
             let f0 = h.take_frame_commands();
-            let r0 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f0, h.images()).unwrap();
+            let r0 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f0, h.images(), h.buffers()).unwrap();
 
             h.frame_count = 2; // progress = 0.25
             h.draw_shader(&vis);
             let f1 = h.take_frame_commands();
-            let r1 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f1, h.images()).unwrap();
+            let r1 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f1, h.images(), h.buffers()).unwrap();
 
             h.frame_count = 5; // progress = 0.0 again (wraps modulo dur)
             h.draw_shader(&vis);
             let f4 = h.take_frame_commands();
-            let r4 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f4, h.images()).unwrap();
+            let r4 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f4, h.images(), h.buffers()).unwrap();
 
             assert_ne!(r0, r1, "looping fbm should animate between progress 0.0 and 0.25");
             assert_eq!(r0, r4, "looping fbm must match identically after one full dur cycle");
@@ -1798,7 +2051,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images())
+            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images(), h.buffers())
                 .expect("sdf/math helper render");
             for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
                 assert_eq!(px, &[255, 255, 255, 255], "sdf/math invariant failed at pixel {i}");
@@ -1840,7 +2093,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
 
                 let frame = h.take_frame_commands();
                 let rgba =
-                    render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+                    render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                         .expect("shader+highlight render failed");
 
                 let px = |x: usize, y: usize| -> &[u8] {
@@ -1893,7 +2146,7 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
 
             let frame = h.take_frame_commands();
             let rgba =
-                render_frame_to_rgba(device, queue, &mut renderer, (4, 4), &frame, h.images())
+                render_frame_to_rgba(device, queue, &mut renderer, (4, 4), &frame, h.images(), h.buffers())
                     .expect("nearest canvas() render failed");
 
             let black = [0u8, 0, 0, 255];

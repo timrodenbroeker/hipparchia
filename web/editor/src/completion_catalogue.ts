@@ -40,6 +40,33 @@ export interface ScopedCompletion extends StaticCompletion {
 
 export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
   {
+    "label": "Buffer",
+    "insert": "Buffer",
+    "kind": "struct",
+    "signature": "struct Buffer",
+    "doc": "Handle to a host-owned GPU storage buffer shared between `ComputeShader` and `RenderShader` without GPU-to-CPU readback.",
+    "details": "Host-owned GPU storage buffer shared between ComputeShader and RenderShader with zero CPU readback.",
+    "category": "Post-processing"
+  },
+  {
+    "label": "BufferElement",
+    "insert": "BufferElement",
+    "kind": "trait",
+    "signature": "trait BufferElement",
+    "doc": "Sealed trait for value types stored in a GPU `Buffer`.",
+    "details": "Sealed trait implemented for the seven GPU value types storable in a Buffer (Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4).",
+    "category": "Post-processing"
+  },
+  {
+    "label": "ComputeShader",
+    "insert": "ComputeShader",
+    "kind": "struct",
+    "signature": "struct ComputeShader",
+    "doc": "Custom WGSL compute shader executed with `dispatch`, `dispatch_2d`, or `dispatch_3d`.",
+    "details": "Compile a custom WGSL compute shader (`fn main(id: vec3u)`) for GPU-side simulations and buffer updates.",
+    "category": "Post-processing"
+  },
+  {
     "label": "DitherAlgorithm",
     "insert": "DitherAlgorithm",
     "kind": "enum",
@@ -56,6 +83,69 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "doc": "How `ellipse` / `circle` interpret their arguments.",
     "details": "",
     "category": "Prelude"
+  },
+  {
+    "label": "Float",
+    "insert": "Float",
+    "kind": "struct",
+    "signature": "struct Float",
+    "doc": "32-bit floating-point scalar value (`f32` in WGSL).",
+    "details": "32-bit floating-point scalar value type (`f32` in WGSL) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Float2",
+    "insert": "Float2",
+    "kind": "struct",
+    "signature": "struct Float2",
+    "doc": "2-component `f32` vector (`vec2f` in WGSL).",
+    "details": "2-component `f32` vector (`vec2f` in WGSL, aliased as Vec2) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Float2x2",
+    "insert": "Float2x2",
+    "kind": "type",
+    "signature": "type Float2x2 = Matrix2",
+    "doc": "Alias for `Matrix2`.",
+    "details": "Type alias for Matrix2 (`mat2x2f` in WGSL).",
+    "category": "Math"
+  },
+  {
+    "label": "Float3",
+    "insert": "Float3",
+    "kind": "struct",
+    "signature": "struct Float3",
+    "doc": "3-component `f32` vector (`vec3f` in WGSL; padded to 16 bytes in GPU buffers).",
+    "details": "3-component `f32` vector (`vec3f` in WGSL, aliased as Vec3) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Float3x3",
+    "insert": "Float3x3",
+    "kind": "type",
+    "signature": "type Float3x3 = Matrix3",
+    "doc": "Alias for `Matrix3`.",
+    "details": "Type alias for Matrix3 (`mat3x3f` in WGSL).",
+    "category": "Math"
+  },
+  {
+    "label": "Float4",
+    "insert": "Float4",
+    "kind": "struct",
+    "signature": "struct Float4",
+    "doc": "4-component `f32` vector (`vec4f` in WGSL).",
+    "details": "4-component `f32` vector (`vec4f` in WGSL, aliased as Vec4) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Float4x4",
+    "insert": "Float4x4",
+    "kind": "type",
+    "signature": "type Float4x4 = Matrix4",
+    "doc": "Alias for `Matrix4`.",
+    "details": "Type alias for Matrix4 (`mat4x4f` in WGSL).",
+    "category": "Math"
   },
   {
     "label": "GRAY_LEVELS",
@@ -112,6 +202,33 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "category": "Constants & types"
   },
   {
+    "label": "Matrix2",
+    "insert": "Matrix2",
+    "kind": "struct",
+    "signature": "struct Matrix2",
+    "doc": "2×2 column-major `f32` matrix (`mat2x2f` in WGSL; 16 bytes in GPU buffers).",
+    "details": "2×2 column-major `f32` matrix (`mat2x2f` in WGSL, aliased as Float2x2) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Matrix3",
+    "insert": "Matrix3",
+    "kind": "struct",
+    "signature": "struct Matrix3",
+    "doc": "3×3 column-major `f32` matrix (`mat3x3f` in WGSL; columns 16-byte aligned, 48 bytes in GPU buffers).",
+    "details": "3×3 column-major `f32` matrix (`mat3x3f` in WGSL, aliased as Float3x3) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
+    "label": "Matrix4",
+    "insert": "Matrix4",
+    "kind": "struct",
+    "signature": "struct Matrix4",
+    "doc": "4×4 column-major `f32` matrix (`mat4x4f` in WGSL; 64 bytes in GPU buffers).",
+    "details": "4×4 column-major `f32` matrix (`mat4x4f` in WGSL, aliased as Float4x4) for GPU buffers and shader uniforms.",
+    "category": "Math"
+  },
+  {
     "label": "PixelShader",
     "insert": "PixelShader",
     "kind": "struct",
@@ -134,7 +251,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "insert": "RenderShader",
     "kind": "struct",
     "signature": "struct RenderShader",
-    "doc": "Custom WGSL vertex + fragment shader drawn with points, lines, or triangles in canvas-pixel coordinates.",
+    "doc": "Custom WGSL vertex + fragment shader drawn with points, lines, triangles, or sized quads in canvas-pixel coordinates.",
     "details": "Compile a custom WGSL vertex and fragment shader drawn with points, lines, or triangles in canvas-pixel coordinates.",
     "category": "Post-processing"
   },
@@ -179,9 +296,36 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "insert": "UniformValue",
     "kind": "enum",
     "signature": "enum UniformValue",
-    "doc": "Value of a custom `PixelShader` uniform (`f32`, `[f32; 2]`, or `[f32; 4]`).",
+    "doc": "Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`, `mat3x3f`, or `mat4x4f`).",
     "details": "",
     "category": "Prelude"
+  },
+  {
+    "label": "Vec2",
+    "insert": "Vec2",
+    "kind": "type",
+    "signature": "type Vec2 = Float2",
+    "doc": "Alias for `Float2`.",
+    "details": "Type alias for Float2 (`vec2f` in WGSL).",
+    "category": "Math"
+  },
+  {
+    "label": "Vec3",
+    "insert": "Vec3",
+    "kind": "type",
+    "signature": "type Vec3 = Float3",
+    "doc": "Alias for `Float3`.",
+    "details": "Type alias for Float3 (`vec3f` in WGSL).",
+    "category": "Math"
+  },
+  {
+    "label": "Vec4",
+    "insert": "Vec4",
+    "kind": "type",
+    "signature": "type Vec4 = Float4",
+    "doc": "Alias for `Float4`.",
+    "details": "Type alias for Float4 (`vec4f` in WGSL).",
+    "category": "Math"
   },
   {
     "label": "background",
@@ -209,6 +353,33 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "doc": "Cosine of `x` degrees.",
     "details": "Cosine of x degrees.\nArguments:\n  x: f32 - degrees",
     "category": "Math"
+  },
+  {
+    "label": "dispatch",
+    "insert": "dispatch",
+    "kind": "fn",
+    "signature": "fn dispatch(shader: &ComputeShader, count: u32)",
+    "doc": "Run `shader` for 1D compute invocations `id.x in 0..count` (`id.y = 0, id.z = 0`).",
+    "details": "Run a ComputeShader for 1D invocations `id.x` in `0..count` (`id.y = 0`, `id.z = 0`).\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  count: u32 - number of 1D invocations (not workgroups; capped at 262,144)",
+    "category": "Post-processing"
+  },
+  {
+    "label": "dispatch_2d",
+    "insert": "dispatch_2d",
+    "kind": "fn",
+    "signature": "fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32)",
+    "doc": "Run `shader` for 2D compute invocations `id.x in 0..w`, `id.y in 0..h` (`id.z = 0`).",
+    "details": "Run a ComputeShader for 2D invocations `id.x` in `0..width` and `id.y` in `0..height` (`id.z = 0`).\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  w: u32 - invocations along X\n  h: u32 - invocations along Y (`w * h` capped at 262,144)",
+    "category": "Post-processing"
+  },
+  {
+    "label": "dispatch_3d",
+    "insert": "dispatch_3d",
+    "kind": "fn",
+    "signature": "fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32)",
+    "doc": "Run `shader` for 3D compute invocations `id.x in 0..x`, `id.y in 0..y`, `id.z in 0..z`.",
+    "details": "Run a ComputeShader for 3D invocations `id.x` in `0..x`, `id.y` in `0..y`, `id.z` in `0..z`.\nArguments:\n  shader: &ComputeShader - the ComputeShader created with ComputeShader::new(...)\n  x: u32 - invocations along X\n  y: u32 - invocations along Y\n  z: u32 - invocations along Z (`x * y * z` capped at 262,144)",
+    "category": "Post-processing"
   },
   {
     "label": "dither",
@@ -253,6 +424,24 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32)",
     "doc": "Instanced point draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.",
     "details": "Draw instanced 1x1 pixel points using a compiled RenderShader (`PointList`).\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`)\n  instances: u32 - number of instances (`instance` in `0..instances`)",
+    "category": "Post-processing"
+  },
+  {
+    "label": "draw_quads",
+    "insert": "draw_quads",
+    "kind": "fn",
+    "signature": "fn draw_quads(shader: &RenderShader, count: u32, quad_size: f32)",
+    "doc": "Expand each of `count` vertices into a square of `quad_size` canvas pixels centered on the vertex, copying its `Varyings` to all four corners.",
+    "details": "Expand each vertex of a RenderShader into a square of `size` canvas pixels centered on the vertex.\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  count: u32 - number of quad centers to draw (`index` in `0..count`, `instance = 0`)\n  quad_size: f32 - side length of each square in canvas pixels",
+    "category": "Post-processing"
+  },
+  {
+    "label": "draw_quads_instanced",
+    "insert": "draw_quads_instanced",
+    "kind": "fn",
+    "signature": "fn draw_quads_instanced(shader: &RenderShader, vertex_count: u32, instances: u32, quad_size: f32)",
+    "doc": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `quad_size` canvas pixels centered on the vertex.",
+    "details": "Instanced sized-quad draw: expands each `(index, instance)` vertex into a square of `size` canvas pixels.\nArguments:\n  shader: &RenderShader - the RenderShader created with RenderShader::new(...)\n  vertex_count: u32 - vertices per instance (`index` in `0..vertex_count`)\n  instances: u32 - number of instances (`instance` in `0..instances`)\n  quad_size: f32 - side length of each square in canvas pixels",
     "category": "Post-processing"
   },
   {
@@ -880,6 +1069,56 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
 
 export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
   {
+    "owner": "Buffer",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Buffer::default() -> Buffer",
+    "doc": "Empty placeholder GPU storage buffer (for #[derive(Default)] sketch fields).",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "Buffer",
+    "label": "from_slice",
+    "insert": "from_slice",
+    "kind": "fn",
+    "signature": "Buffer::from_slice<T: BufferElement>(data: &[T]) -> Self",
+    "doc": "Allocate a GPU storage buffer initialized with the contents of `data`.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "Buffer",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Buffer::new<T: BufferElement>(count: u32) -> Self",
+    "doc": "Allocate a zero-initialized GPU storage buffer of `count` elements of type `T`.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "ComputeShader::default() -> ComputeShader",
+    "doc": "Empty placeholder compute shader (for #[derive(Default)] sketch fields).",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "ComputeShader::new(source: impl Into<String>) -> Self",
+    "doc": "Compile a new `ComputeShader` from WGSL source defining `fn main(id: vec3u)`.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
     "owner": "DitherAlgorithm",
     "label": "Bayer",
     "insert": "Bayer",
@@ -938,6 +1177,86 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "doc": "Variant of EllipseMode.",
     "details": "",
     "category": "Enum"
+  },
+  {
+    "owner": "Float",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Float::default() -> Float",
+    "doc": "Zero scalar Float(0.0).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Float::new(x: f32) -> Self",
+    "doc": "Construct a `Float` from an `f32`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Float2::default() -> Float2",
+    "doc": "Zero 2D vector (0.0, 0.0).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Float2::new(x: f32, y: f32) -> Self",
+    "doc": "Construct a `Float2` from `x` and `y` components.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Float3::default() -> Float3",
+    "doc": "Zero 3D vector (0.0, 0.0, 0.0).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Float3::new(x: f32, y: f32, z: f32) -> Self",
+    "doc": "Construct a `Float3` from `x`, `y`, and `z` components.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Float4::default() -> Float4",
+    "doc": "Zero 4D vector (0.0, 0.0, 0.0, 0.0).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Float4::new(x: f32, y: f32, z: f32, w: f32) -> Self",
+    "doc": "Construct a `Float4` from `x`, `y`, `z`, and `w` components.",
+    "details": "",
+    "category": "Math"
   },
   {
     "owner": "GifMode",
@@ -1018,6 +1337,96 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "doc": "`#ffff00`",
     "details": "",
     "category": "Color & style"
+  },
+  {
+    "owner": "Matrix2",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Matrix2::default() -> Matrix2",
+    "doc": "Zero 2x2 matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix2",
+    "label": "identity",
+    "insert": "identity",
+    "kind": "fn",
+    "signature": "Matrix2::identity() -> Self",
+    "doc": "Return the 2×2 identity matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix2",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Matrix2::new(c0: Float2, c1: Float2) -> Self",
+    "doc": "Construct a `Matrix2` from two column vectors (matching WGSL `mat2x2f(c0, c1)`).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix3",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Matrix3::default() -> Matrix3",
+    "doc": "Zero 3x3 matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix3",
+    "label": "identity",
+    "insert": "identity",
+    "kind": "fn",
+    "signature": "Matrix3::identity() -> Self",
+    "doc": "Return the 3×3 identity matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix3",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Matrix3::new(c0: Float3, c1: Float3, c2: Float3) -> Self",
+    "doc": "Construct a `Matrix3` from three column vectors (matching WGSL `mat3x3f(c0, c1, c2)`).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix4",
+    "label": "default",
+    "insert": "default",
+    "kind": "fn",
+    "signature": "Matrix4::default() -> Matrix4",
+    "doc": "Zero 4x4 matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix4",
+    "label": "identity",
+    "insert": "identity",
+    "kind": "fn",
+    "signature": "Matrix4::identity() -> Self",
+    "doc": "Return the 4×4 identity matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix4",
+    "label": "new",
+    "insert": "new",
+    "kind": "fn",
+    "signature": "Matrix4::new(c0: Float4, c1: Float4, c2: Float4, c3: Float4) -> Self",
+    "doc": "Construct a `Matrix4` from four column vectors (matching WGSL `mat4x4f(c0, c1, c2, c3)`).",
+    "details": "",
+    "category": "Math"
   },
   {
     "owner": "PixelShader",
@@ -1121,10 +1530,50 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
   },
   {
     "owner": "UniformValue",
+    "label": "Mat2",
+    "insert": "Mat2",
+    "kind": "variant",
+    "signature": "UniformValue::Mat2([[f32; 2]; 2])",
+    "doc": "Variant of UniformValue.",
+    "details": "",
+    "category": "Enum"
+  },
+  {
+    "owner": "UniformValue",
+    "label": "Mat3",
+    "insert": "Mat3",
+    "kind": "variant",
+    "signature": "UniformValue::Mat3([[f32; 3]; 3])",
+    "doc": "Variant of UniformValue.",
+    "details": "",
+    "category": "Enum"
+  },
+  {
+    "owner": "UniformValue",
+    "label": "Mat4",
+    "insert": "Mat4",
+    "kind": "variant",
+    "signature": "UniformValue::Mat4([[f32; 4]; 4])",
+    "doc": "Variant of UniformValue.",
+    "details": "",
+    "category": "Enum"
+  },
+  {
+    "owner": "UniformValue",
     "label": "Vec2",
     "insert": "Vec2",
     "kind": "variant",
     "signature": "UniformValue::Vec2([f32; 2])",
+    "doc": "Variant of UniformValue.",
+    "details": "",
+    "category": "Enum"
+  },
+  {
+    "owner": "UniformValue",
+    "label": "Vec3",
+    "insert": "Vec3",
+    "kind": "variant",
+    "signature": "UniformValue::Vec3([f32; 3])",
     "doc": "Variant of UniformValue.",
     "details": "",
     "category": "Enum"
@@ -1142,6 +1591,226 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
 ];
 
 export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
+  {
+    "owner": "Buffer",
+    "label": "is_empty",
+    "insert": "is_empty",
+    "kind": "method",
+    "signature": "fn is_empty(&self) -> bool",
+    "doc": "Whether this buffer contains zero elements.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "Buffer",
+    "label": "len",
+    "insert": "len",
+    "kind": "method",
+    "signature": "fn len(&self) -> u32",
+    "doc": "Number of elements in this buffer (`0` for `Buffer::default` or failed allocations).",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "Buffer",
+    "label": "write",
+    "insert": "write",
+    "kind": "method",
+    "signature": "fn write<T: BufferElement>(&self, data: &[T])",
+    "doc": "Upload `data` into this buffer starting at element 0, ordered with `dispatch` and `draw_*` calls.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "buffer",
+    "insert": "buffer",
+    "kind": "method",
+    "signature": "fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self",
+    "doc": "Bind a GPU `Buffer` read-write (`var<storage, read_write> <name>: array<T>`) and return `self` for builder chaining.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "buffer_read",
+    "insert": "buffer_read",
+    "kind": "method",
+    "signature": "fn buffer_read(self, name: impl Into<String>, buf: &Buffer) -> Self",
+    "doc": "Bind a GPU `Buffer` read-only (`var<storage, read> <name>: array<T>`) and return `self` for builder chaining.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "set",
+    "insert": "set",
+    "kind": "method",
+    "signature": "fn set(&mut self, name: &str, value: impl Into<UniformValue>)",
+    "doc": "Update the value of a previously declared custom uniform.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "set_buffer",
+    "insert": "set_buffer",
+    "kind": "method",
+    "signature": "fn set_buffer(&mut self, name: &str, buf: &Buffer)",
+    "doc": "Swap a previously declared buffer binding to another `Buffer` of the same element type, preserving its access mode without recompiling.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "ComputeShader",
+    "label": "uniform",
+    "insert": "uniform",
+    "kind": "method",
+    "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
+    "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "Float",
+    "label": "value",
+    "insert": "value",
+    "kind": "method",
+    "signature": "fn value(self) -> f32",
+    "doc": "Return the underlying `f32` value.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "dot",
+    "insert": "dot",
+    "kind": "method",
+    "signature": "fn dot(self, other: Self) -> f32",
+    "doc": "Dot product with `other`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "length",
+    "insert": "length",
+    "kind": "method",
+    "signature": "fn length(self) -> f32",
+    "doc": "Euclidean length of this vector.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "normalize",
+    "insert": "normalize",
+    "kind": "method",
+    "signature": "fn normalize(self) -> Self",
+    "doc": "Unit-length vector in the same direction (or zero vector if length is `0`).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float2",
+    "label": "to_array",
+    "insert": "to_array",
+    "kind": "method",
+    "signature": "fn to_array(self) -> [f32; 2]",
+    "doc": "Convert to `[x, y]`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "cross",
+    "insert": "cross",
+    "kind": "method",
+    "signature": "fn cross(self, other: Self) -> Self",
+    "doc": "Cross product `self × other`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "dot",
+    "insert": "dot",
+    "kind": "method",
+    "signature": "fn dot(self, other: Self) -> f32",
+    "doc": "Dot product with `other`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "length",
+    "insert": "length",
+    "kind": "method",
+    "signature": "fn length(self) -> f32",
+    "doc": "Euclidean length of this vector.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "normalize",
+    "insert": "normalize",
+    "kind": "method",
+    "signature": "fn normalize(self) -> Self",
+    "doc": "Unit-length vector in the same direction (or zero vector if length is `0`).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float3",
+    "label": "to_array",
+    "insert": "to_array",
+    "kind": "method",
+    "signature": "fn to_array(self) -> [f32; 3]",
+    "doc": "Convert to `[x, y, z]`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "dot",
+    "insert": "dot",
+    "kind": "method",
+    "signature": "fn dot(self, other: Self) -> f32",
+    "doc": "Dot product with `other`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "length",
+    "insert": "length",
+    "kind": "method",
+    "signature": "fn length(self) -> f32",
+    "doc": "Euclidean length of this vector.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "normalize",
+    "insert": "normalize",
+    "kind": "method",
+    "signature": "fn normalize(self) -> Self",
+    "doc": "Unit-length vector in the same direction (or zero vector if length is `0`).",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Float4",
+    "label": "to_array",
+    "insert": "to_array",
+    "kind": "method",
+    "signature": "fn to_array(self) -> [f32; 4]",
+    "doc": "Convert to `[x, y, z, w]`.",
+    "details": "",
+    "category": "Math"
+  },
   {
     "owner": "List",
     "label": "add",
@@ -1263,6 +1932,66 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "category": "Lists"
   },
   {
+    "owner": "Matrix2",
+    "label": "to_cols_array_2d",
+    "insert": "to_cols_array_2d",
+    "kind": "method",
+    "signature": "fn to_cols_array_2d(self) -> [[f32; 2]; 2]",
+    "doc": "Convert to column-major `[[f32; 2]; 2]`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix2",
+    "label": "transpose",
+    "insert": "transpose",
+    "kind": "method",
+    "signature": "fn transpose(self) -> Self",
+    "doc": "Return the transpose of this matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix3",
+    "label": "to_cols_array_2d",
+    "insert": "to_cols_array_2d",
+    "kind": "method",
+    "signature": "fn to_cols_array_2d(self) -> [[f32; 3]; 3]",
+    "doc": "Convert to column-major `[[f32; 3]; 3]`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix3",
+    "label": "transpose",
+    "insert": "transpose",
+    "kind": "method",
+    "signature": "fn transpose(self) -> Self",
+    "doc": "Return the transpose of this matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix4",
+    "label": "to_cols_array_2d",
+    "insert": "to_cols_array_2d",
+    "kind": "method",
+    "signature": "fn to_cols_array_2d(self) -> [[f32; 4]; 4]",
+    "doc": "Convert to column-major `[[f32; 4]; 4]`.",
+    "details": "",
+    "category": "Math"
+  },
+  {
+    "owner": "Matrix4",
+    "label": "transpose",
+    "insert": "transpose",
+    "kind": "method",
+    "signature": "fn transpose(self) -> Self",
+    "doc": "Return the transpose of this matrix.",
+    "details": "",
+    "category": "Math"
+  },
+  {
     "owner": "PixelShader",
     "label": "set",
     "insert": "set",
@@ -1278,7 +2007,27 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "insert": "uniform",
     "kind": "method",
     "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
-    "doc": "Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or `[f32; 4]`) and return `self` for builder chaining.",
+    "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "RenderShader",
+    "label": "buffer",
+    "insert": "buffer",
+    "kind": "method",
+    "signature": "fn buffer(self, name: impl Into<String>, buf: &Buffer) -> Self",
+    "doc": "Bind a GPU `Buffer` read-only under `<name>: array<T>` and return `self` for builder chaining.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "RenderShader",
+    "label": "highlight",
+    "insert": "highlight",
+    "kind": "method",
+    "signature": "fn highlight(self, color: HighlightColor) -> Self",
+    "doc": "Render fragment output in the sketch's spot highlight color (locked once per sketch, matching `highlight`).",
     "details": "",
     "category": "Post-processing"
   },
@@ -1294,11 +2043,21 @@ export const RUST_METHOD_ITEMS: ReadonlyArray<ScopedCompletion> = [
   },
   {
     "owner": "RenderShader",
+    "label": "set_buffer",
+    "insert": "set_buffer",
+    "kind": "method",
+    "signature": "fn set_buffer(&mut self, name: &str, buf: &Buffer)",
+    "doc": "Swap a previously declared buffer binding to another `Buffer` of the same element type without recompiling.",
+    "details": "",
+    "category": "Post-processing"
+  },
+  {
+    "owner": "RenderShader",
     "label": "uniform",
     "insert": "uniform",
     "kind": "method",
     "signature": "fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self",
-    "doc": "Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or `[f32; 4]`) and return `self` for builder chaining.",
+    "doc": "Declare a custom uniform with its initial value and return `self` for builder chaining.",
     "details": "",
     "category": "Post-processing"
   },

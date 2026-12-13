@@ -522,6 +522,7 @@ mod tests {
                             (64, 64),
                             &frame,
                             h.images(),
+                            h.buffers(),
                         )
                         .expect("GPU render failed");
                         let (cpu, skipped) = render_frame_to_rgba_cpu((64, 64), &frame, h.images());
@@ -569,6 +570,7 @@ mod tests {
                             (48, 32),
                             &frame,
                             h.images(),
+                            h.buffers(),
                         )
                         .expect("GPU render failed");
                         let (cpu, _) = render_frame_to_rgba_cpu((48, 32), &frame, h.images());
@@ -606,6 +608,7 @@ mod tests {
                         (32, 32),
                         &frame,
                         h.images(),
+                        h.buffers(),
                     )
                     .expect("GPU render failed");
                     let (cpu, _) = render_frame_to_rgba_cpu((32, 32), &frame, h.images());
@@ -650,6 +653,7 @@ mod tests {
                     (32, 32),
                     &frame,
                     h.images(),
+                    h.buffers(),
                 )
                 .expect("GPU render failed");
                 let (cpu, _) = render_frame_to_rgba_cpu((32, 32), &frame, h.images());

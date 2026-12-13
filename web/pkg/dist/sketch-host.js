@@ -1,6 +1,7 @@
 import initWasm, { GifRecorder, HipparchiaCore, max_size, next_random_seed, } from "../wasm/hipparchia_wasm.js";
 const MAX_GUEST_STR_LEN = 64 * 1024;
 const MAX_GUEST_PATH_LEN = 4 * 1024;
+const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TARGET_FPS = 60;
 const DEFAULT_GIF_FPS = 15;
 const DEFAULT_GIF_FRAMES = 60;
@@ -39,6 +40,26 @@ function readGuestString(state, ptr, len, maxLen) {
         throw new SketchRuntimeError("guest string pointer out of bounds");
     }
     return textDecoder.decode(view.subarray(start, end));
+}
+function readGuestBytes(state, ptr, len, maxLen) {
+    const byteLen = len >>> 0;
+    if (byteLen === 0) {
+        return new Uint8Array(0);
+    }
+    if (byteLen > maxLen) {
+        throw new SketchRuntimeError(`guest byte slice length ${byteLen} exceeds maximum ${maxLen}`);
+    }
+    const memory = state.memory;
+    if (!memory) {
+        throw new SketchRuntimeError("guest module does not export linear memory");
+    }
+    const start = ptr >>> 0;
+    const end = start + byteLen;
+    const view = new Uint8Array(memory.buffer);
+    if (end > view.byteLength) {
+        throw new SketchRuntimeError("guest byte slice pointer out of bounds");
+    }
+    return view.slice(start, end);
 }
 /**
  * Build the `"hipparchia"` WebAssembly import object linking a guest sketch
@@ -124,6 +145,16 @@ export function createHipparchiaImports(core, options) {
             const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
             core.shader_set_raw(id >>> 0, name, kind >>> 0, x, y, z, w);
         },
+        hp_shader_uniform_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.shader_uniform_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
+        hp_shader_set_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.shader_set_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
         hp_draw_shader: (id) => core.draw_shader_id(id >>> 0),
         // Render shaders
         hp_render_shader_new: (srcPtr, srcLen) => {
@@ -138,7 +169,70 @@ export function createHipparchiaImports(core, options) {
             const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
             core.render_shader_set_raw(id >>> 0, name, kind >>> 0, x, y, z, w);
         },
+        hp_render_shader_uniform_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.render_shader_uniform_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
+        hp_render_shader_set_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.render_shader_set_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
+        hp_render_shader_buffer: (id, namePtr, nameLen, bufId) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.render_shader_buffer(id >>> 0, name, bufId >>> 0);
+        },
+        hp_render_shader_set_buffer: (id, namePtr, nameLen, bufId) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.render_shader_set_buffer(id >>> 0, name, bufId >>> 0);
+        },
+        hp_render_shader_highlight: (id, color) => core.render_shader_highlight_raw(id >>> 0, color >>> 0),
         hp_draw_render_shader: (id, topology, vertexCount, instanceCount) => core.draw_render_shader_id(id >>> 0, topology >>> 0, vertexCount >>> 0, instanceCount >>> 0),
+        hp_draw_render_shader_quads: (id, vertexCount, instanceCount, size) => core.draw_render_shader_quads_id(id >>> 0, vertexCount >>> 0, instanceCount >>> 0, size),
+        // GPU storage buffers
+        hp_buffer_new: (elemKind, count) => core.buffer_new(elemKind >>> 0, count >>> 0),
+        hp_buffer_from_bytes: (elemKind, ptr, byteLen) => {
+            const len = byteLen >>> 0;
+            if (len > MAX_BUFFER_BYTES) {
+                return core.buffer_from_bytes_oversized(elemKind >>> 0, len);
+            }
+            const bytes = readGuestBytes(state, ptr, len, MAX_BUFFER_BYTES);
+            return core.buffer_from_bytes(elemKind >>> 0, bytes);
+        },
+        hp_buffer_write: (id, elemKind, ptr, byteLen) => {
+            const len = byteLen >>> 0;
+            if (len > MAX_BUFFER_BYTES) {
+                core.buffer_write_oversized(id >>> 0, elemKind >>> 0, len);
+                return;
+            }
+            const bytes = readGuestBytes(state, ptr, len, MAX_BUFFER_BYTES);
+            core.buffer_write(id >>> 0, elemKind >>> 0, bytes);
+        },
+        // Compute shaders
+        hp_compute_shader_new: (srcPtr, srcLen) => {
+            const src = readGuestString(state, srcPtr, srcLen, MAX_GUEST_STR_LEN);
+            return core.compute_shader_new(src);
+        },
+        hp_compute_shader_uniform_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.compute_shader_uniform_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
+        hp_compute_shader_set_bytes: (id, namePtr, nameLen, kind, dataPtr, dataLen) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            const bytes = readGuestBytes(state, dataPtr, dataLen, 64);
+            core.compute_shader_set_bytes(id >>> 0, name, kind >>> 0, bytes);
+        },
+        hp_compute_shader_buffer: (id, namePtr, nameLen, bufId, writable) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.compute_shader_buffer(id >>> 0, name, bufId >>> 0, (writable >>> 0) !== 0);
+        },
+        hp_compute_shader_set_buffer: (id, namePtr, nameLen, bufId) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.compute_shader_set_buffer(id >>> 0, name, bufId >>> 0);
+        },
+        hp_dispatch_compute: (id, dims, x, y, z) => core.dispatch_compute_id(id >>> 0, dims >>> 0, x >>> 0, y >>> 0, z >>> 0),
         // Random seed, sketch name & panic reporting
         hp_random_seed: () => {
             if (fixedSeed !== undefined) {

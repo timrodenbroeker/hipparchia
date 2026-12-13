@@ -10,12 +10,14 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::buffer::HostBuffer;
 use crate::dither::DitherAlgorithm;
 use crate::gif::{GifConfig, GifRecording};
 use crate::modes::{EllipseMode, RectMode};
 use crate::renderer::{self, FrameCommands, RenderStep};
 use crate::shader::{
-    PixelShader, RenderShader, RenderShaderDraw, ShaderCacheKey, ShaderDraw, ShaderLimitKind,
+    ComputeDispatch, ComputeShader, PixelShader, RenderShader, RenderShaderDraw, ShaderCacheKey,
+    ShaderDraw, ShaderLimitKind,
 };
 use crate::transform::{Mat3, IDENTITY};
 use crate::MAX_SIZE;
@@ -33,6 +35,11 @@ pub(crate) enum PendingRenderStep {
     },
     Shader(ShaderDraw),
     Render(RenderShaderDraw),
+    Compute(ComputeDispatch),
+    BufferWrite {
+        buffer_idx: usize,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Per-frame drawing context handed to [`Sketch::setup`](crate::Sketch::setup)
@@ -131,14 +138,24 @@ pub struct Context {
     pub(crate) host_shaders: Vec<PixelShader>,
     /// Host-managed render shaders created via wasm host imports (1-based handle IDs).
     pub(crate) host_render_shaders: Vec<RenderShader>,
+    /// Host-managed compute shaders created via wasm host imports (1-based handle IDs).
+    pub(crate) host_compute_shaders: Vec<ComputeShader>,
+    /// Host-owned GPU storage buffers (1-based handle IDs, lazily materialized).
+    pub(crate) host_buffers: Vec<HostBuffer>,
+    /// Combined byte size of all allocated GPU storage buffers on this context.
+    pub(crate) total_buffer_bytes: u64,
     /// Shader errors already reported on this context (prevents per-frame spam).
     pub(crate) reported_shader_errors: HashSet<ShaderCacheKey>,
     /// Runtime shader limit notices already reported on this context (prevents per-frame spam).
     pub(crate) reported_limit_errors: HashSet<(ShaderLimitKind, ShaderCacheKey)>,
+    /// Runtime buffer limit/error notices already reported on this context (prevents per-frame spam).
+    pub(crate) reported_buffer_errors: HashSet<(ShaderLimitKind, u32)>,
     /// Number of GPU shader passes recorded so far in the current frame.
     pub(crate) frame_gpu_passes: u32,
     /// Total RenderShader vertex invocations recorded so far in the current frame.
     pub(crate) frame_vertex_invocations: u64,
+    /// Total ComputeShader invocations recorded so far in the current frame.
+    pub(crate) frame_compute_invocations: u64,
     /// Whether the CPU-fallback shader skip notice was already reported.
     pub(crate) cpu_shader_notice_emitted: bool,
     /// Optional explicit elapsed time override in seconds (live window runner).
@@ -192,10 +209,15 @@ impl Context {
             render_steps: Vec::new(),
             host_shaders: Vec::new(),
             host_render_shaders: Vec::new(),
+            host_compute_shaders: Vec::new(),
+            host_buffers: Vec::new(),
+            total_buffer_bytes: 0,
             reported_shader_errors: HashSet::new(),
             reported_limit_errors: HashSet::new(),
+            reported_buffer_errors: HashSet::new(),
             frame_gpu_passes: 0,
             frame_vertex_invocations: 0,
+            frame_compute_invocations: 0,
             cpu_shader_notice_emitted: false,
             time_override: None,
         }
@@ -246,10 +268,15 @@ impl Context {
             render_steps: Vec::new(),
             host_shaders: Vec::new(),
             host_render_shaders: Vec::new(),
+            host_compute_shaders: Vec::new(),
+            host_buffers: Vec::new(),
+            total_buffer_bytes: 0,
             reported_shader_errors: HashSet::new(),
             reported_limit_errors: HashSet::new(),
+            reported_buffer_errors: HashSet::new(),
             frame_gpu_passes: 0,
             frame_vertex_invocations: 0,
+            frame_compute_invocations: 0,
             cpu_shader_notice_emitted: false,
             time_override: None,
         }
@@ -463,12 +490,13 @@ impl Context {
         }
     }
 
-    /// Hand the ordered frame commands (geometry batches + pixel shader passes)
+    /// Hand the ordered frame commands (geometry batches + shader/compute passes)
     /// to the renderer and reset for the next frame.
     pub fn take_frame_commands(&mut self) -> FrameCommands {
         let clear = self.clear;
         self.clear = wgpu::Color::WHITE;
         self.flush_geometry_step();
+        self.materialize_buffers();
         let pending = std::mem::take(&mut self.render_steps);
         let mut steps = Vec::with_capacity(pending.len());
         for step in pending {
@@ -487,11 +515,16 @@ impl Context {
                     });
                 }
                 PendingRenderStep::Shader(draw) => steps.push(RenderStep::Shader(draw)),
-            PendingRenderStep::Render(draw) => steps.push(RenderStep::Render(draw)),
+                PendingRenderStep::Render(draw) => steps.push(RenderStep::Render(draw)),
+                PendingRenderStep::Compute(dispatch) => steps.push(RenderStep::Compute(dispatch)),
+                PendingRenderStep::BufferWrite { buffer_idx, bytes } => {
+                    steps.push(RenderStep::BufferWrite { buffer_idx, bytes });
+                }
             }
         }
         self.frame_gpu_passes = 0;
         self.frame_vertex_invocations = 0;
+        self.frame_compute_invocations = 0;
         FrameCommands {
             clear,
             steps,
@@ -515,6 +548,7 @@ impl Context {
         self.render_steps.clear();
         self.frame_gpu_passes = 0;
         self.frame_vertex_invocations = 0;
+        self.frame_compute_invocations = 0;
         let draws = self.resolve_image_draws();
         (
             clear,

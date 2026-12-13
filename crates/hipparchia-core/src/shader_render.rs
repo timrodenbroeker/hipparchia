@@ -5,11 +5,17 @@
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
+use crate::buffer::{
+    validate_buffer_slots, Buffer, BufferBinding, BufferElementKind, BufferStageVisibility,
+    ShaderBufferSlot,
+};
+use crate::color::HighlightColor;
 use crate::context::{Context, PendingRenderStep};
 use crate::shader::{
     byte_offset_to_line_col, format_validation_error, pack_uniform_buffer, skip_ws_and_comments,
-    validate_uniforms, BuiltinUniforms, ShaderCacheKey, ShaderError, ShaderKind, ShaderLimitKind,
-    UniformValue, BUILTIN_SHADER_LIB_NAMES, NEXT_SHADER_ID, SHADER_LIB_WGSL,
+    validate_source_length, validate_uniforms, BuiltinUniforms, ShaderCacheKey, ShaderError,
+    ShaderKind, ShaderLimitKind, UniformValue, BUILTIN_SHADER_LIB_NAMES, NEXT_SHADER_ID,
+    SHADER_LIB_WGSL,
 };
 
 /// Maximum vertices per single `draw_*` call.
@@ -40,6 +46,8 @@ pub enum PrimitiveTopology {
     Lines = 1,
     /// Triangles (`wgpu::PrimitiveTopology::TriangleList`, 3 vertices per triangle).
     Triangles = 2,
+    /// Screen-aligned squares expanded from each vertex (`TriangleList`, 6 vertices per quad).
+    Quads = 3,
 }
 
 impl PrimitiveTopology {
@@ -49,6 +57,7 @@ impl PrimitiveTopology {
             0 => Some(Self::Points),
             1 => Some(Self::Lines),
             2 => Some(Self::Triangles),
+            3 => Some(Self::Quads),
             _ => None,
         }
     }
@@ -58,7 +67,15 @@ impl PrimitiveTopology {
         match self {
             Self::Points => wgpu::PrimitiveTopology::PointList,
             Self::Lines => wgpu::PrimitiveTopology::LineList,
-            Self::Triangles => wgpu::PrimitiveTopology::TriangleList,
+            Self::Triangles | Self::Quads => wgpu::PrimitiveTopology::TriangleList,
+        }
+    }
+
+    /// Vertex entry point name inside the wrapped `RenderShader` WGSL module.
+    pub(crate) fn vertex_entry_point(self) -> &'static str {
+        match self {
+            Self::Quads => "_hp_vs_quad",
+            Self::Points | Self::Lines | Self::Triangles => "_hp_vs_main",
         }
     }
 }
@@ -82,6 +99,10 @@ pub struct RenderShaderDraw {
     pub key: ShaderCacheKey,
     pub wgsl: String,
     pub uniform_bytes: Vec<u8>,
+    /// Packed `_HpRenderParams` uniform bytes (`[quad_size, highlight_mode, 0, 0, r, g, b, a]`).
+    pub render_params_bytes: Vec<u8>,
+    /// Bound read-only storage buffers (`@group(1)`).
+    pub buffers: Vec<BufferBinding>,
     pub topology: PrimitiveTopology,
     pub vertex_count: u32,
     pub instance_count: u32,
@@ -102,16 +123,20 @@ pub(crate) struct WrappedRenderWgsl {
     pub user_byte_end: usize,
     pub postamble_vertex_call_start: usize,
     pub postamble_vertex_call_end: usize,
+    pub postamble_quad_vertex_call_start: usize,
+    pub postamble_quad_vertex_call_end: usize,
     pub postamble_fragment_call_start: usize,
     pub postamble_fragment_call_end: usize,
     pub has_varyings: bool,
     /// `(wrapped_range_in_HpVsOut, user_byte_offset)` for each flattened varying field.
     pub vs_out_field_spans: Vec<(Range<usize>, usize)>,
+    /// Derived stage visibility for each bound buffer in declaration order.
+    pub buffer_visibilities: Vec<BufferStageVisibility>,
 }
 
 /// A custom WGSL vertex + fragment shader drawn with [`draw_points`](crate::draw_points),
-/// [`draw_lines`](crate::draw_lines), [`draw_triangles`](crate::draw_triangles), and
-/// their `_instanced` variants.
+/// [`draw_lines`](crate::draw_lines), [`draw_triangles`](crate::draw_triangles),
+/// [`draw_quads`](crate::draw_quads), and their `_instanced` variants.
 ///
 /// Write `fn vertex(index: u32, instance: u32) -> Vertex` and
 /// `fn fragment(...) -> vec4f` (plus an optional `struct Varyings { ... }` and
@@ -122,6 +147,8 @@ pub(crate) struct WrappedRenderWgsl {
 /// - `u`: uniform block containing `resolution`, `mouse`, `time`, `frame`,
 ///   `mouse_pressed`, `progress`, and every custom uniform declared with
 ///   [`RenderShader::uniform`].
+/// - Read-only GPU storage buffers bound with [`RenderShader::buffer`], with
+///   vertex/fragment stage visibility derived automatically from usage.
 /// - `Vertex(pos)` (when no `struct Varyings` is declared) or
 ///   `Vertex(pos, Varyings(...))` (when `struct Varyings` is declared, flattened
 ///   automatically into inter-stage locations with `@interpolate(flat)` on integer fields).
@@ -129,13 +156,18 @@ pub(crate) struct WrappedRenderWgsl {
 ///   and easing (note: `canvas(uv)` is only available in [`PixelShader`](crate::PixelShader)).
 ///
 /// Fragment output is alpha-blended onto the canvas and converted to Hipparchia's
-/// 128-level greyscale using Rec. 601 luminance (`0.299 R + 0.587 G + 0.114 B`).
+/// 128-level greyscale using Rec. 601 luminance (`0.299 R + 0.587 G + 0.114 B`),
+/// or rendered in the sketch's locked spot color when [`RenderShader::highlight`]
+/// is enabled.
 #[derive(Clone, Debug)]
 pub struct RenderShader {
     id: u64,
     schema_version: u64,
     source: String,
     uniforms: Vec<(String, UniformValue)>,
+    buffers: Vec<ShaderBufferSlot>,
+    highlight_color: Option<HighlightColor>,
+    buffer_swap_error: Option<ShaderError>,
     validation: Result<WrappedRenderWgsl, ShaderError>,
     empty: bool,
 }
@@ -150,16 +182,22 @@ impl Default for RenderShader {
             schema_version: 0,
             source: String::new(),
             uniforms: Vec::new(),
+            buffers: Vec::new(),
+            highlight_color: None,
+            buffer_swap_error: None,
             validation: Ok(WrappedRenderWgsl {
                 code: String::new(),
                 user_byte_start: 0,
                 user_byte_end: 0,
                 postamble_vertex_call_start: 0,
                 postamble_vertex_call_end: 0,
+                postamble_quad_vertex_call_start: 0,
+                postamble_quad_vertex_call_end: 0,
                 postamble_fragment_call_start: 0,
                 postamble_fragment_call_end: 0,
                 has_varyings: false,
                 vs_out_field_spans: Vec::new(),
+                buffer_visibilities: Vec::new(),
             }),
             empty: true,
         }
@@ -172,15 +210,18 @@ impl RenderShader {
     /// `fn fragment(...) -> vec4f` (with an optional `struct Varyings`).
     ///
     /// Validates the WGSL immediately with `naga` (re-validating if custom
-    /// uniforms are subsequently declared with [`RenderShader::uniform`]).
-    /// Never panics on invalid WGSL; inspect [`RenderShader::error`] or let
-    /// draw calls report the error once without crashing.
+    /// uniforms or buffers are subsequently declared). Never panics on invalid
+    /// WGSL; inspect [`RenderShader::error`] or let draw calls report the error
+    /// once without crashing.
     pub fn new(source: impl Into<String>) -> Self {
         let mut shader = Self {
             id: NEXT_SHADER_ID.fetch_add(1, Ordering::Relaxed),
             schema_version: 1,
             source: source.into(),
             uniforms: Vec::new(),
+            buffers: Vec::new(),
+            highlight_color: None,
+            buffer_swap_error: None,
             validation: Err(ShaderError {
                 kind: ShaderKind::Render,
                 message: "uninitialized".to_string(),
@@ -194,8 +235,8 @@ impl RenderShader {
         shader
     }
 
-    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or
-    /// `[f32; 4]`) and return `self` for builder chaining.
+    /// Declare a custom uniform with its initial value and return `self` for
+    /// builder chaining.
     ///
     /// Inside WGSL, access the uniform as `u.<name>`.
     pub fn uniform(mut self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
@@ -227,8 +268,7 @@ impl RenderShader {
     /// Update the value of a previously declared custom uniform.
     ///
     /// If `name` was not declared with [`RenderShader::uniform`] or the value's
-    /// type (`f32` / `[f32; 2]` / `[f32; 4]`) does not match its declaration,
-    /// the call is ignored without panicking.
+    /// type does not match its declaration, the call is ignored without panicking.
     pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
         if self.empty {
             return;
@@ -241,8 +281,98 @@ impl RenderShader {
         }
     }
 
+    /// Bind a GPU [`Buffer`] read-only under `<name>: array<T>` and return `self`
+    /// for builder chaining.
+    ///
+    /// Vertex/fragment stage visibility is derived automatically from usage in
+    /// `vertex`, `fragment`, and any helper functions they call. Writing to a
+    /// buffer in a `RenderShader` produces a validation error.
+    pub fn buffer(mut self, name: impl Into<String>, buf: &Buffer) -> Self {
+        self.add_buffer(name, buf);
+        self
+    }
+
+    /// Bind a GPU [`Buffer`] read-only in place and re-validate the WGSL.
+    pub fn add_buffer(&mut self, name: impl Into<String>, buf: &Buffer) {
+        if self.empty {
+            return;
+        }
+        self.buffers.push(ShaderBufferSlot {
+            name: name.into(),
+            buffer_id: buf.id(),
+            elem_kind: buf.elem_kind(),
+            writable: false,
+        });
+        self.buffer_swap_error = None;
+        self.schema_version = self.schema_version.wrapping_add(1);
+        self.revalidate();
+    }
+
+    /// Swap a previously declared buffer binding to another [`Buffer`] of the
+    /// same element type (e.g. ping-pong) without recompiling the pipeline.
+    pub fn set_buffer(&mut self, name: &str, buf: &Buffer) {
+        if self.empty {
+            return;
+        }
+        let Some(slot) = self.buffers.iter_mut().find(|s| s.name == name) else {
+            self.buffer_swap_error = Some(ShaderError {
+                kind: ShaderKind::Render,
+                message: format!("buffer '{name}' was not declared with .buffer()"),
+                line: None,
+                column: None,
+                snippet: None,
+            });
+            return;
+        };
+        if slot.elem_kind != buf.elem_kind() {
+            self.buffer_swap_error = Some(ShaderError {
+                kind: ShaderKind::Render,
+                message: format!(
+                    "buffer '{name}' expects {}, cannot rebind with {}",
+                    slot.elem_kind.display_name(),
+                    buf.elem_kind().display_name()
+                ),
+                line: None,
+                column: None,
+                snippet: None,
+            });
+            return;
+        }
+        slot.buffer_id = buf.id();
+        self.buffer_swap_error = None;
+    }
+
+    /// Render fragment output in the sketch's spot highlight color (locked once
+    /// per sketch, matching [`highlight`](crate::highlight)).
+    ///
+    /// Covered pixels (by fragment alpha) become highlight pixels at that
+    /// coverage and the fragment's RGB/grey value is ignored.
+    pub fn highlight(mut self, color: HighlightColor) -> Self {
+        self.add_highlight(color);
+        self
+    }
+
+    /// Enable spot highlight output on this shader in place.
+    pub fn add_highlight(&mut self, color: HighlightColor) {
+        if self.empty {
+            return;
+        }
+        self.highlight_color = Some(color);
+    }
+
+    /// Return the derived stage visibility (`vertex`, `fragment`, or both) for
+    /// a bound buffer `name`, if valid and declared.
+    pub fn buffer_visibility(&self, name: &str) -> Option<BufferStageVisibility> {
+        let wrapped = self.validation.as_ref().ok()?;
+        let idx = self.buffers.iter().position(|s| s.name == name)?;
+        wrapped.buffer_visibilities.get(idx).copied()
+    }
+
     /// Re-run validation and return `Ok(())` if valid or the [`ShaderError`].
     pub fn validate(&self) -> Result<(), ShaderError> {
+        if let Some(err) = &self.buffer_swap_error {
+            return Err(err.clone());
+        }
         match &self.validation {
             Ok(_) => Ok(()),
             Err(e) => Err(e.clone()),
@@ -251,12 +381,14 @@ impl RenderShader {
 
     /// Return the validation error, if the shader is invalid.
     pub fn error(&self) -> Option<&ShaderError> {
-        self.validation.as_ref().err()
+        self.buffer_swap_error
+            .as_ref()
+            .or_else(|| self.validation.as_ref().err())
     }
 
     /// Whether the shader passed WGSL validation.
     pub fn is_valid(&self) -> bool {
-        self.validation.is_ok()
+        self.buffer_swap_error.is_none() && self.validation.is_ok()
     }
 
     /// Whether this is an empty [`RenderShader::default`] placeholder.
@@ -284,8 +416,15 @@ impl RenderShader {
         self.validation.as_ref().ok().map(|w| w.code.as_str())
     }
 
+    pub(crate) fn buffer_visibilities(&self) -> Option<&[BufferStageVisibility]> {
+        self.validation
+            .as_ref()
+            .ok()
+            .map(|w| w.buffer_visibilities.as_slice())
+    }
+
     fn revalidate(&mut self) {
-        self.validation = wrap_and_validate_render(&self.source, &self.uniforms);
+        self.validation = wrap_and_validate_render(&self.source, &self.uniforms, &self.buffers);
     }
 }
 
@@ -663,9 +802,10 @@ fn parse_varyings_body(
 pub(crate) fn wrap_render_wgsl(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
+    buffers: &[ShaderBufferSlot],
     varyings: Option<&[VaryingField]>,
 ) -> WrappedRenderWgsl {
-    let mut code = String::with_capacity(user_source.len() + SHADER_LIB_WGSL.len() + 1536);
+    let mut code = String::with_capacity(user_source.len() + SHADER_LIB_WGSL.len() + 2048);
 
     // --- PREAMBLE ---
     code.push_str("struct _HpUniforms {\n");
@@ -683,7 +823,23 @@ pub(crate) fn wrap_render_wgsl(
         code.push_str(",\n");
     }
     code.push_str("};\n\n");
-    code.push_str("@group(0) @binding(0) var<uniform> u: _HpUniforms;\n\n");
+    code.push_str("struct _HpRenderParams {\n");
+    code.push_str("    quad_size: f32,\n");
+    code.push_str("    highlight_mode: f32,\n");
+    code.push_str("    _pad0: f32,\n");
+    code.push_str("    _pad1: f32,\n");
+    code.push_str("    highlight_rgb: vec4f,\n");
+    code.push_str("};\n\n");
+    code.push_str("@group(0) @binding(0) var<uniform> u: _HpUniforms;\n");
+    code.push_str("@group(0) @binding(1) var<uniform> _hp_render: _HpRenderParams;\n");
+    for (idx, buf) in buffers.iter().enumerate() {
+        code.push_str(&format!(
+            "@group(1) @binding({idx}) var<storage, read> {}: array<{}>;\n",
+            buf.name,
+            buf.elem_kind.wgsl_type()
+        ));
+    }
+    code.push('\n');
 
     // --- USER SOURCE ---
     let user_byte_start = code.len();
@@ -759,6 +915,37 @@ pub(crate) fn wrap_render_wgsl(
     code.push_str("    );\n");
     code.push_str("}\n\n");
 
+    code.push_str("@vertex\n");
+    code.push_str("fn _hp_vs_quad(\n");
+    code.push_str("    @builtin(vertex_index) _hp_qvi: u32,\n");
+    code.push_str("    @builtin(instance_index) _hp_ii: u32,\n");
+    code.push_str(") -> _HpVsOut {\n");
+    code.push_str("    let _hp_vi = _hp_qvi / 6u;\n");
+    code.push_str("    let _hp_corner = _hp_qvi % 6u;\n");
+    code.push_str("    var _hp_offsets = array<vec2f, 6>(\n");
+    code.push_str("        vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(0.5, 0.5),\n");
+    code.push_str("        vec2f(-0.5, -0.5), vec2f(0.5, 0.5), vec2f(-0.5, 0.5),\n");
+    code.push_str("    );\n");
+    let postamble_quad_vertex_call_start = code.len();
+    code.push_str("    let _hp_v: Vertex = vertex(_hp_vi, _hp_ii);\n");
+    let postamble_quad_vertex_call_end = code.len();
+    code.push_str("    let _hp_qpos = _hp_v.pos + _hp_offsets[_hp_corner] * _hp_render.quad_size;\n");
+    code.push_str("    let _hp_ndc = vec2f(\n");
+    code.push_str("        _hp_qpos.x / u.resolution.x * 2.0 - 1.0,\n");
+    code.push_str("        1.0 - _hp_qpos.y / u.resolution.y * 2.0,\n");
+    code.push_str("    );\n");
+    code.push_str("    return _HpVsOut(\n");
+    code.push_str("        vec4f(_hp_ndc, 0.0, 1.0),\n");
+    if let Some(fields) = varyings {
+        for field in fields {
+            code.push_str("        _hp_v.varyings.");
+            code.push_str(&field.name);
+            code.push_str(",\n");
+        }
+    }
+    code.push_str("    );\n");
+    code.push_str("}\n\n");
+
     code.push_str("@fragment\n");
     let (postamble_fragment_call_start, postamble_fragment_call_end) = if let Some(fields) =
         varyings
@@ -783,8 +970,14 @@ pub(crate) fn wrap_render_wgsl(
         let end = code.len();
         (start, end)
     };
-    code.push_str("    let _hp_rgb = clamp(_hp_shaded.rgb, vec3f(0.0), vec3f(1.0));\n");
     code.push_str("    let _hp_a = clamp(_hp_shaded.a, 0.0, 1.0);\n");
+    code.push_str("    if (_hp_render.highlight_mode >= 0.5) {\n");
+    code.push_str("        return _HpFsOut(\n");
+    code.push_str("            vec4f(_hp_render.highlight_rgb.rgb, _hp_a),\n");
+    code.push_str("            vec4f(1.0, 0.0, 0.0, _hp_a),\n");
+    code.push_str("        );\n");
+    code.push_str("    }\n");
+    code.push_str("    let _hp_rgb = clamp(_hp_shaded.rgb, vec3f(0.0), vec3f(1.0));\n");
     code.push_str("    let _hp_luma = dot(_hp_rgb, vec3f(0.299, 0.587, 0.114));\n");
     code.push_str("    let _hp_gray = round(_hp_luma * 127.0) / 127.0;\n");
     code.push_str("    return _HpFsOut(\n");
@@ -800,10 +993,13 @@ pub(crate) fn wrap_render_wgsl(
         user_byte_end,
         postamble_vertex_call_start,
         postamble_vertex_call_end,
+        postamble_quad_vertex_call_start,
+        postamble_quad_vertex_call_end,
         postamble_fragment_call_start,
         postamble_fragment_call_end,
         has_varyings,
         vs_out_field_spans,
+        buffer_visibilities: vec![BufferStageVisibility::NONE; buffers.len()],
     }
 }
 
@@ -844,7 +1040,10 @@ fn map_render_span_to_error(
                 };
             }
         }
-        if pos >= wrapped.postamble_vertex_call_start && pos <= wrapped.postamble_vertex_call_end {
+        if (pos >= wrapped.postamble_vertex_call_start && pos <= wrapped.postamble_vertex_call_end)
+            || (pos >= wrapped.postamble_quad_vertex_call_start
+                && pos <= wrapped.postamble_quad_vertex_call_end)
+        {
             let msg = if raw_message.contains("vertex")
                 && (raw_message.contains("no definition") || raw_message.contains("not found"))
             {
@@ -903,16 +1102,38 @@ pub fn validate_render_wgsl(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
 ) -> Result<(), ShaderError> {
-    wrap_and_validate_render(user_source, uniforms).map(|_| ())
+    wrap_and_validate_render(user_source, uniforms, &[]).map(|_| ())
+}
+
+/// Validate [`RenderShader`] WGSL source with custom uniforms and bound storage
+/// buffer declarations (`(name, elem_kind)`).
+pub fn validate_render_wgsl_with_buffers(
+    user_source: &str,
+    uniforms: &[(String, UniformValue)],
+    buffers: &[(String, BufferElementKind)],
+) -> Result<(), ShaderError> {
+    let slots: Vec<ShaderBufferSlot> = buffers
+        .iter()
+        .map(|(name, elem_kind)| ShaderBufferSlot {
+            name: name.clone(),
+            buffer_id: 0,
+            elem_kind: *elem_kind,
+            writable: false,
+        })
+        .collect();
+    wrap_and_validate_render(user_source, uniforms, &slots).map(|_| ())
 }
 
 pub(crate) fn wrap_and_validate_render(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
+    buffers: &[ShaderBufferSlot],
 ) -> Result<WrappedRenderWgsl, ShaderError> {
+    validate_source_length(user_source, ShaderKind::Render)?;
     validate_uniforms(uniforms, ShaderKind::Render)?;
+    validate_buffer_slots(buffers, ShaderKind::Render)?;
     let varyings = scan_render_source(user_source)?;
-    let wrapped = wrap_render_wgsl(user_source, uniforms, varyings.as_deref());
+    let mut wrapped = wrap_render_wgsl(user_source, uniforms, buffers, varyings.as_deref());
 
     let module = match naga::front::wgsl::parse_str(&wrapped.code) {
         Ok(m) => m,
@@ -952,33 +1173,75 @@ pub(crate) fn wrap_and_validate_render(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
     );
-    if let Err(err) = validator.validate(&module) {
-        let mut best_pos: Option<usize> = None;
-        let mut best_user_len: Option<usize> = None;
-        for (span, _) in err.spans() {
-            if let Some(range) = span.to_range() {
-                let in_user = range.start >= wrapped.user_byte_start
-                    && range.start <= wrapped.user_byte_end;
-                if in_user {
-                    let span_len = range.end.saturating_sub(range.start);
-                    if best_user_len.is_none_or(|prev| span_len <= prev) {
+    let info = match validator.validate(&module) {
+        Ok(info) => info,
+        Err(err) => {
+            let mut best_pos: Option<usize> = None;
+            let mut best_user_len: Option<usize> = None;
+            for (span, _) in err.spans() {
+                if let Some(range) = span.to_range() {
+                    let in_user = range.start >= wrapped.user_byte_start
+                        && range.start <= wrapped.user_byte_end;
+                    if in_user {
+                        let span_len = range.end.saturating_sub(range.start);
+                        if best_user_len.is_none_or(|prev| span_len <= prev) {
+                            best_pos = Some(range.start);
+                            best_user_len = Some(span_len);
+                        }
+                    } else if best_pos.is_none() {
                         best_pos = Some(range.start);
-                        best_user_len = Some(span_len);
                     }
-                } else if best_pos.is_none() {
-                    best_pos = Some(range.start);
+                }
+            }
+            return Err(map_render_span_to_error(
+                user_source,
+                &wrapped,
+                best_pos,
+                format_validation_error(err.as_inner()),
+            ));
+        }
+    };
+
+    // Derive per-buffer stage visibility from naga's call-graph global usage analysis.
+    let mut visibilities = vec![BufferStageVisibility::NONE; buffers.len()];
+    for (ep_idx, ep) in module.entry_points.iter().enumerate() {
+        let ep_info = info.get_entry_point(ep_idx);
+        for (gv_handle, gv) in module.global_variables.iter() {
+            let Some(binding) = &gv.binding else {
+                continue;
+            };
+            if binding.group == 1 {
+                let slot_idx = binding.binding as usize;
+                if slot_idx < visibilities.len() && !ep_info[gv_handle].is_empty() {
+                    match ep.stage {
+                        naga::ShaderStage::Vertex => visibilities[slot_idx].vertex = true,
+                        naga::ShaderStage::Fragment => visibilities[slot_idx].fragment = true,
+                        _ => {}
+                    }
                 }
             }
         }
-        return Err(map_render_span_to_error(
-            user_source,
-            &wrapped,
-            best_pos,
-            format_validation_error(err.as_inner()),
-        ));
     }
+    wrapped.buffer_visibilities = visibilities;
 
     Ok(wrapped)
+}
+
+fn pack_render_params(quad_size: f32, highlight_rgba: Option<[f32; 4]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    let safe_quad = if quad_size.is_finite() {
+        quad_size.max(0.0)
+    } else {
+        0.0
+    };
+    let (mode, rgba) = match highlight_rgba {
+        Some(c) => (1.0f32, c),
+        None => (0.0f32, [0.0; 4]),
+    };
+    for v in [safe_quad, mode, 0.0, 0.0, rgba[0], rgba[1], rgba[2], rgba[3]] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 impl Context {
@@ -992,23 +1255,82 @@ impl Context {
         vertex_count: u32,
         instance_count: u32,
     ) {
+        self.draw_render_shader_with_size(shader, topology, vertex_count, instance_count, 0.0);
+    }
+
+    pub(crate) fn draw_render_shader_with_size(
+        &mut self,
+        shader: &RenderShader,
+        topology: PrimitiveTopology,
+        vertex_count: u32,
+        instance_count: u32,
+        quad_size: f32,
+    ) {
         if shader.is_empty() {
             return;
         }
         let key = shader.cache_key();
-        let wgsl = match shader.wrapped_wgsl() {
-            Some(code) => code.to_string(),
-            None => {
-                if let Some(err) = shader.error() {
-                    self.report_shader_error_once(key, err);
-                }
-                return;
-            }
+        if let Some(err) = shader.error() {
+            self.report_shader_error_once(key, err);
+            return;
+        }
+        let Some(wgsl) = shader.wrapped_wgsl().map(str::to_string) else {
+            return;
+        };
+        let Some(visibilities) = shader.buffer_visibilities() else {
+            return;
         };
 
         if vertex_count == 0 || instance_count == 0 {
             return;
         }
+        if topology == PrimitiveTopology::Quads && (!quad_size.is_finite() || quad_size <= 0.0) {
+            return;
+        }
+
+        // Resolve bound storage buffers
+        let mut resolved_buffers = Vec::with_capacity(shader.buffers.len());
+        for (slot, &vis) in shader.buffers.iter().zip(visibilities.iter()) {
+            let Some(idx) = slot.buffer_id.checked_sub(1).map(|i| i as usize) else {
+                self.report_limit_once(
+                    ShaderLimitKind::BufferUnbound,
+                    key,
+                    format!(
+                        "render shader skipped: buffer '{}' is empty or uninitialized",
+                        slot.name
+                    ),
+                );
+                return;
+            };
+            let Some(hb) = self.host_buffers.get(idx) else {
+                self.report_limit_once(
+                    ShaderLimitKind::BufferUnbound,
+                    key,
+                    format!(
+                        "render shader skipped: buffer '{}' does not exist on this context",
+                        slot.name
+                    ),
+                );
+                return;
+            };
+            if hb.elem_kind != slot.elem_kind {
+                self.report_limit_once(
+                    ShaderLimitKind::BufferUnbound,
+                    key,
+                    format!(
+                        "render shader skipped: buffer '{}' element type mismatch",
+                        slot.name
+                    ),
+                );
+                return;
+            }
+            resolved_buffers.push(BufferBinding {
+                buffer_idx: idx,
+                writable: false,
+                visibility: vis,
+            });
+        }
+
         if vertex_count > MAX_DRAW_VERTICES {
             self.report_limit_once(
                 ShaderLimitKind::DrawVertices,
@@ -1064,8 +1386,12 @@ impl Context {
         self.frame_gpu_passes += 1;
         self.frame_vertex_invocations += total_vertices;
 
+        let highlight_rgba = shader
+            .highlight_color
+            .map(|c| self.lock_highlight_color(c).rgba());
         let builtins = self.capture_builtin_uniforms();
         let uniform_bytes = shader.pack_uniforms(builtins);
+        let render_params_bytes = pack_render_params(quad_size, highlight_rgba);
 
         self.flush_geometry_step();
         self.render_steps
@@ -1073,6 +1399,8 @@ impl Context {
                 key,
                 wgsl,
                 uniform_bytes,
+                render_params_bytes,
+                buffers: resolved_buffers,
                 topology,
                 vertex_count,
                 instance_count,
@@ -1124,6 +1452,30 @@ impl Context {
         self.draw_render_shader(shader, PrimitiveTopology::Triangles, vertex_count, instances);
     }
 
+    /// Expand each of `count` vertices into a square of `quad_size` canvas pixels
+    /// centered on the vertex, copying its `Varyings` to all four corners.
+    pub fn draw_quads(&mut self, shader: &RenderShader, count: u32, quad_size: f32) {
+        self.draw_render_shader_with_size(shader, PrimitiveTopology::Quads, count, 1, quad_size);
+    }
+
+    /// Instanced sized-quad draw: expands each `(index, instance)` vertex into a
+    /// square of `quad_size` canvas pixels centered on the vertex.
+    pub fn draw_quads_instanced(
+        &mut self,
+        shader: &RenderShader,
+        vertex_count: u32,
+        instances: u32,
+        quad_size: f32,
+    ) {
+        self.draw_render_shader_with_size(
+            shader,
+            PrimitiveTopology::Quads,
+            vertex_count,
+            instances,
+            quad_size,
+        );
+    }
+
     /// Host-side helper for wasm guests (`hp_render_shader_new`): create a render
     /// shader from WGSL source and return its 1-based handle (`0` is reserved for empty).
     pub fn render_shader_new(&mut self, source: &str) -> u32 {
@@ -1154,6 +1506,45 @@ impl Context {
         }
     }
 
+    /// Host-side helper for wasm guests (`hp_render_shader_buffer`): bind a
+    /// read-only storage buffer to the render shader identified by `id`.
+    pub fn render_shader_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
+        let buf = self
+            .host_buffer_handle(buf_id)
+            .unwrap_or_default();
+        if let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_render_shaders.get_mut(idx as usize))
+        {
+            shader.add_buffer(name, &buf);
+        }
+    }
+
+    /// Host-side helper for wasm guests (`hp_render_shader_set_buffer`): swap a
+    /// buffer binding on the render shader identified by `id`.
+    pub fn render_shader_set_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
+        let buf = self
+            .host_buffer_handle(buf_id)
+            .unwrap_or_default();
+        if let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_render_shaders.get_mut(idx as usize))
+        {
+            shader.set_buffer(name, &buf);
+        }
+    }
+
+    /// Host-side helper for wasm guests (`hp_render_shader_highlight`): enable
+    /// highlighted spot-color output on the render shader identified by `id`.
+    pub fn render_shader_highlight(&mut self, id: u32, color: HighlightColor) {
+        if let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_render_shaders.get_mut(idx as usize))
+        {
+            shader.add_highlight(color);
+        }
+    }
+
     /// Host-side helper for wasm guests (`hp_draw_render_shader`): draw with the
     /// render shader identified by `id`.
     pub fn draw_render_shader_id(
@@ -1171,6 +1562,31 @@ impl Context {
             return;
         };
         self.draw_render_shader(&shader, topology, vertex_count, instance_count);
+    }
+
+    /// Host-side helper for wasm guests (`hp_draw_render_shader_quads`): draw
+    /// sized quads with the render shader identified by `id`.
+    pub fn draw_render_shader_quads_id(
+        &mut self,
+        id: u32,
+        vertex_count: u32,
+        instance_count: u32,
+        size: f32,
+    ) {
+        let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_render_shaders.get(idx as usize))
+            .cloned()
+        else {
+            return;
+        };
+        self.draw_render_shader_with_size(
+            &shader,
+            PrimitiveTopology::Quads,
+            vertex_count,
+            instance_count,
+            size,
+        );
     }
 }
 
@@ -1571,7 +1987,7 @@ fn fragment(v: Varyings) -> vec4f {
             h.draw_points(&pts, 2);
             let frame = h.take_frame_commands();
             let rgba =
-                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                     .expect("draw_points failed");
             let px = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
                 let i = ((y * 32 + x) * 4) as usize;
@@ -1600,7 +2016,7 @@ fn fragment(v: Varyings) -> vec4f {
             h.draw_lines(&lines, 2);
             let frame = h.take_frame_commands();
             let rgba =
-                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                     .expect("draw_lines failed");
             let mid_line = px(&rgba, 10, 10);
             assert_eq!(mid_line[0], mid_line[1]);
@@ -1642,7 +2058,7 @@ fn fragment(v: Varyings) -> vec4f {
             h.draw_triangles_instanced(&quads, 6, 2);
             let frame = h.take_frame_commands();
             let rgba =
-                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+                render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                     .expect("draw_triangles_instanced failed");
             // Instance 0 covers [2..8, 4..10] at ~0.5 gray (~128)
             let q0 = px(&rgba, 5, 7);
@@ -1710,7 +2126,7 @@ fn fragment(v: Varyings) -> vec4f {
 
                 let frame = h.take_frame_commands();
                 let rgba =
-                    render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images())
+                    render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
                         .expect("render+highlight+dither failed");
                 let px = |x: usize, y: usize| -> &[u8] {
                     let i = (y * 32 + x) * 4;
@@ -1732,6 +2148,184 @@ fn fragment(v: Varyings) -> vec4f {
                 // Background outside highlight (2, 2): black inverted by PixelShader -> white
                 assert_eq!(px(2, 2), &[255, 255, 255, 255]);
             }
+        });
+    }
+}
+
+#[cfg(test)]
+mod pr2_render_tests {
+    use super::*;
+    use crate::api::with_context;
+    use crate::buffer::{Buffer, BufferStageVisibility};
+    use crate::renderer::{render_frame_to_rgba, with_test_device, Renderer};
+    use crate::values::{Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4};
+    use crate::{DitherAlgorithm, HighlightColor};
+
+    #[test]
+    fn render_shader_stage_visibility_analysis_traces_helpers() {
+        let mut ctx = Context::new(32, 32);
+        let (b_vs, b_fs, b_both) = with_context(&mut ctx, || {
+            (
+                Buffer::new::<Float2>(4),
+                Buffer::new::<Float>(4),
+                Buffer::new::<Float4>(4),
+            )
+        });
+
+        let rs = RenderShader::new(
+            r#"
+            struct Varyings {
+                idx: u32,
+            }
+
+            fn read_pos(i: u32) -> vec2f {
+                return vs_only[i] + both_stages[i].xy;
+            }
+
+            fn read_luma(i: u32) -> f32 {
+                return fs_only[i] * both_stages[i].w;
+            }
+
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                return Vertex(read_pos(index), Varyings(index));
+            }
+
+            fn fragment(v: Varyings) -> vec4f {
+                let g = read_luma(v.idx);
+                return vec4f(vec3f(g), 1.0);
+            }
+            "#,
+        )
+        .buffer("vs_only", &b_vs)
+        .buffer("fs_only", &b_fs)
+        .buffer("both_stages", &b_both);
+
+        assert!(rs.is_valid(), "unexpected error: {:?}", rs.error());
+        assert_eq!(
+            rs.buffer_visibility("vs_only"),
+            Some(BufferStageVisibility::VERTEX)
+        );
+        assert_eq!(
+            rs.buffer_visibility("fs_only"),
+            Some(BufferStageVisibility::FRAGMENT)
+        );
+        assert_eq!(
+            rs.buffer_visibility("both_stages"),
+            Some(BufferStageVisibility::VERTEX_FRAGMENT)
+        );
+    }
+
+    #[test]
+    fn render_shader_writing_to_buffer_reports_user_line_and_column() {
+        let mut ctx = Context::new(32, 32);
+        let buf = with_context(&mut ctx, || Buffer::new::<Float4>(4));
+
+        let rs = RenderShader::new(
+            "fn vertex(index: u32, instance: u32) -> Vertex {\n    pts[index] = vec4f(1.0);\n    return Vertex(vec2f(4.0, 4.0));\n}\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
+        )
+        .buffer("pts", &buf);
+
+        let err = rs.error().expect("writing to read-only buffer in RenderShader must fail");
+        assert_eq!(err.line, Some(2), "expected error on line 2, got: {err}");
+        assert!(err.column.is_some(), "expected column in error, got: {err}");
+    }
+
+    #[test]
+    fn render_shader_accepts_matrix_and_vec3_uniforms() {
+        let rs = RenderShader::new(
+            r#"
+            fn vertex(index: u32, instance: u32) -> Vertex {
+                let p2 = u.m2 * vec2f(f32(index), 1.0);
+                let p3 = u.m3 * u.v3;
+                let p4 = u.m4 * vec4f(p2, p3.z, 1.0);
+                return Vertex(p4.xy);
+            }
+            fn fragment() -> vec4f {
+                return vec4f(1.0);
+            }
+            "#,
+        )
+        .uniform("v3", Float3::new(1.0, 2.0, 3.0))
+        .uniform("m2", Matrix2::identity())
+        .uniform("m3", Matrix3::identity())
+        .uniform("m4", Matrix4::identity());
+        assert!(rs.is_valid(), "unexpected error: {:?}", rs.error());
+    }
+
+    #[test]
+    fn gpu_draw_quads_and_highlight_output_behave_as_specified() {
+        with_test_device(|device, queue| {
+            let mut ctx = Context::new(32, 32);
+            ctx.set_gpu(device.clone(), queue.clone());
+            let mut renderer = Renderer::new(device, wgpu::TextureFormat::Rgba8Unorm);
+
+            // 1. draw_quads expands a vertex at (16, 16) into a 6x6 square centered at (16, 16)
+            //    with Varyings copied to all four corners, and highlight outputs pure spot color
+            //    ignoring fragment RGB while surviving Bayer dither.
+            let quad_hl = RenderShader::new(
+                r#"
+                struct Varyings {
+                    alpha: f32,
+                }
+                fn vertex(index: u32, instance: u32) -> Vertex {
+                    return Vertex(vec2f(16.0, 16.0), Varyings(1.0));
+                }
+                fn fragment(v: Varyings) -> vec4f {
+                    // RGB is dark gray (0.1), must be ignored in highlight mode
+                    return vec4f(0.1, 0.1, 0.1, v.alpha);
+                }
+                "#,
+            )
+            .highlight(HighlightColor::Cyan);
+            assert!(quad_hl.is_valid(), "{:?}", quad_hl.error());
+
+            // Non-highlighted opaque RenderShader clears underlying highlight mask
+            let clear_hl = RenderShader::new(
+                r#"
+                fn vertex(index: u32, instance: u32) -> Vertex {
+                    return Vertex(vec2f(16.0, 16.0));
+                }
+                fn fragment() -> vec4f {
+                    return vec4f(0.5, 0.5, 0.5, 1.0);
+                }
+                "#,
+            );
+
+            with_context(&mut ctx, || {
+                crate::background(0);
+                crate::dither(DitherAlgorithm::Bayer, 2);
+                crate::draw_quads(&quad_hl, 1, 6.0);
+                // Overwrite center 2x2 with non-highlighted opaque quad
+                crate::draw_quads(&clear_hl, 1, 2.0);
+            });
+            let frame = ctx.take_frame_commands();
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                ctx.images(),
+                ctx.buffers(),
+            )
+            .expect("GPU draw_quads+highlight failed");
+
+            let px = |x: u32, y: u32| -> [u8; 4] {
+                let i = ((y * 32 + x) * 4) as usize;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+
+            // Inside 6x6 [13..19, 13..19] outside center 2x2 [15..17, 15..17] -> pure Cyan #00ffff
+            assert_eq!(px(13, 13), [0, 255, 255, 255], "quad top-left corner is Cyan");
+            assert_eq!(px(18, 18), [0, 255, 255, 255], "quad bottom-right corner is Cyan");
+            // Outside 6x6 -> background black
+            assert_eq!(px(12, 16), [0, 0, 0, 255], "outside quad stays black");
+            assert_eq!(px(19, 16), [0, 0, 0, 255], "outside quad stays black");
+            // Center 2x2 overwritten by non-highlighted shader -> dithered achromatic gray (0 or 255)
+            let center = px(16, 16);
+            assert_eq!(center[0], center[1], "center cleared highlight and became gray");
+            assert_eq!(center[1], center[2], "center cleared highlight and became gray");
+            assert!(center[0] == 0 || center[0] == 255, "dithered to 2 levels");
         });
     }
 }

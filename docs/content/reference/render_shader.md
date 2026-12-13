@@ -59,14 +59,19 @@ sketch!(OrbitField);
 |---|---|---|
 | `RenderShader::new` | `RenderShader::new(source: impl Into<String>) -> RenderShader` | Compile and validate WGSL source defining `vertex` and `fragment`. |
 | `RenderShader::default` | `RenderShader::default() -> RenderShader` | Empty placeholder for `#[derive(Default)]` sketch fields initialized in `setup`. |
-| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, or `[f32; 4]`) exposed as `u.<name>`. |
+| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, `[f32; 4]`, or any `Float*`/`Matrix*` value type) exposed as `u.<name>`. |
 | `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value. |
+| `.buffer` | `.buffer(name, &buf) -> Self` | Bind a GPU [`Buffer`](../buffer/) read-only (`var<storage, read> <name>: array<T>`) with automatic vertex/fragment stage visibility. |
+| `.set_buffer` | `.set_buffer(&mut self, name, &buf)` | Swap a bound buffer to another `Buffer` of the same element type without recompiling. |
+| `.highlight` | `.highlight(HighlightColor::X) -> Self` | Output covered fragments in the sketch's locked spot highlight color (ignoring grey value). |
 | `draw_points` | `draw_points(&shader, count)` | Draw `count` 1x1 pixel points. |
 | `draw_lines` | `draw_lines(&shader, vertex_count)` | Draw line segments (`2` vertices per line). |
 | `draw_triangles` | `draw_triangles(&shader, vertex_count)` | Draw triangles (`3` vertices per triangle). |
+| `draw_quads` | `draw_quads(&shader, count, size)` | Expand each vertex into a `size × size` pixel square centered on the vertex. |
 | `draw_points_instanced` | `draw_points_instanced(&shader, vertex_count, instances)` | Draw instanced points (`vertex(index, instance)`). |
 | `draw_lines_instanced` | `draw_lines_instanced(&shader, vertex_count, instances)` | Draw instanced line segments. |
 | `draw_triangles_instanced` | `draw_triangles_instanced(&shader, vertex_count, instances)` | Draw instanced triangles (e.g. `6` vertices per sized quad). |
+| `draw_quads_instanced` | `draw_quads_instanced(&shader, vertex_count, instances, size)` | Instanced sized-quad draw expanding each vertex into a `size × size` pixel square. |
 
 ## Varyings, uniforms & output
 
@@ -80,9 +85,12 @@ sketch!(OrbitField);
   `u.mouse`, `u.time`, `u.frame`, `u.mouse_pressed`, `u.progress`) and shared
   noise/hash/SDF/math helpers as [PixelShader](../pixel_shader/). `canvas(uv)`
   is not available in `RenderShader`.
-- **Blending, greyscale & dithering**: Output RGB is converted to 128-level
-  Rec. 601 greyscale and alpha-blended onto the canvas. Opaque fragments clear
-  any underlying `highlight()` mask; transparent fragments leave it intact.
-  `dither()` and subsequent `draw_shader()` calls apply automatically.
+- **Blending, greyscale, highlight & dithering**: Output RGB is converted to
+  128-level Rec. 601 greyscale and alpha-blended onto the canvas. Opaque
+  fragments clear any underlying `highlight()` mask; transparent fragments leave
+  it intact. With `.highlight(HighlightColor::X)`, covered pixels become
+  highlight pixels at the fragment's alpha coverage (ignoring the RGB grey
+  value) using the sketch's locked spot color. `dither()` and subsequent
+  `draw_shader()` calls apply automatically.
 - **CPU fallback**: In browsers without WebGPU, `RenderShader` draws are skipped
   and a single notice is logged once.
