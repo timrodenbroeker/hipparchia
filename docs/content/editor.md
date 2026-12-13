@@ -92,12 +92,12 @@ Playback ticks at the sketch's target FPS and pauses automatically whenever the 
 
 ## GIF export
 
-Click `[EXPORT GIF]` or press `Ctrl/Cmd+E` to choose a `.gif` output path. Export runs a fresh instance of the sketch from frame 1 once, unaffected by preview looping.
+Click `[EXPORT GIF]` or press `Ctrl/Cmd+E` to encode the GIF and open the preview overlay. Export runs a fresh instance of the sketch from frame 1 once, unaffected by preview looping.
 
 - If the sketch calls `save_gif(...)` or `save_gif_to(...)`, the editor uses that FPS and frame count (capped by `dur(...)` if shorter).
 - Otherwise, set the `fps:` and `f:` fields in the preview toolbar (defaulting to 15 fps and 60 frames, or `dur` when set).
 
-When export finishes, a preview overlay plays back the exported `.gif` and reports its file size against Hipparchia's 128 KB budget (green at or under 128 KB, red over). A `[GIF .../128KB]` button stays in the toolbar so you can reopen the preview.
+When export finishes, the preview overlay plays back the encoded `.gif`, reports its file size against Hipparchia's 128 KB budget (green at or under 128 KB, red over), and lets you save it via `[SAVE .GIF]` (desktop) or `[DOWNLOAD .GIF]` (web). A `[GIF .../128KB]` button stays in the toolbar so you can reopen the preview.
 
 ## Autocomplete, docs, and live shader checking
 
@@ -219,7 +219,7 @@ Press `F1` or `Ctrl/Cmd+/` at any time to open the built-in Help overlay.
 | `Ctrl/Cmd+R` | Global | Restart preview from frame 1 |
 | `F6` | Global | Step one frame (when paused) |
 | `Ctrl/Cmd+L` | Global | Toggle Loop playback |
-| `Ctrl/Cmd+E` | Global | Export GIF (save dialog + preview) |
+| `Ctrl/Cmd+E` | Global | Export GIF (128 KB preview & save) |
 | `Ctrl/Cmd+I` | Global | Invert theme (Dark / Light) |
 | `Ctrl/Cmd+Shift+H` | Global | Toggle syntax colors |
 | `Ctrl+Space` | Code | Trigger autocomplete popup (`Up`/`Down`, `Tab`/`Enter`, `Esc`) |

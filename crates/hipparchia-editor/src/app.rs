@@ -28,8 +28,9 @@ use crate::diagnostics::{
     append_sketch_macro, detect_missing_sketch_macro, has_missing_main_error, CompilerDiagnostic,
 };
 use crate::gif_export::{
-    export_gif_to_file, format_kb, is_within_budget, show_gif_preview_window, ExportedGifPreview,
-    GifExportEvent, GifExportPlugin, DEFAULT_EXPORT_FPS, DEFAULT_EXPORT_FRAMES,
+    export_gif_to_file, export_gif_to_preview, format_kb, is_within_budget,
+    save_gif_preview_to_file, show_gif_preview_window, ExportedGifPreview, GifExportEvent,
+    GifExportPlugin, GifPreviewAction, DEFAULT_EXPORT_FPS, DEFAULT_EXPORT_FRAMES,
 };
 use crate::help::show_help_overlay;
 use crate::library::{
@@ -1152,11 +1153,55 @@ impl EditorApp {
     }
 
     fn trigger_gif_export(&mut self, ctx: &egui::Context) {
-        if self.gif_exporting || self.active_sketch.is_none() {
+        self.start_gif_preview_export(ctx);
+    }
+
+    fn start_gif_preview_export(&mut self, ctx: &egui::Context) {
+        if self.gif_exporting {
             return;
         }
+        let Some(sketch) = &self.active_sketch else {
+            return;
+        };
 
-        let default_name = format!("{}.gif", self.current_sketch_stem());
+        let (fps, frames) = match sketch.runner.gif_config() {
+            Some(cfg) => (cfg.fps.max(1), cfg.frames.max(1)),
+            None => (self.export_fps.max(1), self.export_frames.max(1)),
+        };
+        let default_filename = format!("{}.gif", self.current_sketch_stem());
+
+        self.gif_exporting = true;
+        self.gif_export_error = None;
+        let wasm_bytes = sketch.wasm_bytes.clone();
+        let assets_dir = sketch.assets_dir.clone();
+        let tx = self.gif_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        thread::Builder::new()
+            .name("hipparchia-gif-export".into())
+            .spawn(move || {
+                let ev = match export_gif_to_preview(
+                    &wasm_bytes,
+                    &assets_dir,
+                    default_filename,
+                    fps,
+                    frames,
+                ) {
+                    Ok(preview) => GifExportEvent::Succeeded(Box::new(preview)),
+                    Err(err) => GifExportEvent::Failed(err),
+                };
+                let _ = tx.send(ev);
+                ctx_clone.request_repaint();
+            })
+            .expect("failed to spawn GIF export thread");
+    }
+
+    fn save_gif_preview_dialog(&mut self) {
+        let Some(preview) = &self.gif_preview else {
+            return;
+        };
+
+        let default_name = preview.default_filename.clone();
         let mut dialog = rfd::FileDialog::new()
             .add_filter("GIF animation", &["gif"])
             .set_file_name(default_name);
@@ -1176,7 +1221,22 @@ impl EditorApp {
             return;
         };
 
-        self.start_gif_export_to_path(save_path, ctx);
+        self.save_gif_preview_to_path(&save_path);
+    }
+
+    fn save_gif_preview_to_path(&mut self, save_path: &Path) {
+        let Some(preview) = &mut self.gif_preview else {
+            return;
+        };
+        match save_gif_preview_to_file(preview, save_path) {
+            Ok(()) => {
+                self.gif_export_error = None;
+            }
+            Err(err) => {
+                self.gif_export_error = Some(err);
+                self.output_state.open = true;
+            }
+        }
     }
 
     fn start_gif_export_to_path(&mut self, save_path: PathBuf, ctx: &egui::Context) {
@@ -3561,14 +3621,18 @@ impl eframe::App for EditorApp {
             }
         }
 
+        let mut gif_preview_action = None;
         if let Some(preview) = &mut self.gif_preview {
-            show_gif_preview_window(
+            gif_preview_action = show_gif_preview_window(
                 &ctx,
                 preview,
                 &mut self.gif_preview_open,
                 window_active,
                 self.palette,
             );
+        }
+        if gif_preview_action == Some(GifPreviewAction::Save) {
+            self.save_gif_preview_dialog();
         }
 
         if show_help_overlay(
@@ -4832,5 +4896,84 @@ mod tests {
         // Bottom-right corner of the canvas -> (w, h).
         let (br_out, _) = run_frame(Some(expected_rect.right_bottom()));
         assert_eq!(br_out.mouse_update, Some((128.0, 64.0, false)));
+    }
+
+    #[test]
+    fn trigger_gif_export_opens_preview_without_writing_until_modal_save() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sketch_dir = temp.path().join("sketches");
+        fs::create_dir_all(&sketch_dir).expect("sketch dir");
+        let sketch_path = sketch_dir.join("preview_only.rs");
+        fs::write(&sketch_path, "// dummy\n").expect("write sketch");
+
+        let ctx = egui::Context::default();
+        let (dark_wasm, _) = compiled_test_wasms();
+        let mut app = new_test_app(temp.path().join("cache"));
+        app.document = Some(DocumentSource::UserFile(sketch_path));
+        app.export_fps = 15;
+        app.export_frames = 4;
+        app.active_sketch = Some(
+            ActiveSketch::from_wasm(dark_wasm.clone(), sketch_dir.clone(), None).expect("sketch"),
+        );
+
+        // Pressing [EXPORT GIF] / Ctrl+E must encode in memory and open the preview modal
+        // without opening an OS save dialog or writing any .gif file to disk.
+        app.trigger_gif_export(&ctx);
+        assert!(app.gif_exporting);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.gif_exporting && Instant::now() < deadline {
+            app.poll_gif_events();
+            thread::sleep(Duration::from_millis(10));
+        }
+        app.poll_gif_events();
+
+        assert!(!app.gif_exporting, "GIF preview export should finish");
+        assert!(app.gif_export_error.is_none());
+        assert!(app.gif_preview_open, "preview modal must open after export");
+
+        let preview = app.gif_preview.as_ref().expect("gif_preview populated");
+        assert_eq!(preview.default_filename, "preview_only.gif");
+        assert!(preview.saved_path.is_none());
+        assert!(preview.bytes.starts_with(b"GIF89a"));
+        assert_eq!(preview.frames.len(), 4);
+
+        let gif_files_before_save: Vec<_> = fs::read_dir(&sketch_dir)
+            .expect("read sketch_dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("gif"))
+            .collect();
+        assert!(
+            gif_files_before_save.is_empty(),
+            "trigger_gif_export must not write any .gif files before modal save"
+        );
+
+        // Rendering the preview modal without clicking [SAVE .GIF] must emit no Save action.
+        let mut action = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(preview) = &mut app.gif_preview {
+                action = show_gif_preview_window(
+                    ui.ctx(),
+                    preview,
+                    &mut app.gif_preview_open,
+                    true,
+                    app.palette,
+                );
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(action, None);
+
+        // Confirming save in the modal writes the preview bytes to the chosen path.
+        let out_path = sketch_dir.join("preview_only.gif");
+        app.save_gif_preview_to_path(&out_path);
+        assert!(app.gif_export_error.is_none());
+        assert!(out_path.is_file());
+        let saved_bytes = fs::read(&out_path).expect("read saved gif");
+        assert_eq!(saved_bytes, app.gif_preview.as_ref().unwrap().bytes);
+        assert_eq!(
+            app.gif_preview.as_ref().unwrap().saved_path.as_deref(),
+            Some(out_path.as_path())
+        );
     }
 }
