@@ -171,6 +171,12 @@ enum DocumentSource {
 
 const CANVAS_TEXTURE_OPTIONS: TextureOptions = TextureOptions::NEAREST;
 
+/// Compute the screen-space rectangle where the live canvas texture is painted,
+/// centered inside `panel_rect` with exact `display_size`.
+fn canvas_screen_rect(panel_rect: egui::Rect, display_size: Vec2) -> egui::Rect {
+    egui::Rect::from_center_size(panel_rect.center(), display_size)
+}
+
 fn map_canvas_mouse(
     pos: egui::Pos2,
     rect: egui::Rect,
@@ -183,6 +189,68 @@ fn map_canvas_mouse(
     let nx = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * canvas_width as f32;
     let ny = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0) * canvas_height as f32;
     Some((nx, ny))
+}
+
+struct CanvasPreviewOutput {
+    #[cfg(test)]
+    canvas_rect: egui::Rect,
+    clicked: bool,
+    mouse_update: Option<(f32, f32, bool)>,
+}
+
+fn show_live_canvas(
+    ui: &mut egui::Ui,
+    available: Vec2,
+    texture_id: egui::TextureId,
+    canvas_size: (u32, u32),
+    zoom: f32,
+    frame_color: egui::Color32,
+) -> CanvasPreviewOutput {
+    use egui::emath::GuiRounding as _;
+
+    let (canvas_width, canvas_height) = canvas_size;
+    let (_, panel_rect) = ui.allocate_space(available);
+    let zoom = zoom.max(0.25);
+    let desired = Vec2::new(canvas_width as f32 * zoom, canvas_height as f32 * zoom);
+    let display_size = fit_preserving_aspect(desired, panel_rect.size() - Vec2::splat(20.0));
+    let canvas_rect =
+        canvas_screen_rect(panel_rect, display_size).round_to_pixels(ui.pixels_per_point());
+
+    let response = ui.interact(
+        canvas_rect,
+        ui.scope_id().with("live-canvas"),
+        egui::Sense::click_and_drag(),
+    );
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::Image));
+
+    let frame_rect = canvas_rect.expand(1.0);
+    if ui.is_rect_visible(frame_rect) {
+        ui.painter().rect_stroke(
+            frame_rect,
+            0.0,
+            Stroke::new(1.0, frame_color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if ui.is_rect_visible(canvas_rect) {
+        egui::Image::new((texture_id, canvas_rect.size())).paint_at(ui, canvas_rect);
+    }
+
+    let mouse_update = response
+        .hover_pos()
+        .filter(|pos| canvas_rect.contains(*pos))
+        .and_then(|pos| {
+            let (nx, ny) = map_canvas_mouse(pos, canvas_rect, canvas_width, canvas_height)?;
+            let pressed = ui.input(|i| i.pointer.primary_down());
+            Some((nx, ny, pressed))
+        });
+
+    CanvasPreviewOutput {
+        #[cfg(test)]
+        canvas_rect,
+        clicked: response.clicked(),
+        mouse_update,
+    }
 }
 
 fn apply_mouse_to_runner(runner: &mut SketchRunner, mouse: Option<(f32, f32, bool)>) {
@@ -3386,55 +3454,42 @@ impl EditorApp {
                 // Live real-pixel canvas centered inside a crisp 1px monochrome frame
                 let available = ui.available_size();
                 let mut mouse_update: Option<(f32, f32, bool)> = None;
-                ui.allocate_ui_with_layout(
-                    available,
-                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                    |ui| {
-                        if let Some(sketch) = &self.active_sketch {
-                            if let Some(tex) = &sketch.texture {
-                                let zoom = sketch.runner.zoom().max(0.25);
-                                let desired = Vec2::new(
-                                    sketch.canvas_width as f32 * zoom,
-                                    sketch.canvas_height as f32 * zoom,
-                                );
-                                let display_size =
-                                    fit_preserving_aspect(desired, available - Vec2::splat(20.0));
-
-                                egui::Frame::NONE
-                                    .stroke(Stroke::new(1.0, p.fg))
-                                    .show(ui, |ui| {
-                                        let response = ui.add(
-                                            egui::Image::new((tex.id(), display_size))
-                                                .sense(egui::Sense::click_and_drag()),
-                                        );
-                                        if response.clicked() {
-                                            self.focused_pane = FocusedPane::Render;
-                                        }
-                                        if let Some(pos) = response.hover_pos() {
-                                            if let Some((nx, ny)) = map_canvas_mouse(
-                                                pos,
-                                                response.rect,
-                                                sketch.canvas_width,
-                                                sketch.canvas_height,
-                                            ) {
-                                                let pressed =
-                                                    ui.input(|i| i.pointer.primary_down());
-                                                mouse_update = Some((nx, ny, pressed));
-                                            }
-                                        }
-                                    });
-                            } else {
-                                ui.label(RichText::new("WAITING FOR FRAME 1...").color(p.muted));
-                            }
-                        } else {
-                            let msg = match &self.build_state {
-                                BuildUiState::Building => "COMPILING SKETCH...",
-                                _ => "SAVE SKETCH OR SELECT AN EXAMPLE.",
-                            };
-                            ui.label(RichText::new(msg).color(p.muted));
+                if let Some(sketch) = &self.active_sketch {
+                    if let Some(tex) = &sketch.texture {
+                        let out = show_live_canvas(
+                            ui,
+                            available,
+                            tex.id(),
+                            (sketch.canvas_width, sketch.canvas_height),
+                            sketch.runner.zoom(),
+                            p.fg,
+                        );
+                        if out.clicked {
+                            self.focused_pane = FocusedPane::Render;
                         }
-                    },
-                );
+                        mouse_update = out.mouse_update;
+                    } else {
+                        ui.allocate_ui_with_layout(
+                            available,
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                            |ui| {
+                                ui.label(RichText::new("WAITING FOR FRAME 1...").color(p.muted));
+                            },
+                        );
+                    }
+                } else {
+                    let msg = match &self.build_state {
+                        BuildUiState::Building => "COMPILING SKETCH...",
+                        _ => "SAVE SKETCH OR SELECT AN EXAMPLE.",
+                    };
+                    ui.allocate_ui_with_layout(
+                        available,
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            ui.label(RichText::new(msg).color(p.muted));
+                        },
+                    );
+                }
                 if let Some((mx, my, pressed)) = mouse_update {
                     self.last_mouse_pos = Some((mx, my));
                     self.canvas_pointer_down = pressed;
@@ -4602,5 +4657,180 @@ mod tests {
         // Zero-sized rect returns None
         let empty = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(0.0, 128.0));
         assert_eq!(map_canvas_mouse(egui::pos2(100.0, 50.0), empty, 64, 32), None);
+    }
+
+    #[test]
+    fn canvas_screen_rect_centers_in_large_panel_and_maps_2x_canvas() {
+        // Large preview panel (800x600) offset at (320, 48), with a 128x64 canvas at 2x (256x128).
+        let panel_rect = egui::Rect::from_min_size(egui::pos2(320.0, 48.0), Vec2::new(800.0, 600.0));
+        let display_size = fit_preserving_aspect(
+            Vec2::new(128.0 * 2.0, 64.0 * 2.0),
+            panel_rect.size() - Vec2::splat(20.0),
+        );
+        assert_eq!(display_size, Vec2::new(256.0, 128.0));
+
+        let canvas_rect = canvas_screen_rect(panel_rect, display_size);
+        assert_eq!(canvas_rect.size(), Vec2::new(256.0, 128.0));
+        assert_eq!(canvas_rect.center(), panel_rect.center());
+        assert_eq!(canvas_rect.left_top(), egui::pos2(592.0, 284.0));
+        assert_eq!(canvas_rect.right_bottom(), egui::pos2(848.0, 412.0));
+
+        // Canvas corners and centre map to exact canvas pixels, not panel fractions.
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.left_top(), canvas_rect, 128, 64),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.center(), canvas_rect, 128, 64),
+            Some((64.0, 32.0))
+        );
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.right_bottom(), canvas_rect, 128, 64),
+            Some((128.0, 64.0))
+        );
+
+        // 2x displayed canvas maps at half scale: +20x, +10y screen points -> (10, 5) canvas px.
+        assert_eq!(
+            map_canvas_mouse(
+                canvas_rect.left_top() + Vec2::new(20.0, 10.0),
+                canvas_rect,
+                128,
+                64
+            ),
+            Some((10.0, 5.0))
+        );
+
+        // Pointer inside the panel margin (outside the canvas) clamps to the canvas edge,
+        // never mapping through the panel size.
+        let top_left_margin = egui::pos2(panel_rect.left() + 40.0, panel_rect.top() + 40.0);
+        assert!(panel_rect.contains(top_left_margin));
+        assert!(!canvas_rect.contains(top_left_margin));
+        assert_eq!(
+            map_canvas_mouse(top_left_margin, canvas_rect, 128, 64),
+            Some((0.0, 0.0))
+        );
+
+        let bottom_right_margin = egui::pos2(panel_rect.right() - 40.0, panel_rect.bottom() - 40.0);
+        assert!(panel_rect.contains(bottom_right_margin));
+        assert!(!canvas_rect.contains(bottom_right_margin));
+        assert_eq!(
+            map_canvas_mouse(bottom_right_margin, canvas_rect, 128, 64),
+            Some((128.0, 64.0))
+        );
+    }
+
+    #[test]
+    fn canvas_screen_rect_with_fit_preserving_aspect_maps_scaled_down_canvas() {
+        // Narrow tall panel (300x500): bounds 280x480 constrain a 128x64 canvas at 4x (512x256)
+        // down to 280x140 centered vertically with generous top/bottom panel margins.
+        let panel_rect = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), Vec2::new(300.0, 500.0));
+        let display_size = fit_preserving_aspect(
+            Vec2::new(128.0 * 4.0, 64.0 * 4.0),
+            panel_rect.size() - Vec2::splat(20.0),
+        );
+        assert_eq!(display_size, Vec2::new(280.0, 140.0));
+
+        let canvas_rect = canvas_screen_rect(panel_rect, display_size);
+        assert_eq!(canvas_rect.left_top(), egui::pos2(110.0, 200.0));
+        assert_eq!(canvas_rect.right_bottom(), egui::pos2(390.0, 340.0));
+
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.left_top(), canvas_rect, 128, 64),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.center(), canvas_rect, 128, 64),
+            Some((64.0, 32.0))
+        );
+        assert_eq!(
+            map_canvas_mouse(canvas_rect.right_bottom(), canvas_rect, 128, 64),
+            Some((128.0, 64.0))
+        );
+        // Above the canvas inside the panel clamps y to 0 while keeping x mapped inside canvas.
+        assert_eq!(
+            map_canvas_mouse(egui::pos2(canvas_rect.center().x, panel_rect.top() + 5.0), canvas_rect, 128, 64),
+            Some((64.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn live_canvas_paints_and_tracks_mouse_only_inside_canvas_rect() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "test-live-canvas",
+            ColorImage::new([128, 64], vec![egui::Color32::WHITE; 128 * 64]),
+            CANVAS_TEXTURE_OPTIONS,
+        );
+        let screen_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
+
+        let run_frame = |pointer_pos: Option<egui::Pos2>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            };
+            if let Some(pos) = pointer_pos {
+                raw.events.push(egui::Event::PointerMoved(pos));
+            }
+            let mut preview_out = None;
+            let mut full_output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.inner_margin(Margin::ZERO))
+                    .show(ui, |ui| {
+                        let available = ui.available_size();
+                        preview_out = Some(show_live_canvas(
+                            ui,
+                            available,
+                            tex.id(),
+                            (128, 64),
+                            2.0,
+                            egui::Color32::WHITE,
+                        ));
+                    });
+            });
+            full_output.textures_delta.clear();
+            (preview_out.unwrap(), full_output)
+        };
+
+        // Prime layout on frame 1 so egui knows widget rects before hit-testing.
+        let (initial, full_output) = run_frame(None);
+        let expected_rect = canvas_screen_rect(screen_rect, Vec2::new(256.0, 128.0));
+        assert_eq!(initial.canvas_rect, expected_rect);
+
+        // Verify the painted textured rect is the exact same rect used for mouse mapping.
+        let painted_tex_rect = full_output.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(rect_shape) if rect_shape.fill_texture_id() == tex.id() => {
+                Some(rect_shape.rect)
+            }
+            _ => None,
+        });
+        assert_eq!(painted_tex_rect, Some(initial.canvas_rect));
+
+        // Pointer in the panel margin (inside panel, outside canvas) is ignored —
+        // it must not map through the panel size.
+        let margin_pos = egui::pos2(20.0, 20.0);
+        assert!(screen_rect.contains(margin_pos));
+        assert!(!expected_rect.contains(margin_pos));
+        let (margin_out, _) = run_frame(Some(margin_pos));
+        assert_eq!(margin_out.mouse_update, None);
+
+        let left_margin_pos = egui::pos2(expected_rect.left() - 5.0, expected_rect.center().y);
+        let (left_margin_out, _) = run_frame(Some(left_margin_pos));
+        assert_eq!(left_margin_out.mouse_update, None);
+
+        // Top-left pixel of the canvas -> (0, 0).
+        let (tl_out, _) = run_frame(Some(expected_rect.left_top()));
+        assert_eq!(tl_out.mouse_update, Some((0.0, 0.0, false)));
+
+        // 2x displayed canvas maps at half scale: +20x, +10y -> (10, 5).
+        let (scaled_out, _) = run_frame(Some(expected_rect.left_top() + Vec2::new(20.0, 10.0)));
+        assert_eq!(scaled_out.mouse_update, Some((10.0, 5.0, false)));
+
+        // Centre of the canvas -> (w/2, h/2).
+        let (center_out, _) = run_frame(Some(expected_rect.center()));
+        assert_eq!(center_out.mouse_update, Some((64.0, 32.0, false)));
+
+        // Bottom-right corner of the canvas -> (w, h).
+        let (br_out, _) = run_frame(Some(expected_rect.right_bottom()));
+        assert_eq!(br_out.mouse_update, Some((128.0, 64.0, false)));
     }
 }
