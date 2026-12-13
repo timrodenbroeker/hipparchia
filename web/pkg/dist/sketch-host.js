@@ -125,6 +125,20 @@ export function createHipparchiaImports(core, options) {
             core.shader_set_raw(id >>> 0, name, kind >>> 0, x, y, z, w);
         },
         hp_draw_shader: (id) => core.draw_shader_id(id >>> 0),
+        // Render shaders
+        hp_render_shader_new: (srcPtr, srcLen) => {
+            const src = readGuestString(state, srcPtr, srcLen, MAX_GUEST_STR_LEN);
+            return core.render_shader_new(src);
+        },
+        hp_render_shader_uniform: (id, namePtr, nameLen, kind, x, y, z, w) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.render_shader_uniform_raw(id >>> 0, name, kind >>> 0, x, y, z, w);
+        },
+        hp_render_shader_set: (id, namePtr, nameLen, kind, x, y, z, w) => {
+            const name = readGuestString(state, namePtr, nameLen, MAX_GUEST_PATH_LEN);
+            core.render_shader_set_raw(id >>> 0, name, kind >>> 0, x, y, z, w);
+        },
+        hp_draw_render_shader: (id, topology, vertexCount, instanceCount) => core.draw_render_shader_id(id >>> 0, topology >>> 0, vertexCount >>> 0, instanceCount >>> 0),
         // Random seed, sketch name & panic reporting
         hp_random_seed: () => {
             if (fixedSeed !== undefined) {

@@ -85,13 +85,20 @@ macro_rules! check_prelude_api {
                 let _: fn(f32, f32) = scale;
                 let _: fn(f32) = scale_uniform;
 
-                // Post-processing & GIF
+                // Post-processing, shaders & GIF
                 let _: fn(DitherAlgorithm, u8) = dither;
                 let _: fn(&PixelShader) = draw_shader;
+                let _: fn(&RenderShader, u32) = draw_points;
+                let _: fn(&RenderShader, u32) = draw_lines;
+                let _: fn(&RenderShader, u32) = draw_triangles;
+                let _: fn(&RenderShader, u32, u32) = draw_points_instanced;
+                let _: fn(&RenderShader, u32, u32) = draw_lines_instanced;
+                let _: fn(&RenderShader, u32, u32) = draw_triangles_instanced;
                 let _ = UniformValue::from(1.0_f32);
                 let _ = UniformValue::from([1.0_f32, 2.0]);
                 let _ = UniformValue::from([1.0_f32, 2.0, 3.0, 4.0]);
                 let _ = PixelShader::default();
+                let _ = RenderShader::default();
                 let _: fn(u16, u64, GifMode) = save_gif;
                 let _: fn(&str, u16, u64, GifMode) -> std::io::Result<()> = save_gif_to;
                 let _: fn() -> bool = is_recording_gif;

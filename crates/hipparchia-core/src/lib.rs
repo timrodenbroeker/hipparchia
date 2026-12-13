@@ -16,15 +16,17 @@ mod modes;
 mod random;
 pub mod renderer;
 pub mod shader;
+mod shader_render;
 mod shapes;
 mod transform;
 
 pub use api::{
-    background, circle, dither, draw_shader, dur, ellipse, ellipse_mode, exit, fill, frame_count,
-    height, highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x,
-    mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif,
-    save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap, stroke_weight, time,
-    translate, width, with_context, zoom,
+    background, circle, dither, draw_lines, draw_lines_instanced, draw_points,
+    draw_points_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
+    ellipse_mode, exit, fill, frame_count, height, highlight, image, image_size, is_recording_gif,
+    line, log, mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect,
+    rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke,
+    stroke_cap, stroke_weight, time, translate, width, with_context, zoom,
 };
 pub use color::{HighlightColor, StrokeCap};
 pub use context::Context;
@@ -34,16 +36,20 @@ pub use list::{update_and_draw, List, ListExt, Thing, ThingListExt};
 pub use math::{cos, map, sin, tan};
 pub use modes::{EllipseMode, RectMode};
 pub use random::{next_seed, random, random_max, random_range, random_unit, seed_random};
-pub use shader::{validate_wgsl, PixelShader, ShaderError, UniformValue};
+pub use shader::{
+    pixel_to_clip, validate_render_wgsl, validate_wgsl, PixelShader, PrimitiveTopology,
+    RenderShader, ShaderError, UniformValue,
+};
 
 /// Convenience import for sketches: `use hipparchia_core::prelude::*;`
 pub mod prelude {
     pub use crate::api::{
-        background, circle, dither, draw_shader, dur, ellipse, ellipse_mode, exit, fill,
-        frame_count, height, highlight, image, image_size, is_recording_gif, line, log,
-        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode,
-        rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap,
-        stroke_weight, time, translate, width, zoom,
+        background, circle, dither, draw_lines, draw_lines_instanced, draw_points,
+        draw_points_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
+        ellipse_mode, exit, fill, frame_count, height, highlight, image, image_size,
+        is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop,
+        progress, push, rect, rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, size,
+        square, stroke, stroke_cap, stroke_weight, time, translate, width, zoom,
     };
     pub use crate::color::{HighlightColor, StrokeCap};
     pub use crate::dither::DitherAlgorithm;
@@ -53,7 +59,7 @@ pub mod prelude {
     pub use crate::math::{cos, map, sin, tan};
     pub use crate::modes::{EllipseMode, RectMode};
     pub use crate::random::{random, random_max, random_range, random_unit};
-    pub use crate::shader::{PixelShader, UniformValue};
+    pub use crate::shader::{PixelShader, RenderShader, UniformValue};
     pub use crate::{Sketch, GRAY_LEVELS, MAX_SIZE};
 }
 

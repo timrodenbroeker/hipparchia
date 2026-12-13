@@ -191,6 +191,34 @@ mod host {
         );
         pub(crate) fn hp_draw_shader(id: u32);
 
+        pub(crate) fn hp_render_shader_new(src_ptr: *const u8, src_len: u32) -> u32;
+        pub(crate) fn hp_render_shader_uniform(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            kind: u32,
+            x: f32,
+            y: f32,
+            z: f32,
+            w: f32,
+        );
+        pub(crate) fn hp_render_shader_set(
+            id: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            kind: u32,
+            x: f32,
+            y: f32,
+            z: f32,
+            w: f32,
+        );
+        pub(crate) fn hp_draw_render_shader(
+            id: u32,
+            topology: u32,
+            vertex_count: u32,
+            instance_count: u32,
+        );
+
         pub(crate) fn hp_random_seed() -> u64;
         pub(crate) fn hp_set_sketch_name(ptr: *const u8, len: u32);
         pub(crate) fn hp_panic(ptr: *const u8, len: u32);
@@ -291,6 +319,38 @@ mod host {
         w: f32,
     ) { unimplemented!("{MSG}") }
     pub(crate) unsafe fn hp_draw_shader(id: u32) { unimplemented!("{MSG}") }
+
+    pub(crate) unsafe fn hp_render_shader_new(src_ptr: *const u8, src_len: u32) -> u32 {
+        unimplemented!("{MSG}")
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn hp_render_shader_uniform(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        kind: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) { unimplemented!("{MSG}") }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn hp_render_shader_set(
+        id: u32,
+        name_ptr: *const u8,
+        name_len: u32,
+        kind: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) { unimplemented!("{MSG}") }
+    pub(crate) unsafe fn hp_draw_render_shader(
+        id: u32,
+        topology: u32,
+        vertex_count: u32,
+        instance_count: u32,
+    ) { unimplemented!("{MSG}") }
 
     pub(crate) unsafe fn hp_random_seed() -> u64 {
         #[cfg(test)]
@@ -441,6 +501,50 @@ impl PixelShader {
             let (kind, x, y, z, w) = value.into().to_raw();
             unsafe {
                 hp_shader_set(self.id, name.as_ptr(), name.len() as u32, kind, x, y, z, w);
+            }
+        }
+    }
+}
+
+/// Custom WGSL vertex + fragment shader drawn with points, lines, or triangles
+/// in canvas-pixel coordinates.
+///
+/// Mirrors `hipparchia::RenderShader`; shader validation, compilation, and
+/// uniform storage are handled by the host runtime.
+#[derive(Clone, Debug, Default)]
+pub struct RenderShader {
+    id: u32,
+}
+
+impl RenderShader {
+    /// Compile a new [`RenderShader`] from WGSL source defining
+    /// `fn vertex(index: u32, instance: u32) -> Vertex` and
+    /// `fn fragment(...) -> vec4f`.
+    pub fn new(source: impl Into<String>) -> Self {
+        let s = source.into();
+        let id = unsafe { hp_render_shader_new(s.as_ptr(), s.len() as u32) };
+        Self { id }
+    }
+
+    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or
+    /// `[f32; 4]`) and return `self` for builder chaining.
+    pub fn uniform(self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
+        if self.id != 0 {
+            let n = name.into();
+            let (kind, x, y, z, w) = value.into().to_raw();
+            unsafe {
+                hp_render_shader_uniform(self.id, n.as_ptr(), n.len() as u32, kind, x, y, z, w);
+            }
+        }
+        self
+    }
+
+    /// Update the value of a previously declared custom uniform.
+    pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
+        if self.id != 0 {
+            let (kind, x, y, z, w) = value.into().to_raw();
+            unsafe {
+                hp_render_shader_set(self.id, name.as_ptr(), name.len() as u32, kind, x, y, z, w);
             }
         }
     }
@@ -738,6 +842,48 @@ pub fn draw_shader(shader: &PixelShader) {
     }
 }
 
+/// Draw `count` 1x1 pixel points using `shader`.
+pub fn draw_points(shader: &RenderShader, count: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 0, count, 1) };
+    }
+}
+
+/// Draw `vertex_count` vertices as line segments (2 vertices per line) using `shader`.
+pub fn draw_lines(shader: &RenderShader, vertex_count: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 1, vertex_count, 1) };
+    }
+}
+
+/// Draw `vertex_count` vertices as triangles (3 vertices per triangle) using `shader`.
+pub fn draw_triangles(shader: &RenderShader, vertex_count: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 2, vertex_count, 1) };
+    }
+}
+
+/// Instanced point draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_points_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 0, vertex_count, instances) };
+    }
+}
+
+/// Instanced line-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_lines_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 1, vertex_count, instances) };
+    }
+}
+
+/// Instanced triangle-list draw: invokes `vertex(index, instance)` for `0..vertex_count` x `0..instances`.
+pub fn draw_triangles_instanced(shader: &RenderShader, vertex_count: u32, instances: u32) {
+    if shader.id != 0 {
+        unsafe { hp_draw_render_shader(shader.id, 2, vertex_count, instances) };
+    }
+}
+
 /// Whether a GIF recording is currently active.
 pub fn is_recording_gif() -> bool {
     unsafe { hp_is_recording_gif() != 0 }
@@ -786,14 +932,16 @@ macro_rules! sketch {
 /// Convenience import for sketches: `use hipparchia::prelude::*;`
 pub mod prelude {
     pub use crate::{
-        background, circle, cos, dither, draw_shader, dur, ellipse, ellipse_mode, exit, fill,
-        frame_count, height, highlight, image, image_size, is_recording_gif, line, list, log, map,
-        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random,
-        random_max, random_range, random_unit, rect, rect_mode, rotate, save_gif, save_gif_to,
-        scale, scale_uniform, sin, size, sketch, square, stroke, stroke_cap, stroke_weight, tan,
-        time, translate, update_and_draw, width, zoom, DitherAlgorithm, EllipseMode, GifMode,
-        HighlightColor, List, ListExt, PixelShader, RectMode, Sketch, StrokeCap, Thing,
-        ThingListExt, UniformValue, GRAY_LEVELS, MAX_SIZE,
+        background, circle, cos, dither, draw_lines, draw_lines_instanced, draw_points,
+        draw_points_instanced, draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse,
+        ellipse_mode, exit, fill, frame_count, height, highlight, image, image_size,
+        is_recording_gif, line, list, log, map, mouse_pressed, mouse_x, mouse_y, no_fill,
+        no_stroke, pop, progress, push, random, random_max, random_range, random_unit, rect,
+        rect_mode, rotate, save_gif, save_gif_to, scale, scale_uniform, sin, size, sketch, square,
+        stroke, stroke_cap, stroke_weight, tan, time, translate, update_and_draw, width, zoom,
+        DitherAlgorithm, EllipseMode, GifMode, HighlightColor, List, ListExt, PixelShader,
+        RectMode, RenderShader, Sketch, StrokeCap, Thing, ThingListExt, UniformValue, GRAY_LEVELS,
+        MAX_SIZE,
     };
 }
 

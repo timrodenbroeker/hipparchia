@@ -14,7 +14,9 @@ use crate::dither::DitherAlgorithm;
 use crate::gif::{GifConfig, GifRecording};
 use crate::modes::{EllipseMode, RectMode};
 use crate::renderer::{self, FrameCommands, RenderStep};
-use crate::shader::{PixelShader, ShaderCacheKey, ShaderDraw};
+use crate::shader::{
+    PixelShader, RenderShader, RenderShaderDraw, ShaderCacheKey, ShaderDraw, ShaderLimitKind,
+};
 use crate::transform::{Mat3, IDENTITY};
 use crate::MAX_SIZE;
 
@@ -30,6 +32,7 @@ pub(crate) enum PendingRenderStep {
         images: Vec<crate::image::ImageDraw>,
     },
     Shader(ShaderDraw),
+    Render(RenderShaderDraw),
 }
 
 /// Per-frame drawing context handed to [`Sketch::setup`](crate::Sketch::setup)
@@ -124,10 +127,18 @@ pub struct Context {
     pub(crate) gpu: Option<(wgpu::Device, wgpu::Queue)>,
     /// Ordered render steps flushed before/between `draw_shader` calls.
     pub(crate) render_steps: Vec<PendingRenderStep>,
-    /// Host-managed shaders created via wasm host imports (1-based handle IDs).
+    /// Host-managed pixel shaders created via wasm host imports (1-based handle IDs).
     pub(crate) host_shaders: Vec<PixelShader>,
+    /// Host-managed render shaders created via wasm host imports (1-based handle IDs).
+    pub(crate) host_render_shaders: Vec<RenderShader>,
     /// Shader errors already reported on this context (prevents per-frame spam).
     pub(crate) reported_shader_errors: HashSet<ShaderCacheKey>,
+    /// Runtime shader limit notices already reported on this context (prevents per-frame spam).
+    pub(crate) reported_limit_errors: HashSet<(ShaderLimitKind, ShaderCacheKey)>,
+    /// Number of GPU shader passes recorded so far in the current frame.
+    pub(crate) frame_gpu_passes: u32,
+    /// Total RenderShader vertex invocations recorded so far in the current frame.
+    pub(crate) frame_vertex_invocations: u64,
     /// Whether the CPU-fallback shader skip notice was already reported.
     pub(crate) cpu_shader_notice_emitted: bool,
     /// Optional explicit elapsed time override in seconds (live window runner).
@@ -180,7 +191,11 @@ impl Context {
             gpu: None,
             render_steps: Vec::new(),
             host_shaders: Vec::new(),
+            host_render_shaders: Vec::new(),
             reported_shader_errors: HashSet::new(),
+            reported_limit_errors: HashSet::new(),
+            frame_gpu_passes: 0,
+            frame_vertex_invocations: 0,
             cpu_shader_notice_emitted: false,
             time_override: None,
         }
@@ -230,7 +245,11 @@ impl Context {
             gpu: None,
             render_steps: Vec::new(),
             host_shaders: Vec::new(),
+            host_render_shaders: Vec::new(),
             reported_shader_errors: HashSet::new(),
+            reported_limit_errors: HashSet::new(),
+            frame_gpu_passes: 0,
+            frame_vertex_invocations: 0,
             cpu_shader_notice_emitted: false,
             time_override: None,
         }
@@ -468,8 +487,11 @@ impl Context {
                     });
                 }
                 PendingRenderStep::Shader(draw) => steps.push(RenderStep::Shader(draw)),
+            PendingRenderStep::Render(draw) => steps.push(RenderStep::Render(draw)),
             }
         }
+        self.frame_gpu_passes = 0;
+        self.frame_vertex_invocations = 0;
         FrameCommands {
             clear,
             steps,
@@ -491,6 +513,8 @@ impl Context {
         let clear = self.clear;
         self.clear = wgpu::Color::WHITE;
         self.render_steps.clear();
+        self.frame_gpu_passes = 0;
+        self.frame_vertex_invocations = 0;
         let draws = self.resolve_image_draws();
         (
             clear,
