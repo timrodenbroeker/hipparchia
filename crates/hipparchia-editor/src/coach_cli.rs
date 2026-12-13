@@ -4,8 +4,12 @@
 //! in read-only mode (tools disabled, empty scratch working directory) on a background
 //! `std::thread`, streaming text deltas into the existing Coach UI and killing the full
 //! child process tree via [`crate::process_guard::ManagedChild`] on cancel, timeout, or exit.
+//! In agent edit mode ([`CliTurnRequest::agent`]), Claude Code and OpenCode run with every
+//! built-in tool disabled and Hipparchia's per-turn MCP server ([`crate::coach_agent`]) as
+//! their only tools.
 
 use crate::coach::{apply_stream_guard_chunk, AssembledPrompt, CoachMode};
+use crate::coach_agent::{AGENT_TOOL_NAMES, MCP_SERVER_NAME};
 use crate::process_guard::{ManagedChild, DEFAULT_TERMINATE_GRACE};
 use crate::settings::CliAgentTool;
 use crate::toolchain::new_hidden_command;
@@ -36,6 +40,13 @@ pub const DEFAULT_CLI_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_CLI_OVERALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default timeout for lightweight preflight checks (`--version`, `auth status`, `models`).
 pub const DEFAULT_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+/// Timeouts for agent edit turns: tool calls (especially compiles) leave longer gaps
+/// between streamed events, and a turn may compile several candidates.
+pub const AGENT_CLI_TIMEOUTS: CliTimeouts = CliTimeouts {
+    startup: DEFAULT_CLI_STARTUP_TIMEOUT,
+    idle: Duration::from_secs(240),
+    overall: Duration::from_secs(600),
+};
 /// Timeout for the one-time cached login-shell `PATH` probe on macOS/Linux.
 #[cfg(unix)]
 const LOGIN_SHELL_PATH_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -276,6 +287,9 @@ pub const fn cli_tool_help_note(tool: CliAgentTool) -> &'static str {
 }
 
 /// Builds the explicit one-time opt-in notice tailored accurately to `tool` and `model`.
+/// Opt-in bullet describing the optional `[AGENT]` edit mode (Claude Code and OpenCode).
+pub const AGENT_MODE_OPT_IN_BULLET: &str = "Optional agent mode ([AGENT], off by default): [CODE] requests may change your sketch, but the agent can only use Hipparchia's own tools (read the sketch, list problems, look up docs, compile a candidate, propose an edit). It has no shell, no file access and no web tools of its own. Your sketch source is sent to the provider like in chat, and nothing changes until you review the diff and click [APPLY].";
+
 pub fn cli_cloud_opt_in_notice(tool: CliAgentTool, model: Option<&str>) -> CliOptInNotice {
     let model_clean = model.map(str::trim).filter(|m| !m.is_empty());
     match tool {
@@ -286,6 +300,7 @@ pub fn cli_cloud_opt_in_notice(tool: CliAgentTool, model: Option<&str>) -> CliOp
                 "What is sent: your current sketch code, compiler/shader errors, your questions, and Hipparchia reference snippets are sent to Anthropic servers (or your configured Bedrock/Vertex/Foundry endpoint).".to_string(),
                 "Your account & billing: usage counts against your own Claude subscription limits or API billing and is governed by Anthropic's terms and privacy policy. Hipparchia never reads or stores your login tokens.".to_string(),
                 "Read-only Coach: file, web, and terminal tools are disabled in this mode; suggested fixes still go through Hipparchia's compiler before [APPLY].".to_string(),
+                AGENT_MODE_OPT_IN_BULLET.to_string(),
             ],
             untested_note: None,
         },
@@ -316,6 +331,7 @@ pub fn cli_cloud_opt_in_notice(tool: CliAgentTool, model: Option<&str>) -> CliOp
                     format!("What is sent: your current sketch code, compiler/shader errors, your questions, and Hipparchia reference snippets. {where_it_goes}"),
                     "Your account & billing: any cloud provider usage counts against your own provider limits or API billing under that provider's terms. Hipparchia never reads or stores your credentials.".to_string(),
                     "Read-only Coach: OpenCode's file, shell, and web tools are denied in this mode; suggested fixes still go through Hipparchia's compiler before [APPLY].".to_string(),
+                    AGENT_MODE_OPT_IN_BULLET.to_string(),
                 ],
                 untested_note: None,
             }
@@ -327,6 +343,7 @@ pub fn cli_cloud_opt_in_notice(tool: CliAgentTool, model: Option<&str>) -> CliOp
                 "What is sent: your current sketch code, compiler/shader errors, your questions, and Hipparchia reference snippets are sent to Mistral AI servers (EU-hosted by default; free/consumer tiers may use data for training unless opted out in Mistral settings, and standard API requests are retained for 30 days) or a local model configured in `~/.vibe/config.toml`.".to_string(),
                 "Your account & billing: usage counts against your own Mistral account or API billing under Mistral's terms and privacy policy. Hipparchia never reads or stores your API keys.".to_string(),
                 "Read-only Coach: all Vibe tools are disabled (`--disabled-tools \"*\"`, no `--auto-approve`); suggested fixes still go through Hipparchia's compiler before [APPLY].".to_string(),
+                "Agent mode is not available for Mistral Vibe: it stays chat-only, because Hipparchia cannot limit it to Hipparchia's own tools without changing your Vibe configuration.".to_string(),
             ],
             untested_note: Some(
                 "Note: Mistral Vibe integration was built from Mistral's official CLI documentation and is untested against the real `vibe` binary.",
@@ -1237,7 +1254,7 @@ impl Drop for WatchdogHandle {
 // CliAgentBackend trait & request struct
 // ---------------------------------------------------------------------------
 
-/// Input parameters for a single read-only CLI Coach turn.
+/// Input parameters for a single CLI Coach turn.
 pub struct CliTurnRequest<'a> {
     pub binary: &'a Path,
     pub model: Option<&'a str>,
@@ -1245,11 +1262,51 @@ pub struct CliTurnRequest<'a> {
     pub conversation_key: &'a str,
     pub timeouts: CliTimeouts,
     pub extra_path: Option<&'a str>,
+    /// `Some` only for agent edit turns: Hipparchia's per-turn MCP server to connect to.
+    /// `None` keeps the read-only phase-1 behaviour exactly.
+    pub agent: Option<&'a AgentLaunch>,
+}
+
+/// Connection details for Hipparchia's per-turn MCP server in agent edit mode.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgentLaunch {
+    pub mcp_url: String,
+    bearer_token: String,
+}
+
+impl AgentLaunch {
+    pub fn new(mcp_url: String, bearer_token: String) -> Self {
+        Self {
+            mcp_url,
+            bearer_token,
+        }
+    }
+
+    /// `Authorization` header value for the MCP server.
+    pub fn authorization_header(&self) -> String {
+        format!("Bearer {}", self.bearer_token)
+    }
+}
+
+impl fmt::Debug for AgentLaunch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The bearer token is never logged.
+        f.debug_struct("AgentLaunch")
+            .field("mcp_url", &self.mcp_url)
+            .field("bearer_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Thin adapter trait for read-only CLI coding agents.
 pub trait CliAgentBackend: Send + Sync {
     fn tool(&self) -> CliAgentTool;
+
+    /// Whether this backend can run agent edit turns with every built-in tool disabled
+    /// and only Hipparchia's MCP server available.
+    fn supports_agent_mode(&self) -> bool {
+        false
+    }
 
     fn probe(&self, binary: &Path, extra_path: Option<&str>, timeout: Duration) -> CliProbeOutcome;
 
@@ -1523,9 +1580,121 @@ pub fn build_claude_args(system_prompt: &str, model: Option<&str>) -> Vec<String
     args
 }
 
+/// Claude Code tool names for Hipparchia's MCP tools (`mcp__hipparchia__<tool>`).
+pub fn claude_agent_allowed_tools() -> Vec<String> {
+    AGENT_TOOL_NAMES
+        .iter()
+        .map(|t| format!("mcp__{MCP_SERVER_NAME}__{t}"))
+        .collect()
+}
+
+/// Claude Code `--mcp-config` JSON containing only Hipparchia's per-turn HTTP server.
+pub fn claude_agent_mcp_config_json(agent: &AgentLaunch) -> String {
+    let mut headers = serde_json::Map::new();
+    headers.insert(
+        "Authorization".to_string(),
+        Value::String(agent.authorization_header()),
+    );
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        MCP_SERVER_NAME.to_string(),
+        json!({ "type": "http", "url": agent.mcp_url, "headers": Value::Object(headers) }),
+    );
+    json!({ "mcpServers": Value::Object(servers) }).to_string()
+}
+
+/// Builds Claude Code arguments for an agent edit turn.
+///
+/// Tool-free guarantee: `--tools ""` removes every built-in tool (Bash, Read, Write, Edit,
+/// WebFetch, ...), `--strict-mcp-config` ignores every user/project MCP server, and the only
+/// MCP server is the one in `mcp_config_path`. `--allowedTools` pre-approves just the five
+/// Hipparchia tools, and `--permission-prompts none` denies anything else that would ask.
+///
+/// Unlike the read-only turn this does not pass `--safe-mode`: with it, Claude Code 2.1.346
+/// also drops the `--mcp-config` server (observed: empty `tools` and `mcp_servers` in the
+/// `init` event). `--setting-sources ""` takes its place so the user's, project and local
+/// settings files (hooks, permission rules) are not loaded.
+pub fn build_claude_agent_args(
+    system_prompt: &str,
+    model: Option<&str>,
+    mcp_config_path: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--include-partial-messages".to_string(),
+        "--tools".to_string(),
+        String::new(),
+        "--setting-sources".to_string(),
+        String::new(),
+        "--strict-mcp-config".to_string(),
+        "--mcp-config".to_string(),
+        mcp_config_path.to_string_lossy().into_owned(),
+        "--allowedTools".to_string(),
+        claude_agent_allowed_tools().join(","),
+        "--disable-slash-commands".to_string(),
+        "--permission-prompts".to_string(),
+        "none".to_string(),
+        "--no-session-persistence".to_string(),
+        "--system-prompt".to_string(),
+        system_prompt.to_string(),
+    ];
+    if let Some(m) = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
+    {
+        args.push("--model".to_string());
+        args.push(m.to_string());
+    }
+    args
+}
+
+/// Temporary MCP config file for one agent turn, deleted on drop (end of turn, error,
+/// or cancel). Created with owner-only permissions on Unix because it holds the token.
+pub struct McpConfigFile {
+    path: PathBuf,
+}
+
+impl McpConfigFile {
+    pub fn create(contents: &str) -> std::io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let pid = std::process::id();
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("hipparchia-agent-mcp-{pid}-{n}.json"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
+        let guard = Self { path };
+        file.write_all(contents.as_bytes())?;
+        file.flush()?;
+        Ok(guard)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for McpConfigFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 impl CliAgentBackend for ClaudeBackend {
     fn tool(&self) -> CliAgentTool {
         CliAgentTool::Claude
+    }
+
+    fn supports_agent_mode(&self) -> bool {
+        true
     }
 
     fn probe(&self, binary: &Path, extra_path: Option<&str>, timeout: Duration) -> CliProbeOutcome {
@@ -1648,7 +1817,29 @@ impl CliAgentBackend for ClaudeBackend {
             detail: e.to_string(),
         })?;
 
-        let args = build_claude_args(&req.prompt.system_prompt, req.model);
+        let config_file = match req.agent {
+            Some(agent) => Some(
+                McpConfigFile::create(&claude_agent_mcp_config_json(agent)).map_err(|e| {
+                    CliAgentError::ProcessFailed {
+                        tool: CliAgentTool::Claude,
+                        exit_summary: "MCP config creation failed".to_string(),
+                        stderr_tail: String::new(),
+                        detail: e.to_string(),
+                    }
+                })?,
+            ),
+            None => None,
+        };
+        let args = match &config_file {
+            Some(cfg) => build_claude_agent_args(&req.prompt.system_prompt, req.model, cfg.path()),
+            None => build_claude_args(&req.prompt.system_prompt, req.model),
+        };
+        // Agent turns stream a plain-language explanation; never cut it at a code fence.
+        let stream_mode = if req.agent.is_some() {
+            CoachMode::Ask
+        } else {
+            req.prompt.mode
+        };
         let stdin_payload = format_user_prompt_with_history(req.prompt);
 
         let mut cmd = build_cli_command(req.binary, &args, req.extra_path);
@@ -1701,7 +1892,7 @@ impl CliAgentBackend for ClaudeBackend {
             req.timeouts,
         );
 
-        let mut state = ClaudeStreamState::new(req.prompt.mode);
+        let mut state = ClaudeStreamState::new(stream_mode);
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         loop {
@@ -1752,6 +1943,8 @@ impl CliAgentBackend for ClaudeBackend {
         }
 
         let full_text = state.finalize(on_delta);
+        // The MCP config (with the bearer token) is no longer needed once Claude exited.
+        drop(config_file);
 
         if let Some(rl_msg) = state.rate_limited_message {
             if full_text.trim().is_empty() || state.error_message.is_some() {
@@ -1835,12 +2028,15 @@ pub struct OpenCodeAcpSession {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr_handle: Option<thread::JoinHandle<String>>,
+    /// Agent edit session: Hipparchia's MCP tools are allowed, everything else is denied.
+    agent_mode: bool,
     _scratch: EmptyScratchDir,
 }
 
 impl OpenCodeAcpSession {
     fn matches(&self, binary: &Path, model: Option<&str>, conversation_key: &str) -> bool {
-        if self.binary != binary
+        if self.agent_mode
+            || self.binary != binary
             || self.model.as_deref() != model
             || self.conversation_key != conversation_key
         {
@@ -1909,12 +2105,7 @@ impl OpenCodeBackend {
             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
             .map(str::to_string);
 
-        let mut cfg = serde_json::Map::new();
-        cfg.insert("permission".to_string(), json!({ "*": "deny" }));
-        if let Some(m) = &clean_model {
-            cfg.insert("model".to_string(), Value::String(m.clone()));
-        }
-        let cfg_json = Value::Object(cfg).to_string();
+        let cfg_json = build_opencode_config_json(clean_model.as_deref(), req.agent.is_some());
 
         let args = vec!["acp".to_string()];
         let mut cmd = build_cli_command(req.binary, &args, req.extra_path);
@@ -1973,6 +2164,7 @@ impl OpenCodeBackend {
             stdin,
             stdout: BufReader::new(stdout),
             stderr_handle: Some(stderr_handle),
+            agent_mode: req.agent.is_some(),
             _scratch: scratch,
         };
 
@@ -2042,7 +2234,7 @@ impl OpenCodeBackend {
             "method": "session/new",
             "params": {
                 "cwd": session._scratch.path().to_string_lossy(),
-                "mcpServers": []
+                "mcpServers": build_opencode_mcp_servers(req.agent)
             }
         });
         if let Err(e) = session.send_json(&new_req) {
@@ -2104,6 +2296,82 @@ impl OpenCodeBackend {
 
         Ok(session)
     }
+}
+
+/// `OPENCODE_CONFIG_CONTENT` for a turn: every permission denied; in agent mode only
+/// Hipparchia's MCP tools (`hipparchia_*`) are allowed (OpenCode rules are last-match-wins).
+pub fn build_opencode_config_json(model: Option<&str>, agent_mode: bool) -> String {
+    let mut permission = serde_json::Map::new();
+    permission.insert("*".to_string(), Value::String("deny".to_string()));
+    if agent_mode {
+        permission.insert(
+            format!("{MCP_SERVER_NAME}_*"),
+            Value::String("allow".to_string()),
+        );
+    }
+    let mut cfg = serde_json::Map::new();
+    cfg.insert("permission".to_string(), Value::Object(permission));
+    if let Some(m) = model {
+        cfg.insert("model".to_string(), Value::String(m.to_string()));
+    }
+    Value::Object(cfg).to_string()
+}
+
+/// ACP `session/new` `mcpServers`: empty for read-only turns, only Hipparchia's HTTP server
+/// for agent turns.
+pub fn build_opencode_mcp_servers(agent: Option<&AgentLaunch>) -> Value {
+    match agent {
+        None => json!([]),
+        Some(a) => json!([{
+            "type": "http",
+            "name": MCP_SERVER_NAME,
+            "url": a.mcp_url,
+            "headers": [ { "name": "Authorization", "value": a.authorization_header() } ]
+        }]),
+    }
+}
+
+/// Returns `true` when an ACP tool call is one of Hipparchia's MCP tools.
+fn is_hipparchia_tool_call(tool_call: &Value) -> bool {
+    let kind = tool_call
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("other");
+    if kind != "other" {
+        return false;
+    }
+    let title = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let prefix = format!("{MCP_SERVER_NAME}_");
+    AGENT_TOOL_NAMES.iter().any(|t| {
+        title == *t
+            || title
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest == *t)
+    })
+}
+
+/// ACP permission answer in agent mode: allow once for Hipparchia's own tools, cancel
+/// (deny) everything else.
+pub fn agent_permission_outcome(params: &Value) -> Value {
+    let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
+    if is_hipparchia_tool_call(tool_call) {
+        if let Some(option_id) = params
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|opts| {
+                opts.iter()
+                    .find(|o| o.get("kind").and_then(Value::as_str) == Some("allow_once"))
+            })
+            .and_then(|o| o.get("optionId"))
+        {
+            return json!({ "outcome": "selected", "optionId": option_id });
+        }
+    }
+    json!({ "outcome": "cancelled" })
 }
 
 /// Extracts visible text from an ACP `session/update` notification, returning `Some(text)`
@@ -2184,16 +2452,19 @@ fn wait_for_acp_response(
             (val.get("id"), val.get("method").and_then(Value::as_str))
         {
             if method == "session/request_permission" {
-                let deny = json!({
+                let outcome = if session.agent_mode {
+                    agent_permission_outcome(val.get("params").unwrap_or(&Value::Null))
+                } else {
+                    json!({ "outcome": "cancelled" })
+                };
+                let reply = json!({
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "outcome": {
-                            "outcome": "cancelled"
-                        }
+                        "outcome": outcome
                     }
                 });
-                let _ = session.send_json(&deny);
+                let _ = session.send_json(&reply);
             } else {
                 let unsupported = json!({
                     "jsonrpc": "2.0",
@@ -2297,6 +2568,10 @@ impl CliAgentBackend for OpenCodeBackend {
         CliAgentTool::OpenCode
     }
 
+    fn supports_agent_mode(&self) -> bool {
+        true
+    }
+
     fn probe(&self, binary: &Path, extra_path: Option<&str>, timeout: Duration) -> CliProbeOutcome {
         let ver_args = vec!["--version".to_string()];
         let ver_out = match run_simple_probe_command(binary, &ver_args, extra_path, timeout) {
@@ -2395,8 +2670,11 @@ impl CliAgentBackend for OpenCodeBackend {
             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"));
 
         // Take existing session if it matches this conversation, binary, and model;
-        // otherwise stop any old session and start a fresh one.
-        let mut session = {
+        // otherwise stop any old session and start a fresh one. Agent turns always use a
+        // fresh session wired to this turn's MCP server and never reuse or keep one.
+        let mut session = if req.agent.is_some() {
+            self.spawn_session(req, cancel_flag)?
+        } else {
             let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
             match guard.take() {
                 Some(existing)
@@ -2457,7 +2735,12 @@ impl CliAgentBackend for OpenCodeBackend {
 
         let mut accumulated = String::new();
         let mut guard_stopped = false;
-        let prompt_mode = req.prompt.mode;
+        // Agent turns stream a plain-language explanation; never cut it at a code fence.
+        let prompt_mode = if session.agent_mode {
+            CoachMode::Ask
+        } else {
+            req.prompt.mode
+        };
 
         let rpc_res = wait_for_acp_response(&mut session, prompt_id, &watchdog, &mut |chunk| {
             if guard_stopped || chunk.is_empty() {
@@ -2506,6 +2789,10 @@ impl CliAgentBackend for OpenCodeBackend {
                     });
                 }
                 session.turn_count += 1;
+                if session.agent_mode {
+                    session.stop();
+                    return Ok(accumulated);
+                }
                 // Keep the warm session for follow-up turns in the same Coach conversation.
                 let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
                 *guard = Some(session);
@@ -3209,6 +3496,7 @@ mod tests {
             conversation_key: "test",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
         let err = run_cli_coach_turn_guarded(false, &ClaudeBackend, &req, &cancel, &mut |_| {})
             .expect_err("must reject without opt-in");
@@ -3305,6 +3593,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Float 10.
             conversation_key: "sketch-1",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
         let mut chunks = Vec::new();
         let full = run_cli_coach_turn_guarded(true, &ClaudeBackend, &req, &cancel, &mut |c| {
@@ -3415,6 +3704,7 @@ fi
             conversation_key: "sketch-a",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
 
         let mut chunks1 = Vec::new();
@@ -3479,6 +3769,7 @@ for line in sys.stdin:
             conversation_key: "rl",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
         let err = run_cli_coach_turn_guarded(true, &backend, &req, &cancel, &mut |_| {})
             .expect_err("must report rate limit");
@@ -3526,6 +3817,7 @@ echo '{{"role":"assistant","content":[{{"type":"text","text":"use 10.0."}}]}}'
             conversation_key: "vibe-1",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
 
         let mut chunks = Vec::new();
@@ -3586,6 +3878,7 @@ wait
             conversation_key: "cancel-test",
             timeouts: CliTimeouts::default(),
             extra_path: None,
+            agent: None,
         };
         let err = run_cli_coach_turn_guarded(true, &ClaudeBackend, &req, &cancel, &mut |_| {})
             .expect_err("must cancel");
@@ -3629,6 +3922,7 @@ wait
                 overall: Duration::from_secs(5),
             },
             extra_path: None,
+            agent: None,
         };
         let err = run_cli_coach_turn_guarded(true, &ClaudeBackend, &req, &cancel, &mut |_| {})
             .expect_err("must time out");
@@ -3685,5 +3979,521 @@ wait
         let out = probe_cli_tool_with_env(CliAgentTool::MistralVibe, &env, Duration::from_secs(1));
         assert_eq!(out.state, CliProbeState::NotInstalled);
         assert!(out.binary_path.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Agent edit mode (phase 2)
+    // -----------------------------------------------------------------------
+
+    fn sample_agent_launch() -> AgentLaunch {
+        AgentLaunch::new(
+            "http://127.0.0.1:4567/mcp".to_string(),
+            "secret-token-abc".to_string(),
+        )
+    }
+
+    fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    }
+
+    #[test]
+    fn claude_agent_args_are_tool_free_and_only_use_hipparchia_mcp() {
+        let cfg = Path::new("/tmp/hipparchia-agent-mcp-1-1.json");
+        let args = build_claude_agent_args("SYSTEM", Some("sonnet"), cfg);
+        // No built-in tools at all.
+        assert_eq!(arg_after(&args, "--tools"), Some(""));
+        // Only the MCP server in our temp config; user, project and local settings skipped.
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert_eq!(
+            arg_after(&args, "--mcp-config"),
+            Some("/tmp/hipparchia-agent-mcp-1-1.json")
+        );
+        assert_eq!(arg_after(&args, "--setting-sources"), Some(""));
+        assert_eq!(arg_after(&args, "--permission-prompts"), Some("none"));
+        assert!(args.iter().any(|a| a == "--no-session-persistence"));
+        assert!(args.iter().any(|a| a == "--disable-slash-commands"));
+        assert_eq!(arg_after(&args, "--system-prompt"), Some("SYSTEM"));
+        assert_eq!(arg_after(&args, "--model"), Some("sonnet"));
+        // Exactly the five Hipparchia tools are pre-approved, nothing else.
+        let allowed: Vec<&str> = arg_after(&args, "--allowedTools")
+            .unwrap()
+            .split(',')
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![
+                "mcp__hipparchia__read_sketch",
+                "mcp__hipparchia__list_diagnostics",
+                "mcp__hipparchia__lookup_hipparchia_docs",
+                "mcp__hipparchia__compile_sketch",
+                "mcp__hipparchia__propose_sketch_edit",
+            ]
+        );
+        for forbidden in [
+            "--dangerously-skip-permissions",
+            "--allow-dangerously-skip-permissions",
+            "--permission-mode",
+            "--add-dir",
+            "--resume",
+            "--continue",
+        ] {
+            assert!(!args.iter().any(|a| a == forbidden), "{forbidden} present");
+        }
+        // The token never appears on the command line.
+        assert!(!args.iter().any(|a| a.contains("secret-token-abc")));
+
+        // The MCP config holds only Hipparchia's server with the bearer header.
+        let cfg_json: Value =
+            serde_json::from_str(&claude_agent_mcp_config_json(&sample_agent_launch())).unwrap();
+        let servers = cfg_json["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers["hipparchia"]["type"], "http");
+        assert_eq!(servers["hipparchia"]["url"], "http://127.0.0.1:4567/mcp");
+        assert_eq!(
+            servers["hipparchia"]["headers"]["Authorization"],
+            "Bearer secret-token-abc"
+        );
+        assert!(!format!("{:?}", sample_agent_launch()).contains("secret-token-abc"));
+    }
+
+    #[test]
+    fn read_only_claude_args_are_unchanged_by_agent_mode() {
+        let args = build_claude_args("SYSTEM", None);
+        assert_eq!(arg_after(&args, "--tools"), Some(""));
+        assert!(args.iter().any(|a| a == "--safe-mode"));
+        assert!(!args
+            .iter()
+            .any(|a| a == "--mcp-config" || a == "--allowedTools"));
+    }
+
+    #[test]
+    fn opencode_agent_config_denies_everything_but_hipparchia_tools() {
+        let read_only: Value =
+            serde_json::from_str(&build_opencode_config_json(None, false)).unwrap();
+        assert_eq!(read_only["permission"], json!({ "*": "deny" }));
+        assert_eq!(build_opencode_mcp_servers(None), json!([]));
+
+        let agent: Value =
+            serde_json::from_str(&build_opencode_config_json(Some("ollama/qwen3:8b"), true))
+                .unwrap();
+        let perm = agent["permission"].as_object().unwrap();
+        assert_eq!(perm.len(), 2);
+        assert_eq!(perm["*"], "deny");
+        assert_eq!(perm["hipparchia_*"], "allow");
+        // Last-match-wins: the deny-all rule must come before the Hipparchia allow rule.
+        let keys: Vec<&String> = perm.keys().collect();
+        assert_eq!(keys, vec!["*", "hipparchia_*"]);
+        assert_eq!(agent["model"], "ollama/qwen3:8b");
+
+        let servers = build_opencode_mcp_servers(Some(&sample_agent_launch()));
+        assert_eq!(
+            servers,
+            json!([{
+                "type": "http",
+                "name": "hipparchia",
+                "url": "http://127.0.0.1:4567/mcp",
+                "headers": [{ "name": "Authorization", "value": "Bearer secret-token-abc" }]
+            }])
+        );
+    }
+
+    #[test]
+    fn opencode_agent_permission_allows_only_hipparchia_tools() {
+        let opts = json!([
+            { "optionId": "allow-once", "kind": "allow_once", "name": "Allow" },
+            { "optionId": "reject", "kind": "reject_once", "name": "Reject" }
+        ]);
+        let ask = |kind: &str, title: &str| {
+            agent_permission_outcome(&json!({
+                "sessionId": "s",
+                "toolCall": { "toolCallId": "t", "kind": kind, "title": title },
+                "options": opts
+            }))
+        };
+        assert_eq!(
+            ask("other", "hipparchia_compile_sketch"),
+            json!({ "outcome": "selected", "optionId": "allow-once" })
+        );
+        assert_eq!(
+            ask("other", "read_sketch"),
+            json!({ "outcome": "selected", "optionId": "allow-once" })
+        );
+        for (kind, title) in [
+            ("execute", "bash"),
+            ("other", "bash"),
+            ("edit", "hipparchia_propose_sketch_edit"),
+            ("fetch", "webfetch"),
+            ("other", "hipparchia_run_shell"),
+            ("read", "read"),
+        ] {
+            assert_eq!(
+                ask(kind, title),
+                json!({ "outcome": "cancelled" }),
+                "{kind} {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_claude_and_opencode_offer_agent_mode() {
+        assert!(CliAgentTool::Claude.supports_agent_mode());
+        assert!(CliAgentTool::OpenCode.supports_agent_mode());
+        assert!(!CliAgentTool::MistralVibe.supports_agent_mode());
+        for tool in [
+            CliAgentTool::Claude,
+            CliAgentTool::OpenCode,
+            CliAgentTool::MistralVibe,
+        ] {
+            assert_eq!(
+                backend_for_tool(tool, None).supports_agent_mode(),
+                tool.supports_agent_mode()
+            );
+        }
+    }
+
+    #[test]
+    fn mistral_vibe_agent_turn_is_refused_without_spawning() {
+        use crate::coach_agent::{run_agent_edit_turn, AgentToolbox, McpLimits};
+        let prompt = sample_prompt(CoachMode::Code);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let missing = Path::new("/definitely/not/a/vibe/binary");
+        let req = CliTurnRequest {
+            binary: missing,
+            model: None,
+            prompt: &prompt,
+            conversation_key: "vibe-agent",
+            timeouts: CliTimeouts::default(),
+            extra_path: None,
+            agent: None,
+        };
+        let toolbox = AgentToolbox {
+            sketch_title: "s".into(),
+            sketch_source: "fn draw() {}".into(),
+            unsaved: false,
+            read_only_example: false,
+            diagnostics: Vec::new(),
+            compiler: Arc::new(|_: &str| crate::coach::CandidateCheck::ok()),
+        };
+        let err = run_agent_edit_turn(
+            &MistralVibeBackend,
+            &req,
+            toolbox,
+            McpLimits::default(),
+            &cancel,
+            &mut |_| {},
+            Box::new(|_| {}),
+        )
+        .expect_err("vibe stays chat-only");
+        assert!(err.to_string().contains("chat-only"), "{err}");
+    }
+
+    /// Stub `claude` that acts as an MCP client: reads `--mcp-config`, records its
+    /// arguments, calls Hipparchia's tools over HTTP, then streams a short explanation.
+    #[cfg(unix)]
+    fn write_agent_claude_stub(dir: &Path, calls: &str, tail: &str) -> PathBuf {
+        let args_dump = dir.join("args.txt");
+        write_stub_script(
+            dir,
+            "claude",
+            &format!(
+                r#"
+printf '%s\n' "$@" > "{args_dump}"
+exec python3 -u -c '
+import sys, json, urllib.request
+args = sys.argv[1:]
+cfg_path = args[args.index("--mcp-config") + 1]
+open("{dir}/cfg_path.txt", "w").write(cfg_path)
+srv = json.load(open(cfg_path))["mcpServers"]["hipparchia"]
+def rpc(i, method, params):
+    req = urllib.request.Request(srv["url"], data=json.dumps({{"jsonrpc":"2.0","id":i,"method":method,"params":params}}).encode(),
+        headers=dict(srv["headers"], **{{"Content-Type":"application/json","Accept":"application/json, text/event-stream"}}))
+    return json.load(urllib.request.urlopen(req, timeout=10))
+rpc(1, "initialize", {{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"stub","version":"0"}}}})
+results = []
+{calls}
+open("{dir}/results.json", "w").write(json.dumps(results))
+{tail}
+' "$@"
+"#,
+                args_dump = args_dump.display(),
+                dir = dir.display(),
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn stub_toolbox(source: &str) -> crate::coach_agent::AgentToolbox {
+        crate::coach_agent::AgentToolbox {
+            sketch_title: "waves".into(),
+            sketch_source: source.into(),
+            unsaved: true,
+            read_only_example: false,
+            diagnostics: Vec::new(),
+            compiler: Arc::new(|src: &str| {
+                if src.contains("BROKEN") {
+                    crate::coach::CandidateCheck::failed("error[E0425]: cannot find value")
+                } else {
+                    crate::coach::CandidateCheck::ok()
+                }
+            }),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_turn_with_stub_claude_stages_edit_and_cleans_up() {
+        use crate::coach_agent::{run_agent_edit_turn, AgentToolActivity, McpLimits};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let stub = write_agent_claude_stub(
+            temp.path(),
+            r#"
+results.append(rpc(2, "tools/call", {"name":"read_sketch","arguments":{}}))
+results.append(rpc(3, "tools/call", {"name":"propose_sketch_edit","arguments":{"new_source":"BROKEN","summary":"first try"}}))
+results.append(rpc(4, "tools/call", {"name":"propose_sketch_edit","arguments":{"new_source":"fn draw() { background(64); }","summary":"Lighter background"}}))
+"#,
+            r#"
+print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I made the background lighter."}}}), flush=True)
+print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"I made the background lighter."}), flush=True)
+"#,
+        );
+
+        let original = "fn draw() { background(0); }";
+        let prompt = sample_prompt(CoachMode::Code);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = CliTurnRequest {
+            binary: &stub,
+            model: None,
+            prompt: &prompt,
+            conversation_key: "agent-ok",
+            timeouts: AGENT_CLI_TIMEOUTS,
+            extra_path: None,
+            agent: None,
+        };
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let activity_c = Arc::clone(&activity);
+        let mut streamed = String::new();
+        let outcome = run_agent_edit_turn(
+            &ClaudeBackend,
+            &req,
+            stub_toolbox(original),
+            McpLimits::default(),
+            &cancel,
+            &mut |c| streamed.push_str(c),
+            Box::new(move |a: AgentToolActivity| activity_c.lock().unwrap().push(a.line())),
+        )
+        .expect("agent turn ok");
+
+        assert_eq!(outcome.explanation, "I made the background lighter.");
+        assert_eq!(streamed, "I made the background lighter.");
+        assert_eq!(outcome.tool_calls, 3);
+        let staged = outcome.staged.expect("staged edit");
+        assert_eq!(staged.source, "fn draw() { background(64); }");
+        assert_eq!(staged.summary, "Lighter background");
+        assert!(staged.check.builds);
+        assert_eq!(
+            *activity.lock().unwrap(),
+            vec![
+                "read the sketch",
+                "proposed edit: does not build (1 error)",
+                "proposed edit: builds",
+            ]
+        );
+
+        // The agent saw the failing compile result so it could fix it.
+        let results: Value =
+            serde_json::from_str(&fs::read_to_string(temp.path().join("results.json")).unwrap())
+                .unwrap();
+        assert!(results[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("1 | fn draw() { background(0); }"));
+        assert_eq!(results[1]["result"]["structuredContent"]["builds"], false);
+        assert_eq!(results[2]["result"]["structuredContent"]["builds"], true);
+
+        // Launched tool-free with only Hipparchia's MCP server.
+        let args = fs::read_to_string(temp.path().join("args.txt")).unwrap();
+        let args: Vec<String> = args.lines().map(str::to_string).collect();
+        assert_eq!(arg_after(&args, "--tools"), Some(""));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(!args.iter().any(|a| a == "--safe-mode"));
+
+        // The temp MCP config (with the token) is gone and the server is stopped.
+        let cfg_path = fs::read_to_string(temp.path().join("cfg_path.txt")).unwrap();
+        assert!(
+            !Path::new(&cfg_path).exists(),
+            "temp MCP config must be removed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_turn_cancel_kills_tree_stops_server_and_removes_config() {
+        use crate::coach_agent::{run_agent_edit_turn, McpLimits};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let pid_file = temp.path().join("grandchild.pid");
+        let url_file = temp.path().join("url.txt");
+        let stub = write_agent_claude_stub(
+            temp.path(),
+            &format!(
+                r#"
+results.append(rpc(2, "tools/call", {{"name":"propose_sketch_edit","arguments":{{"new_source":"fn draw() {{}}","summary":"staged then cancelled"}}}}))
+open("{url_file}", "w").write(srv["url"])
+"#,
+                url_file = url_file.display()
+            ),
+            &format!(
+                r#"
+import subprocess, time
+p = subprocess.Popen(["sleep", "60"])
+open("{pid_file}", "w").write(str(p.pid))
+print(json.dumps({{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"working..."}}}}}}), flush=True)
+time.sleep(60)
+"#,
+                pid_file = pid_file.display()
+            ),
+        );
+
+        let prompt = sample_prompt(CoachMode::Code);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = Arc::clone(&cancel);
+        let pid_watch = pid_file.clone();
+        let watcher = thread::spawn(move || {
+            let gpid = wait_for_pid_file(&pid_watch, Duration::from_secs(10));
+            assert!(pid_alive(gpid), "grandchild must be alive before cancel");
+            cancel_trigger.store(true, Ordering::Relaxed);
+            gpid
+        });
+        let req = CliTurnRequest {
+            binary: &stub,
+            model: None,
+            prompt: &prompt,
+            conversation_key: "agent-cancel",
+            timeouts: AGENT_CLI_TIMEOUTS,
+            extra_path: None,
+            agent: None,
+        };
+        let err = run_agent_edit_turn(
+            &ClaudeBackend,
+            &req,
+            stub_toolbox("fn draw() { background(0); }"),
+            McpLimits::default(),
+            &cancel,
+            &mut |_| {},
+            Box::new(|_| {}),
+        )
+        .expect_err("cancelled turn discards the staged edit");
+        assert_eq!(err, CliAgentError::Cancelled);
+
+        let gpid = watcher.join().expect("watcher");
+        assert!(!pid_alive(gpid), "agent process tree must be killed");
+        let cfg_path = fs::read_to_string(temp.path().join("cfg_path.txt")).unwrap();
+        assert!(
+            !Path::new(&cfg_path).exists(),
+            "temp MCP config must be removed"
+        );
+        let url = fs::read_to_string(&url_file).unwrap();
+        let addr = url
+            .trim_start_matches("http://")
+            .trim_end_matches("/mcp")
+            .parse::<std::net::SocketAddr>()
+            .unwrap();
+        assert!(
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err(),
+            "MCP server must be stopped after cancel"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_agent_turn_passes_mcp_server_and_never_keeps_session() {
+        use crate::coach_agent::{run_agent_edit_turn, McpLimits};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_dump = temp.path().join("opencode_cfg.json");
+        let new_dump = temp.path().join("session_new.json");
+        let perm_dump = temp.path().join("perm_reply.json");
+        let stub = write_stub_script(
+            temp.path(),
+            "opencode",
+            &format!(
+                r#"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "{cfg_dump}"
+exec python3 -u -c '
+import sys, json, urllib.request
+srv = None
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"protocolVersion":1,"agentCapabilities":{{"mcpCapabilities":{{"http":True}}}}}}}}), flush=True)
+    elif method == "session/new":
+        open("{new_dump}", "w").write(json.dumps(msg["params"]))
+        srv = msg["params"]["mcpServers"][0]
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"sessionId":"ses_agent"}}}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{{"sessionId":"ses_agent","toolCall":{{"toolCallId":"t1","kind":"execute","title":"bash"}},"options":[{{"optionId":"ok","kind":"allow_once","name":"Allow"}}]}}}}), flush=True)
+        open("{perm_dump}", "w").write(sys.stdin.readline().strip())
+        headers = {{h["name"]: h["value"] for h in srv["headers"]}}
+        headers["Content-Type"] = "application/json"
+        body = {{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"propose_sketch_edit","arguments":{{"new_source":"fn draw() {{ background(10); }}","summary":"Darker"}}}}}}
+        urllib.request.urlopen(urllib.request.Request(srv["url"], data=json.dumps(body).encode(), headers=headers), timeout=10).read()
+        print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"ses_agent","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Darker background."}}}}}}}}), flush=True)
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"stopReason":"end_turn"}}}}), flush=True)
+'
+"#,
+                cfg_dump = cfg_dump.display(),
+                new_dump = new_dump.display(),
+                perm_dump = perm_dump.display(),
+            ),
+        );
+
+        let shared = new_shared_opencode_session();
+        let backend = OpenCodeBackend::new(Arc::clone(&shared));
+        let prompt = sample_prompt(CoachMode::Code);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = CliTurnRequest {
+            binary: &stub,
+            model: None,
+            prompt: &prompt,
+            conversation_key: "agent-oc",
+            timeouts: AGENT_CLI_TIMEOUTS,
+            extra_path: None,
+            agent: None,
+        };
+        let outcome = run_agent_edit_turn(
+            &backend,
+            &req,
+            stub_toolbox("fn draw() { background(0); }"),
+            McpLimits::default(),
+            &cancel,
+            &mut |_| {},
+            Box::new(|_| {}),
+        )
+        .expect("opencode agent turn ok");
+        assert_eq!(outcome.explanation, "Darker background.");
+        assert_eq!(
+            outcome.staged.expect("staged").source,
+            "fn draw() { background(10); }"
+        );
+
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(&cfg_dump).unwrap()).unwrap();
+        assert_eq!(cfg["permission"]["*"], "deny");
+        assert_eq!(cfg["permission"]["hipparchia_*"], "allow");
+        let new_params: Value =
+            serde_json::from_str(&fs::read_to_string(&new_dump).unwrap()).unwrap();
+        let servers = new_params["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["name"], "hipparchia");
+        // A built-in tool permission request is refused.
+        let perm: Value = serde_json::from_str(&fs::read_to_string(&perm_dump).unwrap()).unwrap();
+        assert_eq!(perm["result"]["outcome"]["outcome"], "cancelled");
+        // Agent sessions are never kept for reuse by read-only turns.
+        assert!(shared.lock().unwrap().is_none());
     }
 }

@@ -7,6 +7,7 @@ description = "Desktop editor for Hipparchia sketches: side-by-side code editor 
 [dependencies]
 dirs = "7"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "wayland", "wgpu", "x11"] }
+getrandom = "0.3"
 hipparchia-core = { path = "../hipparchia-core" }
 hipparchia-host = { path = "../hipparchia-host" }
 image = { version = "0.25", default-features = false, features = ["gif"] }

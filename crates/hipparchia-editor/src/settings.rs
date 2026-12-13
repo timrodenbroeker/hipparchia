@@ -85,6 +85,18 @@ impl CliAgentTool {
             Self::MistralVibe => "vibe",
         }
     }
+
+    /// Whether Hipparchia can run this tool in agent edit mode, meaning every built-in
+    /// tool is disabled and only Hipparchia's own MCP tools are available.
+    ///
+    /// Mistral Vibe stays chat-only: its documentation only shows adding MCP servers
+    /// through the user's own `config.toml`, which Hipparchia does not touch.
+    pub const fn supports_agent_mode(self) -> bool {
+        match self {
+            Self::Claude | Self::OpenCode => true,
+            Self::MistralVibe => false,
+        }
+    }
 }
 
 /// Plain-text persistent settings for the Hipparchia Editor.
@@ -116,6 +128,9 @@ pub struct EditorSettings {
     pub ai_cli_path: Option<PathBuf>,
     /// Explicit one-time cloud/external CLI agent opt-in confirmation (revocable in settings).
     pub ai_cli_cloud_opted_in: bool,
+    /// CLI Agent `[AGENT]` toggle: CODE requests edit the sketch through Hipparchia's
+    /// own tools and a reviewed diff. Off by default.
+    pub ai_cli_agent_mode: bool,
     /// Optional configured built-in GGUF model ID (e.g. `qwen2.5-coder-1.5b`).
     pub ai_builtin_model: Option<String>,
     /// Whether experimental built-in Coach models (e.g. large / non-production license)
@@ -163,6 +178,7 @@ impl fmt::Debug for EditorSettings {
             .field("ai_cli_model", &self.ai_cli_model)
             .field("ai_cli_path", &self.ai_cli_path)
             .field("ai_cli_cloud_opted_in", &self.ai_cli_cloud_opted_in)
+            .field("ai_cli_agent_mode", &self.ai_cli_agent_mode)
             .field("ai_builtin_model", &self.ai_builtin_model)
             .field("ai_experimental_models", &self.ai_experimental_models)
             .field("ai_endpoint", &self.ai_endpoint)
@@ -321,6 +337,12 @@ impl EditorSettings {
                         "true" | "1" | "yes" | "on"
                     );
                 }
+                "ai_cli_agent_mode" => {
+                    settings.ai_cli_agent_mode = matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes" | "on"
+                    );
+                }
                 "ai_builtin_model" if !value.is_empty() => {
                     settings.ai_builtin_model = Some(value.to_string());
                 }
@@ -419,6 +441,9 @@ impl EditorSettings {
         if self.ai_cli_cloud_opted_in {
             out.push_str("ai_cli_cloud_opted_in=true\n");
         }
+        if self.ai_cli_agent_mode {
+            out.push_str("ai_cli_agent_mode=true\n");
+        }
         if let Some(model) = &self.ai_builtin_model {
             if !model.trim().is_empty() {
                 out.push_str(&format!("ai_builtin_model={}\n", model.trim()));
@@ -515,6 +540,7 @@ mod tests {
             ai_cli_model: Some("opencode/big-pickle".to_string()),
             ai_cli_path: Some(temp.path().join("bin").join("opencode")),
             ai_cli_cloud_opted_in: true,
+            ai_cli_agent_mode: true,
             ai_builtin_model: Some("qwen2.5-coder-0.5b".to_string()),
             ai_experimental_models: true,
             ai_endpoint: Some("http://localhost:8080/v1".to_string()),
@@ -545,6 +571,7 @@ mod tests {
         assert!(raw.contains("ai_cli_model=opencode/big-pickle"));
         assert!(raw.contains("ai_cli_path="));
         assert!(raw.contains("ai_cli_cloud_opted_in=true"));
+        assert!(raw.contains("ai_cli_agent_mode=true"));
         assert!(raw.contains("ai_builtin_model=qwen2.5-coder-0.5b"));
         assert!(raw.contains("ai_experimental_models=true"));
         assert!(raw.contains("ai_endpoint=http://localhost:8080/v1"));

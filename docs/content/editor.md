@@ -194,7 +194,7 @@ If your remote server is protected by **Cloudflare Access**, you can authenticat
 On desktop, you can set the Coach engine to **CLI Agent** (`ai_engine=cli` in `settings.txt`) to run a CLI coding agent you already have installed on your computer instead of the bundled local model or an OpenAI-compatible HTTP server.
 
 - **Desktop only**: The web editor cannot spawn local processes, so CLI Agent is available only in the desktop editor.
-- **Read-only Coach**: CLI Agent uses the same `HINT`, `EXPLAIN`, `CODE`, and `ASK` modes, Hipparchia reference links, `rustc` compile gate, unified diff view, and `[APPLY]` button as the other engines. Each tool runs in an empty temporary working directory with its file, web, and terminal tools disabled.
+- **Read-only Coach by default**: CLI Agent uses the same `HINT`, `EXPLAIN`, `CODE`, and `ASK` modes, Hipparchia reference links, `rustc` compile gate, unified diff view, and `[APPLY]` button as the other engines. Each tool runs in an empty temporary working directory with its file, web, and terminal tools disabled. The optional [Agent mode](#agent-mode) lets `CODE` requests edit the sketch through Hipparchia's own tools.
 - **Explicit one-time opt-in (revocable)**: Before sending the first CLI request, Coach shows a tool-specific notice explaining what is sent and where it goes, and refuses to spawn any CLI until you confirm (`ai_cli_cloud_opted_in=true`). You can revoke this opt-in anytime in `[CFG]` via `[REVOKE CLI OPT-IN]`.
 - **Binary discovery and manual override**: Because GUI apps on macOS, Linux, and Windows often start without shell-profile `PATH` entries, Hipparchia searches `PATH`, common user install directories (`~/.local/bin`, `~/.opencode/bin`, `~/.claude/local`, Homebrew, npm/bun/nvm/volta/uv/pipx dirs, and Windows `%LOCALAPPDATA%` / `%APPDATA%\npm` `.exe`/`.cmd` shims), and a cached login-shell `PATH` snapshot on macOS/Linux. You can also click `[BROWSE]` in `[CFG]` to point directly at a binary (`ai_cli_path=`), and optionally set a model (`ai_cli_model=`).
 - **Supported tools**:
@@ -207,6 +207,28 @@ On desktop, you can set the Coach engine to **CLI Agent** (`ai_engine=cli` in `s
   - **OpenCode**: OpenCode is open source and designed for editor integration via `opencode acp`. Where your data goes depends on the model you select: `ollama/*` models stay on your machine, BYO API providers send data to that provider, paid OpenCode Zen models state no retention, and **free OpenCode Zen models retain data** per `opencode.ai/docs/zen`.
   - **Mistral Vibe (Mistral AI)**: Mistral is EU-hosted by default, but free/consumer tiers may use inputs and outputs for model training unless opted out in your Mistral privacy settings, and standard API requests are retained for 30 days for abuse monitoring. Check `~/.vibe/config.toml` if you also want to review Vibe's local telemetry settings.
 - **Classroom / workshop lock (`ai=off`)**: Setting `ai=off` in `settings.txt` or passing `--no-ai` hides and disables CLI Agent completely, identically to the Built-in and My Server engines.
+
+#### Agent mode
+
+Agent mode lets the CLI agent change your sketch, but only through a small set of tools that Hipparchia provides. It is off by default.
+
+- **Turning it on**: With the CLI Agent engine selected, click `[AGENT]` in the Coach status bar (it shows `[AGENT*]` when on). The choice is remembered (`ai_cli_agent_mode=true` in `settings.txt`). With agent mode off, CLI Agent behaves exactly as the read-only Coach described above.
+- **Which requests use it**: Only `CODE` requests, including a question typed while `[CODE]` is selected. `HINT`, `EXPLAIN`, and `ASK` stay chat-only.
+- **What the agent can do**: For each request, Hipparchia starts a private tool server on `127.0.0.1` (random port, random access token, stopped when the request ends or is cancelled). The agent has exactly five tools:
+  - `read_sketch`: the code open in the editor, with line numbers, including unsaved changes and read-only examples.
+  - `list_diagnostics`: the current `rustc` and WGSL shader errors.
+  - `lookup_hipparchia_docs`: the Coach's API card and reference pages.
+  - `compile_sketch`: compiles a candidate with Hipparchia's own bundled toolchain and shader validator, without touching your file or editor.
+  - `propose_sketch_edit`: stages a complete new version of the sketch for you to review. It is compiled first, and the agent sees any errors so it can fix them and try again.
+- **What the agent cannot do**: It has no shell, cannot read or write files, and has no web or network tools of its own. Each request is limited to 40 tool calls.
+- **Live activity**: While the agent works, the Coach lists each step (read the sketch, checked docs, compiled, proposed edit).
+- **Review, apply, and undo**: When the agent finishes with an edit that builds, the Coach shows it in the usual diff view with `[APPLY]` and `[REJECT]`. Nothing changes until you click `[APPLY]`, and one `Cmd/Ctrl+Z` restores your previous code. An edit that does not build is shown with the compiler messages and cannot be applied. If you edited the sketch while the agent was working, `[APPLY]` is refused so your newer changes are never overwritten; ask again instead. For a read-only example, click `[DUP]` first. `[STOP]` ends the agent and discards anything it staged.
+- **Per-tool notes**:
+  - **Claude Code**: runs with `--tools ""` (no built-in tools), `--strict-mcp-config` with a temporary config that lists only Hipparchia's tool server (deleted after the request), `--setting-sources ""`, `--allowedTools` limited to the five Hipparchia tools, `--permission-prompts none`, and `--no-session-persistence`. `--safe-mode` is not used in agent mode because it also turns off the Hipparchia tool server.
+  - **OpenCode**: runs a fresh `opencode acp` session for each request with every permission denied except Hipparchia's tools (`permission: {"*": "deny", "hipparchia_*": "allow"}`), Hipparchia's tool server passed in the session's `mcpServers`, and any other permission request refused.
+  - **Mistral Vibe**: stays chat-only, and `[AGENT]` is not available for it. Vibe can only add a tool server through your own Vibe configuration, which Hipparchia does not change.
+- **Privacy**: Agent mode sends the same things as chat (your sketch source, errors, questions, and reference snippets) to the provider your CLI uses, plus the results of the tools the agent calls, which are also your sketch, its errors, and Hipparchia docs.
+- **Classroom lock**: `ai=off` and `--no-ai` hide `[AGENT]` along with the rest of the Coach.
 
 ## Updates
 
