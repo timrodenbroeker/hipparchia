@@ -1,15 +1,19 @@
 //! GPU-driven post-process dithering:
 //! - 4x4 ordered Bayer dithering as a fullscreen fragment pass.
+//! - 64x64 tileable blue-noise ordered dithering as a fullscreen fragment pass.
 //! - Floyd-Steinberg error diffusion as a single-invocation compute pass.
 //!
-//! Both shaders mirror [`crate::dither::apply_with_mask`] using identical exact
+//! All shaders mirror [`crate::dither::apply_with_mask`] using identical exact
 //! integer arithmetic and the same quantization palette so GPU and CPU outputs
 //! match byte for byte.
+
+use wgpu::util::DeviceExt;
 
 use crate::dither::{
     quantization_palette, DitherAlgorithm, FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR,
     PRESERVE_HIGHLIGHTS_IN_DITHER,
 };
+use crate::dither_blue_noise::packed_u32_table;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -108,6 +112,79 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (num > 0) {
         k = min(num / 8160, n);
     }
+    let q = f32(palette_at(u32(k))) / 255.0;
+    return vec4<f32>(q, q, q, src.a);
+}
+"#;
+
+/// Fullscreen 64x64 tileable blue-noise ordered dithering fragment shader.
+const BLUE_NOISE_SHADER: &str = r#"
+struct DitherUniforms {
+    width: u32,
+    height: u32,
+    max_level: u32,
+    flags: u32,
+    palette: array<vec4<u32>, 4>,
+};
+
+struct BlueNoiseTable {
+    packed: array<vec4<u32>, 256>,
+};
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var mask_tex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: DitherUniforms;
+@group(0) @binding(3) var<uniform> blue_noise: BlueNoiseTable;
+
+fn palette_at(k: u32) -> u32 {
+    let v = u.palette[k >> 2u];
+    switch (k & 3u) {
+        case 0u: { return v.x; }
+        case 1u: { return v.y; }
+        case 2u: { return v.z; }
+        default: { return v.w; }
+    }
+}
+
+fn blue_noise_at(x: u32, y: u32) -> i32 {
+    let idx = ((y & 63u) << 6u) | (x & 63u);
+    let word_idx = idx >> 2u;
+    let v = blue_noise.packed[word_idx >> 2u];
+    var word: u32;
+    switch (word_idx & 3u) {
+        case 0u: { word = v.x; }
+        case 1u: { word = v.y; }
+        case 2u: { word = v.z; }
+        default: { word = v.w; }
+    }
+    return i32((word >> ((idx & 3u) * 8u)) & 0xffu);
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(3.0, 1.0),
+        vec2<f32>(-1.0, -3.0),
+    );
+    return vec4<f32>(pos[i], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let x = i32(pos.x);
+    let y = i32(pos.y);
+    let pix = vec2<i32>(x, y);
+    let src = textureLoad(src_tex, pix, 0);
+    let preserve_hl = (u.flags & 1u) != 0u;
+    if (preserve_hl && textureLoad(mask_tex, pix, 0).r >= 0.5) {
+        return src;
+    }
+    let px = i32(src.r * 255.0 + 0.5);
+    let b = blue_noise_at(u32(x), u32(y));
+    let n = i32(u.max_level);
+    let num = 512 * px * n + 255 * (2 * b + 1);
+    let k = min(num / 130560, n);
     let q = f32(palette_at(u32(k))) / 255.0;
     return vec4<f32>(q, q, q, src.a);
 }
@@ -252,8 +329,11 @@ struct FloydResources {
 
 pub(crate) struct GpuDither {
     uniform_buffer: wgpu::Buffer,
+    blue_noise_buffer: wgpu::Buffer,
     bayer_layout: wgpu::BindGroupLayout,
     bayer_pipeline: wgpu::RenderPipeline,
+    blue_noise_layout: wgpu::BindGroupLayout,
+    blue_noise_pipeline: wgpu::RenderPipeline,
     floyd_layout: wgpu::BindGroupLayout,
     floyd_pipeline: wgpu::ComputePipeline,
     floyd_res: Option<FloydResources>,
@@ -266,6 +346,12 @@ impl GpuDither {
             size: std::mem::size_of::<DitherUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let packed_blue_noise = packed_u32_table();
+        let blue_noise_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hipparchia-dither-blue-noise-table"),
+            contents: bytemuck::cast_slice(&packed_blue_noise),
+            usage: wgpu::BufferUsages::UNIFORM,
         });
 
         // --- Bayer fragment pass ---
@@ -325,6 +411,88 @@ impl GpuDither {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &bayer_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // --- Blue-noise fragment pass ---
+        let blue_noise_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hipparchia-dither-blue-noise-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLUE_NOISE_SHADER.into()),
+        });
+        let blue_noise_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hipparchia-dither-blue-noise-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let blue_noise_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hipparchia-dither-blue-noise-pipeline-layout"),
+                bind_group_layouts: &[&blue_noise_layout],
+                push_constant_ranges: &[],
+            });
+        let blue_noise_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hipparchia-dither-blue-noise-pipeline"),
+            layout: Some(&blue_noise_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &blue_noise_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &blue_noise_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -417,8 +585,11 @@ impl GpuDither {
 
         Self {
             uniform_buffer,
+            blue_noise_buffer,
             bayer_layout,
             bayer_pipeline,
+            blue_noise_layout,
+            blue_noise_pipeline,
             floyd_layout,
             floyd_pipeline,
             floyd_res: None,
@@ -465,8 +636,8 @@ impl GpuDither {
     }
 
     /// Encode the GPU dithering pass into `encoder`, updating `target_texture`
-    /// in place. `scratch_texture`/`scratch_view` is used by the Bayer pass as
-    /// the read-only copy of `target_texture`.
+    /// in place. `scratch_texture`/`scratch_view` is used by the Bayer and
+    /// BlueNoise passes as the read-only copy of `target_texture`.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -542,6 +713,66 @@ impl GpuDither {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.bayer_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            DitherAlgorithm::BlueNoise => {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: target_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: scratch_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hipparchia-dither-blue-noise-bind-group"),
+                    layout: &self.blue_noise_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(scratch_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(mask_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: self.blue_noise_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hipparchia-dither-blue-noise-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.blue_noise_pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }

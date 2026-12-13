@@ -72,7 +72,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "enum",
     "signature": "enum DitherAlgorithm",
     "doc": "Dithering algorithm used by `dither`.",
-    "details": "Dithering algorithm used by dither(): error diffusion or ordered matrix.",
+    "details": "Dithering algorithm used by dither(): error diffusion or ordered threshold map.",
     "category": "Constants & types"
   },
   {
@@ -423,7 +423,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "fn",
     "signature": "fn dither(algorithm: DitherAlgorithm, colors: u8)",
     "doc": "Enable dithering to `colors` gray levels (`2..=16`) using `algorithm`.",
-    "details": "Enable dithering as a post-process: the rendered canvas is quantized to the given number of gray levels before it is shown in the window and recorded into the GIF. Call once in setup.\nArguments:\n  algorithm: DitherAlgorithm - Floyd (Floyd-Steinberg error diffusion) or Bayer (4x4 ordered matrix)\n  colors: u8 - number of gray levels, clamped to 2..=16",
+    "details": "Enable dithering as a post-process: the rendered canvas is quantized to the given number of gray levels before it is shown in the window and recorded into the GIF. Call once in setup.\nArguments:\n  algorithm: DitherAlgorithm - Floyd (Floyd-Steinberg error diffusion), Bayer (4x4 ordered matrix), or BlueNoise (64x64 tileable blue-noise ordered map)\n  colors: u8 - number of gray levels, clamped to 2..=16",
     "category": "Post-processing"
   },
   {
@@ -1170,6 +1170,16 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "kind": "variant",
     "signature": "DitherAlgorithm::Bayer",
     "doc": "Ordered dithering with a 4x4 Bayer matrix (regular pattern).",
+    "details": "",
+    "category": "Constants & types"
+  },
+  {
+    "owner": "DitherAlgorithm",
+    "label": "BlueNoise",
+    "insert": "BlueNoise",
+    "kind": "variant",
+    "signature": "DitherAlgorithm::BlueNoise",
+    "doc": "Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).",
     "details": "",
     "category": "Constants & types"
   },

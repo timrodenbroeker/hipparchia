@@ -1,8 +1,10 @@
 //! Post-process dithering: quantize every frame to 2..=16 gray levels, either
-//! by error diffusion (Floyd-Steinberg) or ordered (4x4 Bayer matrix). The
-//! dithered canvas is what the window shows and what the GIF records.
+//! by error diffusion (Floyd-Steinberg) or ordered dithering (4x4 Bayer matrix
+//! or 64x64 tileable blue-noise threshold map). The dithered canvas is what the
+//! window shows and what the GIF records.
 
 use crate::context::Context;
+use crate::dither_blue_noise::{BLUE_NOISE_64, BLUE_NOISE_MASK, BLUE_NOISE_SIZE};
 
 /// Dithering algorithm used by [`Context::dither`].
 #[repr(u32)]
@@ -12,6 +14,8 @@ pub enum DitherAlgorithm {
     Floyd = 0,
     /// Ordered dithering with a 4x4 Bayer matrix (regular pattern).
     Bayer = 1,
+    /// Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).
+    BlueNoise = 2,
 }
 
 impl DitherAlgorithm {
@@ -20,6 +24,7 @@ impl DitherAlgorithm {
         match v {
             0 => Some(DitherAlgorithm::Floyd),
             1 => Some(DitherAlgorithm::Bayer),
+            2 => Some(DitherAlgorithm::BlueNoise),
             _ => None,
         }
     }
@@ -79,8 +84,9 @@ pub fn apply(pixels: &mut [u8], width: u32, height: u32, algorithm: DitherAlgori
 /// 0..=255, leaving pixels marked in `highlight_mask` (`>= 128`) untouched at
 /// their exact spot color.
 ///
-/// Uses exact integer arithmetic shared with the GPU Bayer fragment pass and
-/// Floyd-Steinberg compute pass so GPU and CPU outputs match byte for byte.
+/// Uses exact integer arithmetic shared with the GPU Bayer and BlueNoise
+/// fragment passes and the Floyd-Steinberg compute pass so GPU and CPU outputs
+/// match byte for byte.
 pub fn apply_with_mask(
     pixels: &mut [u8],
     highlight_mask: Option<&[u8]>,
@@ -144,6 +150,28 @@ pub(crate) fn apply_with_mask_levels(
                     } else {
                         (num / 8160).min(n) as usize
                     };
+                    let q = palette[k];
+                    pixels[i] = q;
+                    pixels[i + 1] = q;
+                    pixels[i + 2] = q;
+                }
+            }
+        }
+        DitherAlgorithm::BlueNoise => {
+            // Ordered 64x64 blue-noise dithering: exact integer equivalent of
+            // `nearest(px + ((b + 0.5)/256 - 0.5) * (255 / n))`.
+            for y in 0..h {
+                let row = (y & BLUE_NOISE_MASK) * BLUE_NOISE_SIZE;
+                for x in 0..w {
+                    let idx = y * w + x;
+                    if is_highlighted(idx) {
+                        continue;
+                    }
+                    let i = idx * 4;
+                    let px = pixels[i] as i32;
+                    let b = BLUE_NOISE_64[row + (x & BLUE_NOISE_MASK)] as i32;
+                    let num = 512 * px * n + 255 * (2 * b + 1);
+                    let k = (num / 130_560).min(n) as usize;
                     let q = palette[k];
                     pixels[i] = q;
                     pixels[i + 1] = q;
@@ -248,7 +276,7 @@ mod tests {
     }
 
     fn gray_values(pixels: &[u8]) -> Vec<u8> {
-        pixels.chunks(4).map(|c| c[0]).collect()
+        pixels.as_chunks::<4>().0.iter().map(|c| c[0]).collect()
     }
 
     #[test]
@@ -260,6 +288,28 @@ mod tests {
         let white = vals.iter().filter(|&&v| v == 255).count();
         // mid gray 128 with step 255 -> roughly half the pixels white
         assert!(white > 16 * 16 / 4 && white < 3 * 16 * 16 / 4);
+    }
+
+    #[test]
+    fn blue_noise_two_colors_gives_binary_pattern_and_preserves_endpoints() {
+        let mut mid = frame(64, 64, 128);
+        apply(&mut mid, 64, 64, DitherAlgorithm::BlueNoise, 2);
+        let vals = gray_values(&mid);
+        assert!(vals.iter().all(|&v| v == 0 || v == 255));
+        let white = vals.iter().filter(|&&v| v == 255).count();
+        // 128/255 ≈ 50.2% of 4096 pixels should be white.
+        assert!(
+            white > 1800 && white < 2300,
+            "expected ~50% white pixels for mid gray, got {white}/4096"
+        );
+
+        let mut black = frame(64, 64, 0);
+        apply(&mut black, 64, 64, DitherAlgorithm::BlueNoise, 2);
+        assert!(gray_values(&black).iter().all(|&v| v == 0));
+
+        let mut white_frame = frame(64, 64, 255);
+        apply(&mut white_frame, 64, 64, DitherAlgorithm::BlueNoise, 2);
+        assert!(gray_values(&white_frame).iter().all(|&v| v == 255));
     }
 
     #[test]
@@ -281,22 +331,45 @@ mod tests {
     #[test]
     fn sixteen_colors_stay_within_sixteen_levels() {
         let (w, h) = (32u32, 32u32);
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut base = vec![0u8; (w * h * 4) as usize];
         for i in 0..(w * h) as usize {
-            px[i * 4] = (i as u32 % 256) as u8;
+            base[i * 4] = (i as u32 % 256) as u8;
         }
-        apply(&mut px, w, h, DitherAlgorithm::Bayer, 16);
-        let unique: std::collections::BTreeSet<u8> = gray_values(&px).into_iter().collect();
-        assert!(unique.len() <= 16);
+        for algo in [
+            DitherAlgorithm::Bayer,
+            DitherAlgorithm::BlueNoise,
+            DitherAlgorithm::Floyd,
+        ] {
+            let mut px = base.clone();
+            apply(&mut px, w, h, algo, 16);
+            let unique: std::collections::BTreeSet<u8> = gray_values(&px).into_iter().collect();
+            assert!(
+                unique.len() <= 16,
+                "{algo:?} emitted {} unique levels",
+                unique.len()
+            );
+        }
     }
 
     #[test]
-    fn colors_are_clamped_to_2_16() {
+    fn colors_are_clamped_to_2_16_and_from_u32_round_trips() {
         let mut h = Context::new(128, 128);
         h.dither(DitherAlgorithm::Floyd, 200);
         assert_eq!(h.dither, Some((DitherAlgorithm::Floyd, 16)));
         h.dither(DitherAlgorithm::Bayer, 1);
         assert_eq!(h.dither, Some((DitherAlgorithm::Bayer, 2)));
+        h.dither(DitherAlgorithm::BlueNoise, 0);
+        assert_eq!(h.dither, Some((DitherAlgorithm::BlueNoise, 2)));
+        h.dither(DitherAlgorithm::BlueNoise, 99);
+        assert_eq!(h.dither, Some((DitherAlgorithm::BlueNoise, 16)));
+
+        assert_eq!(DitherAlgorithm::from_u32(0), Some(DitherAlgorithm::Floyd));
+        assert_eq!(DitherAlgorithm::from_u32(1), Some(DitherAlgorithm::Bayer));
+        assert_eq!(
+            DitherAlgorithm::from_u32(2),
+            Some(DitherAlgorithm::BlueNoise)
+        );
+        assert_eq!(DitherAlgorithm::from_u32(3), None);
     }
 
     /// Reference implementation of the original floating-point dithering formula
@@ -321,6 +394,20 @@ mod tests {
                     for x in 0..w {
                         let i = (y * w + x) * 4;
                         let t = (BAYER4[y % 4][x % 4] as f32 + 0.5) / 16.0;
+                        let q = nearest(pixels[i] as f32 + (t - 0.5) * step);
+                        pixels[i] = q;
+                        pixels[i + 1] = q;
+                        pixels[i + 2] = q;
+                    }
+                }
+            }
+            DitherAlgorithm::BlueNoise => {
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = (y * w + x) * 4;
+                        let b = BLUE_NOISE_64
+                            [(y % BLUE_NOISE_SIZE) * BLUE_NOISE_SIZE + (x % BLUE_NOISE_SIZE)];
+                        let t = (b as f32 + 0.5) / 256.0;
                         let q = nearest(pixels[i] as f32 + (t - 0.5) * step);
                         pixels[i] = q;
                         pixels[i + 1] = q;
@@ -388,7 +475,11 @@ mod tests {
                 }
             }
 
-            for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+            for algo in [
+                DitherAlgorithm::Bayer,
+                DitherAlgorithm::BlueNoise,
+                DitherAlgorithm::Floyd,
+            ] {
                 let mut got = input.clone();
                 let mut expected = input.clone();
                 apply(&mut got, w, h, algo, colors);
@@ -399,6 +490,99 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn blue_noise_integer_arithmetic_matches_float_exhaustively() {
+        for colors in 2u8..=16 {
+            let n = (colors - 1) as i32;
+            let step = 255.0_f32 / n as f32;
+            let palette = quantization_palette(colors);
+            for px in 0..=255i32 {
+                for b in 0..=255i32 {
+                    let num = 512 * px * n + 255 * (2 * b + 1);
+                    let k_int = (num / 130_560).min(n) as usize;
+                    let q_int = palette[k_int];
+
+                    let t = (b as f32 + 0.5) / 256.0;
+                    let v = px as f32 + (t - 0.5) * step;
+                    let k_flt = (v / step).round().clamp(0.0, n as f32) as usize;
+                    let q_flt = (k_flt as f32 * step).round() as u8;
+
+                    assert_eq!(
+                        q_int, q_flt,
+                        "BlueNoise integer vs float mismatch at colors={colors} px={px} b={b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blue_noise_static_region_is_invariant_when_foreground_moves() {
+        // Mirrors examples/dither.rs: static vertical gradient with a moving white circle.
+        // Because ordered dithering depends only on each pixel's own value and map coordinate,
+        // pixels outside the circle must never flicker or change between frames.
+        let (w, h) = (128usize, 128usize);
+        let render_scene = |circle_x: f32| -> Vec<u8> {
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                let level = ((y as f32 / h as f32) * 127.0) as u8;
+                let g = ((level as f32 / 127.0) * 255.0 + 0.5).floor() as u8;
+                for x in 0..w {
+                    let dx = x as f32 + 0.5 - circle_x;
+                    let dy = y as f32 + 0.5 - 64.0;
+                    let val = if dx * dx + dy * dy <= 15.0 * 15.0 {
+                        255
+                    } else {
+                        g
+                    };
+                    let i = (y * w + x) * 4;
+                    px[i] = val;
+                    px[i + 1] = val;
+                    px[i + 2] = val;
+                    px[i + 3] = 255;
+                }
+            }
+            px
+        };
+
+        let frame_a_src = render_scene(30.0);
+        let frame_b_src = render_scene(98.0);
+        // Rows strictly below the circle (circle spans y in [49, 79]).
+        let below_start = 84 * w * 4;
+
+        for algo in [DitherAlgorithm::BlueNoise, DitherAlgorithm::Bayer] {
+            for colors in [2u8, 3, 4, 8, 16] {
+                let mut a = frame_a_src.clone();
+                let mut b = frame_b_src.clone();
+                apply(&mut a, w as u32, h as u32, algo, colors);
+                apply(&mut b, w as u32, h as u32, algo, colors);
+                assert_eq!(
+                    &a[below_start..],
+                    &b[below_start..],
+                    "{algo:?} (colors={colors}) altered static gradient below moving circle"
+                );
+                // Rows strictly above the circle are also unchanged.
+                assert_eq!(
+                    &a[..44 * w * 4],
+                    &b[..44 * w * 4],
+                    "{algo:?} (colors={colors}) altered static gradient above moving circle"
+                );
+            }
+        }
+
+        // Sanity check: Floyd-Steinberg error diffusion DOES ripple into the
+        // static gradient below the moving circle (the motivation for BlueNoise).
+        let mut floyd_a = frame_a_src;
+        let mut floyd_b = frame_b_src;
+        apply(&mut floyd_a, w as u32, h as u32, DitherAlgorithm::Floyd, 3);
+        apply(&mut floyd_b, w as u32, h as u32, DitherAlgorithm::Floyd, 3);
+        assert_ne!(
+            &floyd_a[below_start..],
+            &floyd_b[below_start..],
+            "expected Floyd-Steinberg error diffusion to alter gradient below moving circle"
+        );
     }
 
     #[test]
@@ -428,7 +612,11 @@ mod tests {
             }
         }
 
-        for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+        for algo in [
+            DitherAlgorithm::Bayer,
+            DitherAlgorithm::BlueNoise,
+            DitherAlgorithm::Floyd,
+        ] {
             for colors in [2u8, 3, 4, 7, 16] {
                 let mut px = base.clone();
                 apply_with_mask(&mut px, Some(&mask), w, h, algo, colors);
@@ -518,7 +706,11 @@ mod tests {
             // Scene 2: shapes + strokes
             // Scene 3: highlight rect + gray stroke + overlapping gray rect on top of a gradient
             // Scene 4: highlight circle + all 6 spot colors checked individually
-            for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+            for algo in [
+                DitherAlgorithm::Bayer,
+                DitherAlgorithm::BlueNoise,
+                DitherAlgorithm::Floyd,
+            ] {
                 for colors in [2u8, 3, 4, 7, 15, 16] {
                     // Scene A: gradient + highlight rect + gray stroke + overlapping gray rect
                     {
@@ -621,7 +813,11 @@ mod tests {
                 (HighlightColor::Cyan, [0, 255, 255, 255]),
             ];
             for (spot, expected_rgba) in spot_cases {
-                for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+                for algo in [
+                    DitherAlgorithm::Bayer,
+                    DitherAlgorithm::BlueNoise,
+                    DitherAlgorithm::Floyd,
+                ] {
                     let mut h = Context::new(32, 32);
                     h.set_gpu(device.clone(), queue.clone());
                     h.dither(algo, 3);
@@ -666,7 +862,11 @@ mod tests {
                 img.write_to(&mut cursor, ::image::ImageFormat::Png)
                     .unwrap();
             }
-            for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+            for algo in [
+                DitherAlgorithm::Bayer,
+                DitherAlgorithm::BlueNoise,
+                DitherAlgorithm::Floyd,
+            ] {
                 let mut h = Context::new(32, 32);
                 h.set_gpu(device.clone(), queue.clone());
                 h.register_image_bytes("mem/half.png", &png_bytes).unwrap();
@@ -700,6 +900,54 @@ mod tests {
                 assert_eq!(cpu[opq], cpu[opq + 1]);
                 assert_eq!(cpu[opq + 1], cpu[opq + 2]);
             }
+
+            // Scene E: 128x128 gradient + moving circle on GPU exercises 64x64
+            // blue-noise tiling across all four quadrants AND verifies GPU static
+            // region invariance + exact CPU parity.
+            let render_moving_frame =
+                |renderer: &mut Renderer, circle_x: f32| -> (Vec<u8>, Vec<u8>) {
+                    let mut h = Context::new(128, 128);
+                    h.set_gpu(device.clone(), queue.clone());
+                    h.dither(DitherAlgorithm::BlueNoise, 3);
+                    h.no_stroke();
+                    for y in 0..128 {
+                        let level = crate::map(y as f32, 0.0, 128.0, 0.0, 127.0) as u8;
+                        h.fill(level);
+                        h.rect(0.0, y as f32, 128.0, 1.0);
+                    }
+                    h.fill(127);
+                    h.circle(circle_x, 64.0, 30.0);
+                    let frame = h.take_frame_commands();
+                    let gpu = render_frame_to_rgba(
+                        device,
+                        queue,
+                        renderer,
+                        (128, 128),
+                        &frame,
+                        h.images(),
+                        h.buffers(),
+                        h.textures(),
+                    )
+                    .expect("GPU render failed");
+                    let (cpu, _) = render_frame_to_rgba_cpu((128, 128), &frame, h.images());
+                    (gpu, cpu)
+                };
+            let (gpu_1, cpu_1) = render_moving_frame(&mut renderer, 30.0);
+            let (gpu_2, cpu_2) = render_moving_frame(&mut renderer, 98.0);
+            assert_eq!(
+                gpu_1, cpu_1,
+                "GPU vs CPU mismatch on 128x128 BlueNoise frame 1"
+            );
+            assert_eq!(
+                gpu_2, cpu_2,
+                "GPU vs CPU mismatch on 128x128 BlueNoise frame 2"
+            );
+            let below_start = 84 * 128 * 4;
+            assert_eq!(
+                &gpu_1[below_start..],
+                &gpu_2[below_start..],
+                "GPU BlueNoise altered static gradient below moving circle"
+            );
         });
     }
 }

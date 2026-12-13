@@ -3469,6 +3469,9 @@ mod tests {
             .any(|p| p.owner == "DitherAlgorithm" && p.item.label == "Floyd"));
         assert!(RUST_PATH_ITEMS
             .iter()
+            .any(|p| p.owner == "DitherAlgorithm" && p.item.label == "BlueNoise"));
+        assert!(RUST_PATH_ITEMS
+            .iter()
             .any(|p| p.owner == "PixelShader" && p.item.label == "new"));
         assert!(RUST_METHOD_ITEMS
             .iter()

@@ -23,7 +23,11 @@ macro_rules! check_prelude_api {
                     HighlightColor::Cyan,
                 ];
                 let _ = StrokeCap::Rect;
-                let _ = [DitherAlgorithm::Floyd, DitherAlgorithm::Bayer];
+                let _ = [
+                    DitherAlgorithm::Floyd,
+                    DitherAlgorithm::Bayer,
+                    DitherAlgorithm::BlueNoise,
+                ];
                 let _ = [GifMode::EveryFrame, GifMode::OnKey];
                 let _ = [
                     RectMode::Corner,

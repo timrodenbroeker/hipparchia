@@ -107,6 +107,7 @@ impl From<HighlightColor> for hipparchia_core::HighlightColor {
 pub enum DitherAlgorithm {
     Floyd = 0,
     Bayer = 1,
+    BlueNoise = 2,
 }
 
 impl From<DitherAlgorithm> for hipparchia_core::DitherAlgorithm {
@@ -114,6 +115,7 @@ impl From<DitherAlgorithm> for hipparchia_core::DitherAlgorithm {
         match a {
             DitherAlgorithm::Floyd => Self::Floyd,
             DitherAlgorithm::Bayer => Self::Bayer,
+            DitherAlgorithm::BlueNoise => Self::BlueNoise,
         }
     }
 }
@@ -1503,7 +1505,11 @@ mod tests {
 
     #[test]
     fn cpu_core_dither_preserves_highlight_spot_color() {
-        for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
+        for algo in [
+            DitherAlgorithm::Bayer,
+            DitherAlgorithm::BlueNoise,
+            DitherAlgorithm::Floyd,
+        ] {
             let mut core = HipparchiaCore::new(32, 32);
             core.dither(algo, 2);
             core.begin_frame();

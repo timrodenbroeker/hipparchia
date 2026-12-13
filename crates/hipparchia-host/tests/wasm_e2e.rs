@@ -172,6 +172,28 @@ impl Sketch for NativeDitherDemo {
     }
 }
 
+// Native mirror of `examples/dither_blue_noise.rs`
+struct NativeDitherBlueNoiseDemo;
+impl Sketch for NativeDitherBlueNoiseDemo {
+    fn setup(&mut self) {
+        size(128, 128);
+        zoom(4.0);
+        dither(DitherAlgorithm::BlueNoise, 3);
+        dur(30);
+    }
+    fn draw(&mut self) {
+        no_stroke();
+        for y in 0..height() {
+            let level = map(y as f32, 0.0, height() as f32, 0.0, 127.0) as u8;
+            fill(level);
+            rect(0.0, y as f32, width() as f32, 1.0);
+        }
+        let x = map(frame_count() as f32, 1.0, 30.0, 10.0, 118.0);
+        fill(127);
+        circle(x, 64.0, 30.0);
+    }
+}
+
 // Native mirror of `examples/ref_image.rs`
 struct NativeRefImage {
     img_path: String,
@@ -257,6 +279,68 @@ fn wasm_example_dither_matches_native_frames_and_gif() {
     assert_eq!(
         wasm_bytes, native_bytes,
         "dither GIF bytes differed between wasm and native"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn wasm_example_dither_blue_noise_matches_native_frames_and_gif() {
+    let root = repo_root();
+    let wasm = compile_wasm_sketch(
+        &root.join("examples/dither_blue_noise.rs"),
+        "hipparchia",
+        "dither_blue_noise",
+    );
+    let _gpu = gpu_test_lock();
+    let mut runner =
+        SketchRunner::new(&wasm, &root).expect("failed to load dither_blue_noise wasm");
+    runner.setup().expect("setup failed");
+
+    let native_frames = render_native_frames(NativeDitherBlueNoiseDemo, 5);
+    let mut prev_below: Option<Vec<u8>> = None;
+    let below_start = 84 * 128 * 4;
+    for (idx, (nw, nh, nrgba)) in native_frames.iter().enumerate() {
+        runner.step().expect("step failed");
+        let frame = runner.frame();
+        assert_eq!((frame.width, frame.height), (*nw, *nh));
+        assert_eq!(
+            frame.rgba,
+            nrgba.as_slice(),
+            "dither_blue_noise frame {} differed",
+            idx + 1
+        );
+        let below = frame.rgba[below_start..].to_vec();
+        if let Some(prev) = &prev_below {
+            assert_eq!(
+                &below,
+                prev,
+                "dither_blue_noise static gradient flickered at frame {}",
+                idx + 1
+            );
+        }
+        prev_below = Some(below);
+    }
+
+    let dir = temp_test_dir("dither-blue-noise-gif");
+    let wasm_gif = dir.join("wasm.gif");
+    let native_gif = dir.join("native.gif");
+    runner
+        .export_gif(&wasm_gif, 15, 5)
+        .expect("wasm export_gif failed");
+    hipparchia_core::run_headless(
+        NativeDitherBlueNoiseDemo,
+        native_gif.to_str().unwrap(),
+        15,
+        5,
+    )
+    .expect("native run_headless failed");
+
+    let wasm_bytes = std::fs::read(&wasm_gif).unwrap();
+    let native_bytes = std::fs::read(&native_gif).unwrap();
+    assert_eq!(&wasm_bytes[0..6], b"GIF89a");
+    assert_eq!(
+        wasm_bytes, native_bytes,
+        "dither_blue_noise GIF bytes differed between wasm and native"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -774,6 +858,7 @@ fn wasm_host_gpu_dither_preserves_highlight_in_preview_and_gif() {
     for (tag, algo_src) in [
         ("hl-dither-floyd", "DitherAlgorithm::Floyd"),
         ("hl-dither-bayer", "DitherAlgorithm::Bayer"),
+        ("hl-dither-blue-noise", "DitherAlgorithm::BlueNoise"),
     ] {
         let code = format!(
             r#"
