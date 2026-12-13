@@ -849,6 +849,13 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
     )?;
     linker.func_wrap(
         M,
+        "hp_dither_offset",
+        |mut c: Caller<'_, HostState>, x: i32, y: i32| {
+            c.data_mut().ctx.dither_offset(x, y);
+        },
+    )?;
+    linker.func_wrap(
+        M,
         "hp_save_gif",
         |mut c: Caller<'_, HostState>, fps: u32, frames: u64, mode: u32| {
             let mode = GifMode::from_u32(mode).unwrap_or(GifMode::EveryFrame);

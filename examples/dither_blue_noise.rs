@@ -1,5 +1,5 @@
 //! Sketch: same vertical gray gradient + moving circle as `dither`, but with
-//! 64x64 blue-noise ordered dithering to 3 gray levels so the static gradient
+//! 128x128 blue-noise ordered dithering to 3 gray levels so the static gradient
 //! stays rock-solid while the circle moves.
 //! Run with: cargo run --example dither_blue_noise
 

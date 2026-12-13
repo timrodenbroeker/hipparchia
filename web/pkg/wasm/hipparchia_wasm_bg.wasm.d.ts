@@ -59,6 +59,7 @@ export const hipparchiacore_compute_shader_uniform_bytes: (a: number, b: number,
 export const hipparchiacore_create: (a: number, b: number, c: number) => any;
 export const hipparchiacore_dispatch_compute_id: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const hipparchiacore_dither: (a: number, b: number, c: number) => void;
+export const hipparchiacore_dither_offset: (a: number, b: number, c: number) => void;
 export const hipparchiacore_dither_raw: (a: number, b: number, c: number) => void;
 export const hipparchiacore_draw_render_shader_id: (a: number, b: number, c: number, d: number, e: number) => void;
 export const hipparchiacore_draw_render_shader_quads_id: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -153,10 +154,10 @@ export const validate_wgsl_shader: (a: number, b: number, c: number, d: number) 
 export const wgslvalidationerror_column: (a: number) => number;
 export const wgslvalidationerror_line: (a: number) => number;
 export const wgslvalidationerror_message: (a: number, b: number) => void;
-export const __wasm_bindgen_func_elem_4856: (a: number, b: number, c: any, d: any) => void;
-export const __wasm_bindgen_func_elem_4878: (a: number, b: number, c: number, d: any) => void;
-export const __wasm_bindgen_func_elem_3563: (a: number, b: number, c: any) => void;
-export const __wasm_bindgen_func_elem_3563_150: (a: number, b: number, c: any) => void;
+export const __wasm_bindgen_func_elem_4858: (a: number, b: number, c: any, d: any) => void;
+export const __wasm_bindgen_func_elem_4880: (a: number, b: number, c: number, d: any) => void;
+export const __wasm_bindgen_func_elem_3565: (a: number, b: number, c: any) => void;
+export const __wasm_bindgen_func_elem_3565_151: (a: number, b: number, c: any) => void;
 export const __wbindgen_export: (a: number, b: number) => number;
 export const __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_export3: (a: number, b: number, c: number) => void;

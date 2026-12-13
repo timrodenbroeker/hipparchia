@@ -6,13 +6,15 @@ description: "Dithering algorithm used by dither(): error diffusion or ordered t
 
 | Variant | Description |
 |---|---|
-| `DitherAlgorithm::Floyd` | Floyd-Steinberg error diffusion: each gray pixel's quantization error is distributed to its right, bottom-left, bottom and bottom-right neighbors (redistributed among remaining gray neighbors at `highlight()` borders). Smooth gradients, slight noise texture; best for stills and one-off images. |
-| `DitherAlgorithm::Bayer` | Ordered dithering with a 4x4 Bayer matrix: each gray pixel is compared against a threshold from the matrix (`highlight()` pixels stay untouched). Regular, crosshatch-like pattern, no error accumulation; stable for animation. |
-| `DitherAlgorithm::BlueNoise` | Ordered dithering with a 64x64 tileable blue-noise threshold map: each gray pixel depends only on its own value and map position (`highlight()` pixels stay untouched). Smoother and more organic than `Bayer`, with zero flicker on static regions during animation. |
+| `DitherAlgorithm::Floyd` | Floyd-Steinberg error diffusion: each gray pixel's quantization error is distributed to its right, bottom-left, bottom and bottom-right neighbors (redistributed among remaining gray neighbors at `highlight()` borders). Smooth gradients, slight noise texture; best for stills and one-off images. Ignores `dither_offset()`. |
+| `DitherAlgorithm::Bayer` | Ordered dithering with a 4x4 Bayer matrix: each gray pixel is compared against a threshold from the matrix (`highlight()` pixels stay untouched). Regular, crosshatch-like pattern, no error accumulation; stable for animation, and can be shifted with `dither_offset()`. |
+| `DitherAlgorithm::BlueNoise` | Ordered dithering with a 128x128 tileable blue-noise threshold map (never repeats on Hipparchia canvases up to 128×128): each gray pixel depends only on its own value and map position (`highlight()` pixels stay untouched). Smoother and more organic than `Bayer`, with zero flicker on static regions during animation, and can be shifted with `dither_offset()` for scrolling or panning scenes. |
 
 **When to use which:** `Floyd` is best for stills and one-off images; `Bayer`
 and `BlueNoise` are best for animation because static regions never flicker
-when something else moves (`BlueNoise` looks smoother than `Bayer`).
+when something else moves (`BlueNoise` looks smoother than `Bayer`). Pair
+`Bayer` or `BlueNoise` with `dither_offset(x, y)` when scrolling or panning the
+canvas so the dither dots travel with the picture.
 
 ```rust
 use hipparchia::prelude::*;

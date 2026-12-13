@@ -423,7 +423,16 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "fn",
     "signature": "fn dither(algorithm: DitherAlgorithm, colors: u8)",
     "doc": "Enable dithering to `colors` gray levels (`2..=16`) using `algorithm`.",
-    "details": "Enable dithering as a post-process: the rendered canvas is quantized to the given number of gray levels before it is shown in the window and recorded into the GIF. Call once in setup.\nArguments:\n  algorithm: DitherAlgorithm - Floyd (Floyd-Steinberg error diffusion), Bayer (4x4 ordered matrix), or BlueNoise (64x64 tileable blue-noise ordered map)\n  colors: u8 - number of gray levels, clamped to 2..=16",
+    "details": "Enable dithering as a post-process: the rendered canvas is quantized to the given number of gray levels before it is shown in the window and recorded into the GIF. Call once in setup.\nArguments:\n  algorithm: DitherAlgorithm - Floyd (Floyd-Steinberg error diffusion), Bayer (4x4 ordered matrix), or BlueNoise (128x128 tileable blue-noise ordered map)\n  colors: u8 - number of gray levels, clamped to 2..=16",
+    "category": "Post-processing"
+  },
+  {
+    "label": "dither_offset",
+    "insert": "dither_offset",
+    "kind": "fn",
+    "signature": "fn dither_offset(x: i32, y: i32)",
+    "doc": "Shift the ordered dither threshold map (`Bayer` / `BlueNoise`) by `(x, y)` pixels with wraparound.",
+    "details": "Shift the ordered dither threshold map (Bayer or BlueNoise) by (x, y) pixels with wraparound, so the dither pattern can move with scrolling or panning content.\nArguments:\n  x: i32 - horizontal pattern offset in pixels (wraps at the tile width)\n  y: i32 - vertical pattern offset in pixels (wraps at the tile height)",
     "category": "Post-processing"
   },
   {
@@ -1179,7 +1188,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "insert": "BlueNoise",
     "kind": "variant",
     "signature": "DitherAlgorithm::BlueNoise",
-    "doc": "Ordered dithering with a 64x64 tileable blue-noise threshold map (smooth, flicker-free animation).",
+    "doc": "Ordered dithering with a 128x128 tileable blue-noise threshold map (smooth, flicker-free animation).",
     "details": "",
     "category": "Constants & types"
   },

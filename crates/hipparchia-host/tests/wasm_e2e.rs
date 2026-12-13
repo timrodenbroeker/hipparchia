@@ -143,7 +143,14 @@ fn render_native_frames<S: Sketch + 'static>(
         )
         .expect("native render failed");
         if let Some((algo, colors)) = h.dither_config() {
-            hipparchia_core::dither::apply(&mut rgba, cw, ch, algo, colors);
+            hipparchia_core::dither::apply_with_offset(
+                &mut rgba,
+                cw,
+                ch,
+                algo,
+                colors,
+                h.dither_offset_config(),
+            );
         }
         out.push((cw, ch, rgba));
     }
@@ -342,6 +349,75 @@ fn wasm_example_dither_blue_noise_matches_native_frames_and_gif() {
         wasm_bytes, native_bytes,
         "dither_blue_noise GIF bytes differed between wasm and native"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn wasm_host_dither_offset_locks_pattern_to_scrolling_content() {
+    let dir = temp_test_dir("dither-offset-e2e");
+    let src = dir.join("dither_offset_test.rs");
+    std::fs::write(
+        &src,
+        r#"use hipparchia::prelude::*;
+
+#[derive(Default)]
+struct OffsetSketch;
+
+impl Sketch for OffsetSketch {
+    fn setup(&mut self) {
+        size(64, 32);
+        dither(DitherAlgorithm::BlueNoise, 3);
+        dur(4);
+    }
+    fn draw(&mut self) {
+        let shift = (frame_count() as i32 - 1) * 5;
+        dither_offset(shift, 0);
+        background(0);
+        no_stroke();
+        for x in 0..32 {
+            let level = (20 + x * 3).min(127) as u8;
+            fill(level);
+            rect((4 + shift + x) as f32, 4.0, 1.0, 24.0);
+        }
+    }
+}
+
+sketch!(OffsetSketch);
+"#,
+    )
+    .unwrap();
+
+    let wasm = compile_wasm_sketch(&src, "hipparchia", "dither_offset_test");
+    let _gpu = gpu_test_lock();
+    let mut runner = SketchRunner::new(&wasm, &dir).expect("failed to load dither_offset wasm");
+    runner.setup().expect("setup failed");
+
+    runner.step().expect("step 1 failed");
+    let frame1 = runner.frame().rgba.to_vec();
+    runner.step().expect("step 2 failed");
+    let frame2 = runner.frame().rgba.to_vec();
+    runner.step().expect("step 3 failed");
+    let frame3 = runner.frame().rgba.to_vec();
+
+    // Box starts at x=4 in frame 1, x=9 in frame 2, x=14 in frame 3.
+    // Every pixel of the scrolling box must keep the exact same dither dot.
+    for y in 4..28usize {
+        for x in 0..32usize {
+            let i1 = (y * 64 + (4 + x)) * 4;
+            let i2 = (y * 64 + (9 + x)) * 4;
+            let i3 = (y * 64 + (14 + x)) * 4;
+            assert_eq!(
+                &frame1[i1..i1 + 4],
+                &frame2[i2..i2 + 4],
+                "wasm dither_offset frame 2 dot at ({x},{y}) drifted"
+            );
+            assert_eq!(
+                &frame1[i1..i1 + 4],
+                &frame3[i3..i3 + 4],
+                "wasm dither_offset frame 3 dot at ({x},{y}) drifted"
+            );
+        }
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -520,6 +520,10 @@ impl HipparchiaCore {
         }
     }
 
+    pub fn dither_offset(&mut self, x: i32, y: i32) {
+        self.ctx.dither_offset(x, y);
+    }
+
     pub fn save_gif(&mut self, fps: u16, frames: u64, mode: GifMode) {
         self.ctx.save_gif(fps, frames, mode.into());
     }
@@ -1529,6 +1533,31 @@ mod tests {
             assert_eq!(rgba[0], rgba[1]);
             assert_eq!(rgba[1], rgba[2]);
             assert!(rgba[0] == 0 || rgba[0] == 255);
+        }
+    }
+
+    #[test]
+    fn cpu_core_dither_offset_shifts_ordered_pattern_and_wraps() {
+        for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::BlueNoise] {
+            let render = |ox: i32, oy: i32| -> Vec<u8> {
+                let mut core = HipparchiaCore::new(32, 32);
+                core.dither(algo, 2);
+                core.dither_offset(ox, oy);
+                core.begin_frame();
+                core.background(40);
+                core.render_frame_cpu()
+            };
+            let base = render(0, 0);
+            let shifted = render(5, -2);
+            assert_ne!(
+                base, shifted,
+                "{algo:?} nonzero offset should shift pattern"
+            );
+            assert_eq!(
+                render(128, -128),
+                base,
+                "{algo:?} tile-multiple offset should wrap to (0, 0)"
+            );
         }
     }
 

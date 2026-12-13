@@ -385,7 +385,15 @@ pub fn render_frame_to_rgba_cpu(
         }
     }
     if let Some((algo, colors)) = frame.dither {
-        crate::dither::apply_with_mask(&mut buf, Some(&mask), width, height, algo, colors);
+        crate::dither::apply_with_mask_offset(
+            &mut buf,
+            Some(&mask),
+            width,
+            height,
+            algo,
+            colors,
+            frame.dither_offset,
+        );
     }
     (buf, skipped_shaders)
 }

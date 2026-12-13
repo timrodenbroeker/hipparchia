@@ -3449,6 +3449,8 @@ mod tests {
             "rect",
             "fill",
             "background",
+            "dither",
+            "dither_offset",
             "draw_shader",
             "PixelShader",
             "List",

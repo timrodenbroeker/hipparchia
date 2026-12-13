@@ -1,9 +1,9 @@
 //! GPU-driven post-process dithering:
 //! - 4x4 ordered Bayer dithering as a fullscreen fragment pass.
-//! - 64x64 tileable blue-noise ordered dithering as a fullscreen fragment pass.
+//! - 128x128 tileable blue-noise ordered dithering as a fullscreen fragment pass.
 //! - Floyd-Steinberg error diffusion as a single-invocation compute pass.
 //!
-//! All shaders mirror [`crate::dither::apply_with_mask`] using identical exact
+//! All shaders mirror [`crate::dither::apply_with_mask_offset`] using identical exact
 //! integer arithmetic and the same quantization palette so GPU and CPU outputs
 //! match byte for byte.
 
@@ -13,7 +13,7 @@ use crate::dither::{
     quantization_palette, DitherAlgorithm, FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR,
     PRESERVE_HIGHLIGHTS_IN_DITHER,
 };
-use crate::dither_blue_noise::packed_u32_table;
+use crate::dither_blue_noise::{packed_u32_table, BLUE_NOISE_SIZE};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -26,10 +26,16 @@ struct DitherUniforms {
     flags: u32,
     /// 16-entry quantization palette packed into four `vec4<u32>` (WGSL uniform stride = 16).
     palette: [[u32; 4]; 4],
+    /// Ordered dither pattern X offset reduced modulo 128 (`0..128`; Bayer uses `& 3`).
+    offset_x: u32,
+    /// Ordered dither pattern Y offset reduced modulo 128 (`0..128`; Bayer uses `& 3`).
+    offset_y: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 impl DitherUniforms {
-    fn new(width: u32, height: u32, colors: u8) -> Self {
+    fn new(width: u32, height: u32, colors: u8, offset: (i32, i32)) -> Self {
         let clamped = colors.clamp(2, 16);
         let pal_u8 = quantization_palette(clamped);
         let mut palette = [[0u32; 4]; 4];
@@ -43,12 +49,17 @@ impl DitherUniforms {
         if FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR {
             flags |= 2;
         }
+        let tile = BLUE_NOISE_SIZE as i32;
         Self {
             width,
             height,
             max_level: (clamped - 1) as u32,
             flags,
             palette,
+            offset_x: offset.0.rem_euclid(tile) as u32,
+            offset_y: offset.1.rem_euclid(tile) as u32,
+            _pad0: 0,
+            _pad1: 0,
         }
     }
 }
@@ -61,6 +72,10 @@ struct DitherUniforms {
     max_level: u32,
     flags: u32,
     palette: array<vec4<u32>, 4>,
+    offset_x: u32,
+    offset_y: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -105,7 +120,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return src;
     }
     let px = i32(src.r * 255.0 + 0.5);
-    let b = BAYER4[((y & 3) << 2) | (x & 3)];
+    let tx = (u32(x) + 4u - (u.offset_x & 3u)) & 3u;
+    let ty = (u32(y) + 4u - (u.offset_y & 3u)) & 3u;
+    let b = BAYER4[(ty << 2u) | tx];
     let n = i32(u.max_level);
     let num = 32 * px * n + 255 * (2 * b - 15) + 4080;
     var k: i32 = 0;
@@ -117,7 +134,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Fullscreen 64x64 tileable blue-noise ordered dithering fragment shader.
+/// Fullscreen 128x128 tileable blue-noise ordered dithering fragment shader.
 const BLUE_NOISE_SHADER: &str = r#"
 struct DitherUniforms {
     width: u32,
@@ -125,10 +142,14 @@ struct DitherUniforms {
     max_level: u32,
     flags: u32,
     palette: array<vec4<u32>, 4>,
+    offset_x: u32,
+    offset_y: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 struct BlueNoiseTable {
-    packed: array<vec4<u32>, 256>,
+    packed: array<vec4<u32>, 1024>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -147,7 +168,9 @@ fn palette_at(k: u32) -> u32 {
 }
 
 fn blue_noise_at(x: u32, y: u32) -> i32 {
-    let idx = ((y & 63u) << 6u) | (x & 63u);
+    let tx = (x + 128u - u.offset_x) & 127u;
+    let ty = (y + 128u - u.offset_y) & 127u;
+    let idx = (ty << 7u) | tx;
     let word_idx = idx >> 2u;
     let v = blue_noise.packed[word_idx >> 2u];
     var word: u32;
@@ -198,6 +221,10 @@ struct DitherUniforms {
     max_level: u32,
     flags: u32,
     palette: array<vec4<u32>, 4>,
+    offset_x: u32,
+    offset_y: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -652,11 +679,12 @@ impl GpuDither {
         size: (u32, u32),
         algorithm: DitherAlgorithm,
         colors: u8,
+        offset: (i32, i32),
     ) {
         if size.0 == 0 || size.1 == 0 {
             return;
         }
-        let uniforms = DitherUniforms::new(size.0, size.1, colors);
+        let uniforms = DitherUniforms::new(size.0, size.1, colors, offset);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         match algorithm {

@@ -272,6 +272,12 @@ pub fn dither(algorithm: DitherAlgorithm, colors: u8) {
     with_current_ctx(|ctx| ctx.dither(algorithm, colors));
 }
 
+/// Shift the ordered dither threshold map (`Bayer` / `BlueNoise`) by `(x, y)`
+/// pixels with wraparound. Ignored by `DitherAlgorithm::Floyd`.
+pub fn dither_offset(x: i32, y: i32) {
+    with_current_ctx(|ctx| ctx.dither_offset(x, y));
+}
+
 // --- GPU ---
 
 /// Apply `shader` to everything drawn so far in the current frame.
@@ -436,12 +442,14 @@ mod tests {
             dur(30);
             zoom(3.0);
             dither(DitherAlgorithm::Bayer, 4);
+            dither_offset(3, -2);
             log("hello plain api");
         });
 
         assert_eq!(ctx.duration(), Some(30));
         assert_eq!(ctx.zoom_factor(), 3.0);
         assert_eq!(ctx.dither_config(), Some((DitherAlgorithm::Bayer, 4)));
+        assert_eq!(ctx.dither_offset_config(), (3, -2));
         assert_eq!(ctx.take_logs(), vec!["hello plain api"]);
         let (_, fills, strokes, _) = ctx.take_commands();
         assert_eq!(fills.len(), 6);

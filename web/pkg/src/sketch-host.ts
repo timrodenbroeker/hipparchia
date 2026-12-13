@@ -231,6 +231,8 @@ export function createHipparchiaImports(
     // Dither & GIF
     hp_dither: (algorithm: number, colors: number): void =>
       core.dither_raw(algorithm >>> 0, colors >>> 0),
+    hp_dither_offset: (x: number, y: number): void =>
+      core.dither_offset(x | 0, y | 0),
     hp_save_gif: (fps: number, frames: bigint, mode: number): void =>
       core.save_gif_raw(fps >>> 0, frames, mode >>> 0),
     hp_save_gif_to: (
