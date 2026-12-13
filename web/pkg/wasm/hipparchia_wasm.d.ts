@@ -80,11 +80,16 @@ export class HipparchiaCore {
     buffer_new(elem_kind: number, count: number): number;
     buffer_write(id: number, elem_kind: number, bytes: Uint8Array | number[]): void;
     buffer_write_oversized(id: number, elem_kind: number, byte_len: number): void;
+    canvas_to_texture(): number;
+    canvas_to_texture_new(): number;
     circle(x: number, y: number, d: number): void;
+    clear_depth(): void;
     compute_shader_buffer(id: number, name: string, buf_id: number, writable: boolean): void;
     compute_shader_new(source: string): number;
     compute_shader_set_buffer(id: number, name: string, buf_id: number): void;
     compute_shader_set_bytes(id: number, name: string, kind: number, bytes: Uint8Array | number[]): void;
+    compute_shader_set_texture(id: number, name: string, tex_id: number, linear: boolean, repeat: boolean): void;
+    compute_shader_texture(id: number, name: string, tex_id: number, linear: boolean, repeat: boolean, writable: boolean): void;
     compute_shader_uniform_bytes(id: number, name: string, kind: number, bytes: Uint8Array | number[]): void;
     /**
      * Asynchronously create a core runtime. When `prefer_webgpu` is `true`,
@@ -191,6 +196,11 @@ export class HipparchiaCore {
     stroke_cap_raw(cap: number): void;
     stroke_weight(w: number): void;
     take_logs(): string[];
+    texture_from_image(path: string): number;
+    texture_height(id: number): number;
+    texture_new(w: number, h: number): number;
+    texture_to_canvas(id: number, linear: boolean, repeat: boolean): void;
+    texture_width(id: number): number;
     time(): number;
     translate(x: number, y: number): void;
     width(): number;
@@ -309,11 +319,16 @@ export interface InitOutput {
     readonly hipparchiacore_buffer_new: (a: number, b: number, c: number) => number;
     readonly hipparchiacore_buffer_write: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly hipparchiacore_buffer_write_oversized: (a: number, b: number, c: number, d: number) => void;
+    readonly hipparchiacore_canvas_to_texture: (a: number) => number;
+    readonly hipparchiacore_canvas_to_texture_new: (a: number) => number;
     readonly hipparchiacore_circle: (a: number, b: number, c: number, d: number) => void;
+    readonly hipparchiacore_clear_depth: (a: number) => void;
     readonly hipparchiacore_compute_shader_buffer: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly hipparchiacore_compute_shader_new: (a: number, b: number, c: number) => number;
     readonly hipparchiacore_compute_shader_set_buffer: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly hipparchiacore_compute_shader_set_bytes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly hipparchiacore_compute_shader_set_texture: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly hipparchiacore_compute_shader_texture: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly hipparchiacore_compute_shader_uniform_bytes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly hipparchiacore_create: (a: number, b: number, c: number) => any;
     readonly hipparchiacore_dispatch_compute_id: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
@@ -389,6 +404,11 @@ export interface InitOutput {
     readonly hipparchiacore_stroke_cap_raw: (a: number, b: number) => void;
     readonly hipparchiacore_stroke_weight: (a: number, b: number) => void;
     readonly hipparchiacore_take_logs: (a: number, b: number) => void;
+    readonly hipparchiacore_texture_from_image: (a: number, b: number, c: number) => number;
+    readonly hipparchiacore_texture_height: (a: number, b: number) => number;
+    readonly hipparchiacore_texture_new: (a: number, b: number, c: number) => number;
+    readonly hipparchiacore_texture_to_canvas: (a: number, b: number, c: number, d: number) => void;
+    readonly hipparchiacore_texture_width: (a: number, b: number) => number;
     readonly hipparchiacore_time: (a: number) => number;
     readonly hipparchiacore_translate: (a: number, b: number, c: number) => void;
     readonly hipparchiacore_width: (a: number) => number;
@@ -405,10 +425,10 @@ export interface InitOutput {
     readonly wgslvalidationerror_column: (a: number) => number;
     readonly wgslvalidationerror_line: (a: number) => number;
     readonly wgslvalidationerror_message: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_4700: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_4722: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_3407: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_3407_113: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_4756: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_4778: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_3463: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_3463_123: (a: number, b: number, c: any) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;

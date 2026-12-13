@@ -31,11 +31,14 @@ dispatch(&step, 1000);
 |---|---|---|
 | `ComputeShader::new` | `ComputeShader::new(source: impl Into<String>) -> ComputeShader` | Compile and validate WGSL source defining `fn main(id: vec3u)`. |
 | `ComputeShader::default` | `ComputeShader::default() -> ComputeShader` | Empty placeholder for `#[derive(Default)]` sketch fields initialized in `setup`. |
-| `.uniform` | `.uniform(name, value) -> Self` | Declare a custom uniform exposed as `u.<name>`. |
-| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value. |
+| `.uniform` | `.uniform(name, value) -> Self` | Declare a custom uniform (numeric, matrix, or read-only `&Texture`). |
+| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform or swap a bound `&Texture`. |
 | `.buffer` | `.buffer(name, &buf) -> Self` | Bind a GPU `Buffer` read-write (`var<storage, read_write> <name>: array<T>`). |
 | `.buffer_read` | `.buffer_read(name, &buf) -> Self` | Bind a GPU `Buffer` read-only (`var<storage, read> <name>: array<T>`). |
 | `.set_buffer` | `.set_buffer(&mut self, name, &buf)` | Swap a bound buffer to another `Buffer` of the same element type (keeping its access mode). |
+| `.texture` | `.texture(name, &tex) -> Self` | Bind a GPU [`Texture`](../texture/) read-write (exposing `name` / `name_sampler` for reading and `write_<name>(coord, gray, highlighted)` for writing). |
+| `.texture_read` | `.texture_read(name, &tex) -> Self` | Bind a GPU `Texture` read-only (exposing `name` and `name_sampler`). |
+| `.set_texture` | `.set_texture(&mut self, name, &tex)` | Swap a bound texture to another `Texture` (preserving its read-only / read-write access mode). |
 | `dispatch` | `dispatch(&cs, count)` | Run 1D invocations `0..count` (`id.y = 0`, `id.z = 0`). Allowed in `setup()` and `draw()`. |
 | `dispatch_2d` | `dispatch_2d(&cs, width, height)` | Run 2D invocations `0..width` × `0..height`. |
 | `dispatch_3d` | `dispatch_3d(&cs, x, y, z)` | Run 3D invocations `0..x` × `0..y` × `0..z`. |
@@ -45,8 +48,15 @@ dispatch(&step, 1000);
 - Receives the same built-in `u` struct (`u.resolution`, `u.mouse`, `u.time`,
   `u.frame`, `u.mouse_pressed`, `u.progress`) and shared noise/hash/SDF/math
   helpers as [PixelShader](../pixel_shader/). `canvas(uv)` is not available.
-- Up to 4 buffers per shader; the same buffer cannot be bound twice read-write
-  (or both read and read-write) on one `ComputeShader`.
+- Up to 4 buffers and up to 4 [`Texture`](../texture/)s per shader; the same
+  buffer or texture cannot be bound twice when either binding is writable on one
+  `ComputeShader`.
+- For each read-write texture bound as `.texture("out", &tex)`, Hipparchia
+  provides `out` / `out_sampler` (reading the pre-dispatch snapshot so neighbor
+  reads are deterministic) and `write_out(coord: vec2u, gray: f32, highlighted: bool)`
+  to write a quantized 128-level grey pixel + highlight flag. Compute never
+  writes directly to the canvas — use `dispatch_2d(&cs, tex.width(), tex.height())`
+  followed by [`texture_to_canvas(&tex)`](../texture_to_canvas/).
 - Atomics, `workgroupBarrier`, and `var<workgroup>` shared memory are not
   supported and are rejected during validation.
 - In browsers without WebGPU, `ComputeShader` dispatches are skipped with a

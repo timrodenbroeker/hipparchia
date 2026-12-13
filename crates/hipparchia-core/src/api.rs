@@ -12,6 +12,7 @@ use crate::dither::DitherAlgorithm;
 use crate::gif::GifMode;
 use crate::modes::{EllipseMode, RectMode};
 use crate::shader::{ComputeShader, PixelShader, RenderShader};
+use crate::texture::Texture;
 
 thread_local! {
     static CURRENT_CTX: RefCell<Option<Context>> = const { RefCell::new(None) };
@@ -342,6 +343,29 @@ pub fn dispatch_2d(shader: &ComputeShader, w: u32, h: u32) {
 /// Valid in both `setup()` and `draw()`.
 pub fn dispatch_3d(shader: &ComputeShader, x: u32, y: u32, z: u32) {
     with_current_ctx(|ctx| ctx.dispatch_3d(shader, x, y, z));
+}
+
+/// Clear the 3D depth buffer mid-frame for clip-space [`RenderShader`] draws.
+pub fn clear_depth() {
+    with_current_ctx(|ctx| ctx.clear_depth());
+}
+
+/// Copy the current canvas (128-level grey + highlight layer) in draw order
+/// into one reusable internal [`Texture`] and return its handle.
+pub fn canvas_to_texture() -> Texture {
+    with_current_ctx(|ctx| ctx.canvas_to_texture())
+}
+
+/// Copy the current canvas (128-level grey + highlight layer) in draw order
+/// into a freshly allocated [`Texture`].
+pub fn canvas_to_texture_new() -> Texture {
+    with_current_ctx(|ctx| ctx.canvas_to_texture_new())
+}
+
+/// Copy `texture` onto the canvas in exact draw order, restoring both
+/// 128-level grey values and the highlight layer.
+pub fn texture_to_canvas(texture: &Texture) {
+    with_current_ctx(|ctx| ctx.texture_to_canvas(texture));
 }
 
 // --- GIF export ---

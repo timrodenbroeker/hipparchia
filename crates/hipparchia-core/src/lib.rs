@@ -20,21 +20,23 @@ pub mod shader;
 mod shader_compute;
 mod shader_render;
 mod shapes;
+pub mod texture;
 mod transform;
 mod values;
 
 pub use api::{
-    background, circle, dispatch, dispatch_2d, dispatch_3d, dither, draw_lines,
-    draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
-    draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
-    frame_count, height, highlight, image, image_size, is_recording_gif, line, log, mouse_pressed,
-    mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif,
-    save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap, stroke_weight, time,
+    background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
+    dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+    draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
+    draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
+    highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y,
+    no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif, save_gif_to, scale,
+    scale_uniform, size, square, stroke, stroke_cap, stroke_weight, texture_to_canvas, time,
     translate, width, with_context, zoom,
 };
 pub use buffer::{
-    Buffer, BufferElement, BufferElementKind, BufferStageVisibility, HostBuffer, MAX_BUFFERS_PER_CONTEXT,
-    MAX_BUFFERS_PER_SHADER, MAX_BUFFER_BYTES, MAX_TOTAL_BUFFER_BYTES,
+    Buffer, BufferElement, BufferElementKind, BufferStageVisibility, HostBuffer,
+    MAX_BUFFERS_PER_CONTEXT, MAX_BUFFERS_PER_SHADER, MAX_BUFFER_BYTES, MAX_TOTAL_BUFFER_BYTES,
 };
 pub use color::{HighlightColor, StrokeCap};
 pub use context::Context;
@@ -47,7 +49,11 @@ pub use random::{next_seed, random, random_max, random_range, random_unit, seed_
 pub use shader::{
     pixel_to_clip, validate_compute_wgsl, validate_render_wgsl, validate_render_wgsl_with_buffers,
     validate_wgsl, ComputeShader, DispatchDims, PixelShader, PrimitiveTopology, RenderShader,
-    ShaderError, UniformValue,
+    ShaderError, UniformValue, VertexMode,
+};
+pub use texture::{
+    GpuTexture, HostTexture, Texture, TextureBinding, MAX_TEXTURES_PER_CONTEXT,
+    MAX_TEXTURES_PER_SHADER, MAX_TEXTURE_DIM,
 };
 pub use values::{
     Float, Float2, Float2x2, Float3, Float3x3, Float4, Float4x4, Matrix2, Matrix3, Matrix4, Vec2,
@@ -57,13 +63,14 @@ pub use values::{
 /// Convenience import for sketches: `use hipparchia_core::prelude::*;`
 pub mod prelude {
     pub use crate::api::{
-        background, circle, dispatch, dispatch_2d, dispatch_3d, dither, draw_lines,
-        draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
-        draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit,
-        fill, frame_count, height, highlight, image, image_size, is_recording_gif, line, log,
-        mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, rect, rect_mode,
-        rotate, save_gif, save_gif_to, scale, scale_uniform, size, square, stroke, stroke_cap,
-        stroke_weight, time, translate, width, zoom,
+        background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, dispatch,
+        dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+        draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
+        draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
+        highlight, image, image_size, is_recording_gif, line, log, mouse_pressed, mouse_x, mouse_y,
+        no_fill, no_stroke, pop, progress, push, rect, rect_mode, rotate, save_gif, save_gif_to,
+        scale, scale_uniform, size, square, stroke, stroke_cap, stroke_weight, texture_to_canvas,
+        time, translate, width, zoom,
     };
     pub use crate::buffer::{Buffer, BufferElement};
     pub use crate::color::{HighlightColor, StrokeCap};
@@ -75,6 +82,7 @@ pub mod prelude {
     pub use crate::modes::{EllipseMode, RectMode};
     pub use crate::random::{random, random_max, random_range, random_unit};
     pub use crate::shader::{ComputeShader, PixelShader, RenderShader, UniformValue};
+    pub use crate::texture::Texture;
     pub use crate::values::{
         Float, Float2, Float2x2, Float3, Float3x3, Float4, Float4x4, Matrix2, Matrix3, Matrix4,
         Vec2, Vec3, Vec4,
@@ -131,8 +139,13 @@ pub fn run_headless<S: Sketch + 'static>(
     h.apply_pending_size();
     // if the sketch did not start a recording in setup, use the defaults
     if !h.is_recording_gif() {
-        h.save_gif_to(default_path, default_fps, default_frames, GifMode::EveryFrame)
-            .map_err(|e| e.to_string())?;
+        h.save_gif_to(
+            default_path,
+            default_fps,
+            default_frames,
+            GifMode::EveryFrame,
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     // rendering/export always happens at the canvas size (max MAX_SIZE),
@@ -155,6 +168,7 @@ pub fn run_headless<S: Sketch + 'static>(
             &frame,
             h.images(),
             h.buffers(),
+            h.textures(),
         )?;
         let path = h.gif_path().unwrap_or_default();
         if h.record_gif_frame(cw, ch, &rgba) {

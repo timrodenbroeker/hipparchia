@@ -7,9 +7,9 @@
 //! render between fills and strokes, transformed by the current matrix like
 //! any other shape.
 
+use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Component, PathBuf};
-use std::path::Path;
 
 use crate::context::Context;
 
@@ -58,7 +58,13 @@ pub(crate) fn image_sampler_descriptor() -> wgpu::SamplerDescriptor<'static> {
     }
 }
 
-fn upload_gpu_image(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> GpuImage {
+fn upload_gpu_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> GpuImage {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hipparchia-image"),
         size: wgpu::Extent3d {
@@ -251,12 +257,14 @@ impl Context {
 
     /// Decode + upload the image at `path` (once per path) and return its
     /// cache index. Called from `take_commands` when rendering.
-    fn ensure_image(&mut self, path: &str) -> Option<usize> {
+    pub(crate) fn ensure_image(&mut self, path: &str) -> Option<usize> {
         if let Some(&i) = self.image_paths.get(path) {
             if self.images[i].gpu.is_none() {
                 if let Some((device, queue)) = &self.gpu {
                     let img = &mut self.images[i];
-                    img.gpu = Some(upload_gpu_image(device, queue, img.width, img.height, &img.rgba));
+                    img.gpu = Some(upload_gpu_image(
+                        device, queue, img.width, img.height, &img.rgba,
+                    ));
                 }
             }
             return Some(i);
@@ -268,8 +276,9 @@ impl Context {
                     if self.images[i].gpu.is_none() {
                         if let Some((device, queue)) = &self.gpu {
                             let img = &mut self.images[i];
-                            img.gpu =
-                                Some(upload_gpu_image(device, queue, img.width, img.height, &img.rgba));
+                            img.gpu = Some(upload_gpu_image(
+                                device, queue, img.width, img.height, &img.rgba,
+                            ));
                         }
                     }
                     return Some(i);
@@ -314,7 +323,10 @@ impl Context {
         self.resolve_image_draws_vec(draws)
     }
 
-    pub(crate) fn resolve_image_draws_vec(&mut self, draws: Vec<ImageDraw>) -> Vec<ResolvedImageDraw> {
+    pub(crate) fn resolve_image_draws_vec(
+        &mut self,
+        draws: Vec<ImageDraw>,
+    ) -> Vec<ResolvedImageDraw> {
         let mut out = Vec::with_capacity(draws.len());
         for d in draws {
             if let Some(i) = self.ensure_image(&d.path) {
@@ -337,10 +349,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "hipparchia-img-test-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hipparchia-img-test-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.png");
         let mut buf = image::RgbaImage::new(4, 4);

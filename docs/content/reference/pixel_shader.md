@@ -49,8 +49,8 @@ sketch!(Vignette);
 |---|---|---|
 | `PixelShader::new` | `PixelShader::new(source: impl Into<String>) -> PixelShader` | Compile and validate WGSL source defining `fn shade(uv: vec2f, color: vec4f) -> vec4f`. |
 | `PixelShader::default` | `PixelShader::default() -> PixelShader` | Empty pass-through placeholder (handy for `#[derive(Default)]` sketch fields initialized in `setup`). |
-| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, or `[f32; 4]`) with its initial value; exposed as `u.<name>`. |
-| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value (`f32`, `[f32; 2]`, or `[f32; 4]`). |
+| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, `[f32; 4]`, `Float*`, `Matrix*`, or `&Texture`); numeric/matrix values are exposed as `u.<name>`, textures as `<name>` + `<name>_sampler`. |
+| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value or rebind a declared `&Texture`. |
 | `draw_shader` | `draw_shader(&shader)` | Apply `shader` to everything drawn so far in the current frame. Shapes drawn afterwards land on top; multiple calls chain in order. |
 | `time` | `time() -> f32` | Elapsed sketch time in seconds (matches `u.time`). |
 | `progress` | `progress() -> f32` | Normalized loop progress in `[0.0, 1.0)` over `dur()` frames (matches `u.progress`). |
@@ -99,6 +99,20 @@ no import or opt-in call. Unused functions are stripped by the WGSL compiler.
 | Signature | Description |
 |---|---|
 | `canvas(uv: vec2f) -> vec4f` | Sample the current canvas framebuffer at normalized coordinates `uv` (`(0, 0)` top-left to `(1, 1)` bottom-right); safe inside non-uniform control flow. |
+
+### Texture sampling
+
+Available in `PixelShader`, `RenderShader`, and `ComputeShader` for any [`Texture`](../texture/) bound with `.uniform(name, &tex)` (or `.texture` / `.texture_read` on `ComputeShader`).
+
+| Signature | Description |
+|---|---|
+| `tex_sample(t: texture_2d<f32>, s: sampler, uv: vec2f) -> vec4f` | Sample a bound `Texture` at normalized UV `(0..1, 0..1)` using its configured nearest/linear and clamp/repeat settings; safe in all stages and branches. |
+| `tex_load(t: texture_2d<f32>, coord: vec2u) -> vec4f` | Load one texel from a bound `Texture` at integer pixel coordinates (clamped to texture bounds). |
+| `tex_gray(texel: vec4f) -> f32` | Extract the 128-level greyscale value in `[0.0, 1.0]` from a sampled or loaded texel. |
+| `tex_is_highlight(texel: vec4f) -> bool` | Return `true` when a sampled or loaded texel belongs to the highlight layer. |
+| `tex_alpha(texel: vec4f) -> f32` | Extract the alpha value in `[0.0, 1.0]` from a sampled or loaded texel. |
+| `tex_size(t: texture_2d<f32>) -> vec2f` | Return the bound texture's `(width, height)` in pixels. |
+| `tex_pixel(gray: f32, highlighted: bool) -> vec4f` | Pack a 128-level quantized grey value and highlight flag into Hipparchia's texture pixel format. |
 
 ### Per-cell hash (random in `[0, 1]`)
 

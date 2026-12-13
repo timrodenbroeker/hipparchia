@@ -240,6 +240,15 @@ export const RUST_ITEMS = [
         "category": "Prelude"
     },
     {
+        "label": "Texture",
+        "insert": "Texture",
+        "kind": "struct",
+        "signature": "struct Texture",
+        "doc": "Handle to a host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha.",
+        "details": "Host-owned 2D GPU texture carrying 128-level grey values, highlight flags, and alpha for use in shaders.",
+        "category": "Post-processing"
+    },
+    {
         "label": "Thing",
         "insert": "Thing",
         "kind": "trait",
@@ -262,7 +271,7 @@ export const RUST_ITEMS = [
         "insert": "UniformValue",
         "kind": "enum",
         "signature": "enum UniformValue",
-        "doc": "Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`, `mat3x3f`, or `mat4x4f`).",
+        "doc": "Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`, `mat3x3f`, `mat4x4f`, or a read-only `Texture` binding).",
         "details": "",
         "category": "Prelude"
     },
@@ -303,6 +312,24 @@ export const RUST_ITEMS = [
         "category": "Color & style"
     },
     {
+        "label": "canvas_to_texture",
+        "insert": "canvas_to_texture",
+        "kind": "fn",
+        "signature": "fn canvas_to_texture() -> Texture",
+        "doc": "Copy the current canvas (128-level grey + highlight layer) in draw order into one reusable internal `Texture` and return its handle.",
+        "details": "Copy the current canvas (grey + highlight layer) in draw order into one reusable internal Texture.",
+        "category": "Post-processing"
+    },
+    {
+        "label": "canvas_to_texture_new",
+        "insert": "canvas_to_texture_new",
+        "kind": "fn",
+        "signature": "fn canvas_to_texture_new() -> Texture",
+        "doc": "Copy the current canvas (128-level grey + highlight layer) in draw order into a freshly allocated `Texture`.",
+        "details": "Copy the current canvas (grey + highlight layer) in draw order into a freshly allocated Texture.",
+        "category": "Post-processing"
+    },
+    {
         "label": "circle",
         "insert": "circle",
         "kind": "fn",
@@ -310,6 +337,15 @@ export const RUST_ITEMS = [
         "doc": "Draw a circle with diameter `d` under the current `EllipseMode`.",
         "details": "Draw a circle - shorthand for ellipse(x, y, d, d). Follows the current ellipse_mode (default EllipseMode::Center: (x, y) = center, d = diameter).\nArguments:\n  x: f32 - center x\n  y: f32 - center y\n  d: f32 - diameter",
         "category": "Shapes"
+    },
+    {
+        "label": "clear_depth",
+        "insert": "clear_depth",
+        "kind": "fn",
+        "signature": "fn clear_depth()",
+        "doc": "Clear the 3D depth buffer mid-frame for clip-space `RenderShader` draws.",
+        "details": "Clear the 3D depth buffer mid-frame for clip-space RenderShader draws.",
+        "category": "Post-processing"
     },
     {
         "label": "cos",
@@ -814,6 +850,15 @@ export const RUST_ITEMS = [
         "doc": "Tangent of `x` degrees.",
         "details": "Tangent of x degrees.\nArguments:\n  x: f32 - degrees",
         "category": "Math"
+    },
+    {
+        "label": "texture_to_canvas",
+        "insert": "texture_to_canvas",
+        "kind": "fn",
+        "signature": "fn texture_to_canvas(texture: &Texture)",
+        "doc": "Copy `texture` onto the canvas in exact draw order, restoring both 128-level grey values and the highlight layer.",
+        "details": "Copy a Texture onto the canvas in draw order, restoring both 128-level grey and highlight pixels.\nArguments:\n  texture: &Texture - Texture to copy onto the canvas (grey + highlight layer).",
+        "category": "Post-processing"
     },
     {
         "label": "time",
@@ -1484,6 +1529,36 @@ export const RUST_PATH_ITEMS = [
         "category": "Enum"
     },
     {
+        "owner": "Texture",
+        "label": "default",
+        "insert": "default",
+        "kind": "fn",
+        "signature": "Texture::default() -> Texture",
+        "doc": "Empty placeholder GPU texture (for #[derive(Default)] sketch fields).",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "from_image",
+        "insert": "from_image",
+        "kind": "fn",
+        "signature": "Texture::from_image(path: &str) -> Self",
+        "doc": "Create a GPU texture from an image file (PNG, JPEG, GIF, WebP, BMP), converted to Hipparchia's 128-level greyscale with alpha preserved.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "new",
+        "insert": "new",
+        "kind": "fn",
+        "signature": "Texture::new(width: u32, height: u32) -> Self",
+        "doc": "Allocate a blank opaque-black GPU texture of `width` × `height` pixels (up to `512 × 512`).",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
         "owner": "UniformValue",
         "label": "Float",
         "insert": "Float",
@@ -1519,6 +1594,16 @@ export const RUST_PATH_ITEMS = [
         "insert": "Mat4",
         "kind": "variant",
         "signature": "UniformValue::Mat4([[f32; 4]; 4])",
+        "doc": "Variant of UniformValue.",
+        "details": "",
+        "category": "Enum"
+    },
+    {
+        "owner": "UniformValue",
+        "label": "Texture",
+        "insert": "Texture",
+        "kind": "variant",
+        "signature": "UniformValue::Texture(Texture)",
         "doc": "Variant of UniformValue.",
         "details": "",
         "category": "Enum"
@@ -1622,6 +1707,36 @@ export const RUST_METHOD_ITEMS = [
         "kind": "method",
         "signature": "fn set_buffer(&mut self, name: &str, buf: &Buffer)",
         "doc": "Swap a previously declared buffer binding to another `Buffer` of the same element type, preserving its access mode without recompiling.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "ComputeShader",
+        "label": "set_texture",
+        "insert": "set_texture",
+        "kind": "method",
+        "signature": "fn set_texture(&mut self, name: &str, tex: &Texture)",
+        "doc": "Swap a previously declared texture binding to another `Texture`, preserving its read-only / read-write access mode without recompiling.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "ComputeShader",
+        "label": "texture",
+        "insert": "texture",
+        "kind": "method",
+        "signature": "fn texture(self, name: impl Into<String>, tex: &Texture) -> Self",
+        "doc": "Bind a GPU `Texture` read-write (exposing `<name>`, `<name>_sampler` for reading and `<name>_out` for `tex_write`) and return `self` for builder chaining.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "ComputeShader",
+        "label": "texture_read",
+        "insert": "texture_read",
+        "kind": "method",
+        "signature": "fn texture_read(self, name: impl Into<String>, tex: &Texture) -> Self",
+        "doc": "Bind a GPU `Texture` read-only (exposing `<name>` and `<name>_sampler`) and return `self` for builder chaining.",
         "details": "",
         "category": "Post-processing"
     },
@@ -2044,6 +2159,76 @@ export const RUST_METHOD_ITEMS = [
         "doc": "",
         "details": "",
         "category": "Sketch"
+    },
+    {
+        "owner": "Texture",
+        "label": "clamp",
+        "insert": "clamp",
+        "kind": "method",
+        "signature": "fn clamp(mut self) -> Self",
+        "doc": "Clamp UVs outside `[0, 1]` to the edge when sampled in WGSL (the default).",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "height",
+        "insert": "height",
+        "kind": "method",
+        "signature": "fn height(&self) -> u32",
+        "doc": "Texture height in pixels (`0` for `Texture::default` or failed allocations).",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "is_empty",
+        "insert": "is_empty",
+        "kind": "method",
+        "signature": "fn is_empty(&self) -> bool",
+        "doc": "Whether this handle is an empty placeholder texture.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "linear",
+        "insert": "linear",
+        "kind": "method",
+        "signature": "fn linear(mut self) -> Self",
+        "doc": "Use linear filtering when this texture is sampled in WGSL.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "nearest",
+        "insert": "nearest",
+        "kind": "method",
+        "signature": "fn nearest(mut self) -> Self",
+        "doc": "Use nearest-neighbor filtering when this texture is sampled in WGSL (the default).",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "repeat",
+        "insert": "repeat",
+        "kind": "method",
+        "signature": "fn repeat(mut self) -> Self",
+        "doc": "Repeat (tile) UVs outside `[0, 1]` when this texture is sampled in WGSL.",
+        "details": "",
+        "category": "Post-processing"
+    },
+    {
+        "owner": "Texture",
+        "label": "width",
+        "insert": "width",
+        "kind": "method",
+        "signature": "fn width(&self) -> u32",
+        "doc": "Texture width in pixels (`0` for `Texture::default` or failed allocations).",
+        "details": "",
+        "category": "Post-processing"
     },
     {
         "owner": "Thing",
@@ -2706,6 +2891,69 @@ export const WGSL_ITEMS = [
         "doc": "Finite domain repetition clamped to cell indices `-limit..=limit` per axis (`0.0` disables an axis).",
         "details": "",
         "category": "WGSL SDF space"
+    },
+    {
+        "label": "tex_sample",
+        "insert": "tex_sample",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_sample(t: texture_2d<f32>, s: sampler, uv: vec2f) -> vec4f",
+        "doc": "Sample a bound `Texture` at normalized UV `(0..1, 0..1)` using its configured nearest/linear and clamp/repeat settings; safe in all stages and branches.",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_load",
+        "insert": "tex_load",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_load(t: texture_2d<f32>, coord: vec2u) -> vec4f",
+        "doc": "Load one texel from a bound `Texture` at integer pixel coordinates (clamped to texture bounds).",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_gray",
+        "insert": "tex_gray",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_gray(texel: vec4f) -> f32",
+        "doc": "Extract the 128-level greyscale value in `[0.0, 1.0]` from a sampled or loaded texel.",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_is_highlight",
+        "insert": "tex_is_highlight",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_is_highlight(texel: vec4f) -> bool",
+        "doc": "Return `true` when a sampled or loaded texel belongs to the highlight layer.",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_alpha",
+        "insert": "tex_alpha",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_alpha(texel: vec4f) -> f32",
+        "doc": "Extract the alpha value in `[0.0, 1.0]` from a sampled or loaded texel.",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_size",
+        "insert": "tex_size",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_size(t: texture_2d<f32>) -> vec2f",
+        "doc": "Return the bound texture's `(width, height)` in pixels.",
+        "details": "",
+        "category": "WGSL texture"
+    },
+    {
+        "label": "tex_pixel",
+        "insert": "tex_pixel",
+        "kind": "wgsl_fn",
+        "signature": "fn tex_pixel(gray: f32, highlighted: bool) -> vec4f",
+        "doc": "Pack a 128-level quantized grey value and highlight flag into Hipparchia's texture pixel format.",
+        "details": "",
+        "category": "WGSL texture"
     },
     {
         "label": "f32",

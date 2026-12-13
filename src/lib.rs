@@ -43,18 +43,19 @@ mod app;
 mod blit;
 
 pub use hipparchia_core::{
-    background, circle, cos, dispatch, dispatch_2d, dispatch_3d, dither, draw_lines,
-    draw_lines_instanced, draw_points, draw_points_instanced, draw_quads, draw_quads_instanced,
-    draw_shader, draw_triangles, draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill,
-    frame_count, height, highlight, image, image_size, is_recording_gif, line, list, log, map,
-    mouse_pressed, mouse_x, mouse_y, no_fill, no_stroke, pop, progress, push, random, random_max,
-    random_range, random_unit, rect, rect_mode, rotate, run_headless, save_gif, save_gif_to, scale,
-    scale_uniform, sin, size, square, stroke, stroke_cap, stroke_weight, tan, time, translate,
-    update_and_draw, width, zoom, Buffer, BufferElement, ComputeShader, DitherAlgorithm,
-    EllipseMode, Float, Float2, Float2x2, Float3, Float3x3, Float4, Float4x4, GifMode,
-    HighlightColor, List, ListExt, Matrix2, Matrix3, Matrix4, PixelShader, RectMode, RenderShader,
-    ShaderError, Sketch, StrokeCap, Thing, ThingListExt, UniformValue, Vec2, Vec3, Vec4,
-    GRAY_LEVELS, MAX_SIZE,
+    background, canvas_to_texture, canvas_to_texture_new, circle, clear_depth, cos, dispatch,
+    dispatch_2d, dispatch_3d, dither, draw_lines, draw_lines_instanced, draw_points,
+    draw_points_instanced, draw_quads, draw_quads_instanced, draw_shader, draw_triangles,
+    draw_triangles_instanced, dur, ellipse, ellipse_mode, exit, fill, frame_count, height,
+    highlight, image, image_size, is_recording_gif, line, list, log, map, mouse_pressed, mouse_x,
+    mouse_y, no_fill, no_stroke, pop, progress, push, random, random_max, random_range,
+    random_unit, rect, rect_mode, rotate, run_headless, save_gif, save_gif_to, scale,
+    scale_uniform, sin, size, square, stroke, stroke_cap, stroke_weight, tan, texture_to_canvas,
+    time, translate, update_and_draw, width, zoom, Buffer, BufferElement, ComputeShader,
+    DitherAlgorithm, EllipseMode, Float, Float2, Float2x2, Float3, Float3x3, Float4, Float4x4,
+    GifMode, HighlightColor, List, ListExt, Matrix2, Matrix3, Matrix4, PixelShader, RectMode,
+    RenderShader, ShaderError, Sketch, StrokeCap, Texture, Thing, ThingListExt, UniformValue, Vec2,
+    Vec3, Vec4, GRAY_LEVELS, MAX_SIZE,
 };
 
 /// Generate `fn main()` for a Hipparchia sketch.

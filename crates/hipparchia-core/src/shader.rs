@@ -12,7 +12,9 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::buffer::BufferStageVisibility;
 use crate::context::Context;
+use crate::texture::{validate_texture_slots, ShaderTextureSlot, Texture, TextureBinding};
 use crate::values::{Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4};
 
 pub use crate::shader_compute::{
@@ -21,7 +23,7 @@ pub use crate::shader_compute::{
 };
 pub use crate::shader_render::{
     pixel_to_clip, validate_render_wgsl, validate_render_wgsl_with_buffers, PrimitiveTopology,
-    RenderShader, RenderShaderDraw, MAX_DRAW_INSTANCES, MAX_DRAW_TOTAL_VERTICES,
+    RenderShader, RenderShaderDraw, VertexMode, MAX_DRAW_INSTANCES, MAX_DRAW_TOTAL_VERTICES,
     MAX_DRAW_VERTICES, MAX_FRAME_VERTICES, MAX_GPU_PASSES_PER_FRAME, MAX_VARYING_FIELDS,
 };
 
@@ -115,6 +117,14 @@ pub const BUILTIN_HELPER_NAMES: &[&str] = &[
     "sdf_mirror",
     "sdf_repeat",
     "sdf_repeat_limited",
+    // Texture sampling & channel helpers
+    "tex_sample",
+    "tex_load",
+    "tex_gray",
+    "tex_is_highlight",
+    "tex_alpha",
+    "tex_size",
+    "tex_pixel",
 ];
 
 /// Built-in WGSL helper function names from `shader_lib.wgsl` (shared across
@@ -182,10 +192,14 @@ pub(crate) enum ShaderLimitKind {
     BufferWriteEmpty,
     BufferAliasing,
     BufferUnbound,
+    TextureSize,
+    TextureCount,
+    TextureUnbound,
+    TextureAliasing,
 }
 
 /// Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`,
-/// `mat3x3f`, or `mat4x4f`).
+/// `mat3x3f`, `mat4x4f`, or a read-only [`Texture`] binding).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UniformValue {
     /// WGSL `f32`
@@ -202,6 +216,8 @@ pub enum UniformValue {
     Mat3([[f32; 3]; 3]),
     /// WGSL `mat4x4f` (column-major)
     Mat4([[f32; 4]; 4]),
+    /// Bound 2D texture handle (exposed as `<name>: texture_2d<f32>` + `<name>_sampler: sampler`)
+    Texture(Texture),
 }
 
 impl UniformValue {
@@ -215,6 +231,7 @@ impl UniformValue {
             UniformValue::Mat2(_) => "mat2x2f",
             UniformValue::Mat3(_) => "mat3x3f",
             UniformValue::Mat4(_) => "mat4x4f",
+            UniformValue::Texture(_) => "texture_2d<f32>",
         }
     }
 
@@ -228,6 +245,7 @@ impl UniformValue {
             UniformValue::Mat2(_) => 8,
             UniformValue::Mat3(_) => 16,
             UniformValue::Mat4(_) => 16,
+            UniformValue::Texture(_) => 4,
         }
     }
 
@@ -241,6 +259,7 @@ impl UniformValue {
             UniformValue::Mat2(_) => 16,
             UniformValue::Mat3(_) => 48,
             UniformValue::Mat4(_) => 64,
+            UniformValue::Texture(_) => 0,
         }
     }
 
@@ -255,6 +274,7 @@ impl UniformValue {
                 | (UniformValue::Mat2(_), UniformValue::Mat2(_))
                 | (UniformValue::Mat3(_), UniformValue::Mat3(_))
                 | (UniformValue::Mat4(_), UniformValue::Mat4(_))
+                | (UniformValue::Texture(_), UniformValue::Texture(_))
         )
     }
 
@@ -276,9 +296,10 @@ impl UniformValue {
             UniformValue::Vec2([x, y]) => (1, x, y, 0.0, 0.0),
             UniformValue::Vec4([x, y, z, w]) => (2, x, y, z, w),
             UniformValue::Vec3([x, y, z]) => (3, x, y, z, 0.0),
-            UniformValue::Mat2(_) | UniformValue::Mat3(_) | UniformValue::Mat4(_) => {
-                (self.kind_id(), 0.0, 0.0, 0.0, 0.0)
-            }
+            UniformValue::Mat2(_)
+            | UniformValue::Mat3(_)
+            | UniformValue::Mat4(_)
+            | UniformValue::Texture(_) => (self.kind_id(), 0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -292,6 +313,7 @@ impl UniformValue {
             UniformValue::Mat2(_) => 4,
             UniformValue::Mat3(_) => 5,
             UniformValue::Mat4(_) => 6,
+            UniformValue::Texture(_) => 7,
         }
     }
 
@@ -337,6 +359,9 @@ impl UniformValue {
                     }
                 }
             }
+            UniformValue::Texture(tex) => {
+                out.extend_from_slice(&tex.to_abi_bytes());
+            }
         }
         (self.kind_id(), out)
     }
@@ -377,6 +402,7 @@ impl UniformValue {
                 [read_f32(8)?, read_f32(9)?, read_f32(10)?, read_f32(11)?],
                 [read_f32(12)?, read_f32(13)?, read_f32(14)?, read_f32(15)?],
             ])),
+            7 if bytes.len() == 16 => Some(UniformValue::Texture(Texture::from_abi_bytes(bytes)?)),
             _ => None,
         }
     }
@@ -445,6 +471,12 @@ impl From<Matrix3> for UniformValue {
 impl From<Matrix4> for UniformValue {
     fn from(v: Matrix4) -> Self {
         UniformValue::Mat4(v.to_cols_array_2d())
+    }
+}
+
+impl From<&Texture> for UniformValue {
+    fn from(v: &Texture) -> Self {
+        UniformValue::Texture(*v)
     }
 }
 
@@ -522,6 +554,8 @@ pub struct ShaderDraw {
     pub key: ShaderCacheKey,
     pub wgsl: String,
     pub uniform_bytes: Vec<u8>,
+    /// Bound read-only user textures (`@group(1)`).
+    pub textures: Vec<TextureBinding>,
 }
 
 /// A custom WGSL fragment shader that processes the current canvas framebuffer.
@@ -544,6 +578,7 @@ pub struct PixelShader {
     schema_version: u64,
     source: String,
     uniforms: Vec<(String, UniformValue)>,
+    textures: Vec<ShaderTextureSlot>,
     validation: Result<WrappedWgsl, ShaderError>,
     empty: bool,
 }
@@ -558,6 +593,7 @@ impl Default for PixelShader {
             schema_version: 0,
             source: String::new(),
             uniforms: Vec::new(),
+            textures: Vec::new(),
             validation: Ok(WrappedWgsl {
                 code: String::new(),
                 user_byte_start: 0,
@@ -584,6 +620,7 @@ impl PixelShader {
             schema_version: 1,
             source: source.into(),
             uniforms: Vec::new(),
+            textures: Vec::new(),
             validation: Err(ShaderError {
                 kind: ShaderKind::Pixel,
                 message: "uninitialized".to_string(),
@@ -597,22 +634,43 @@ impl PixelShader {
         shader
     }
 
-    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`, or
-    /// `[f32; 4]`) and return `self` for builder chaining.
+    /// Declare a custom uniform with its initial value (`f32`, `[f32; 2]`,
+    /// `[f32; 4]`, `Float*`, `Matrix*`, or `&Texture`) and return `self` for
+    /// builder chaining.
     ///
-    /// Inside WGSL, access the uniform as `u.<name>`.
+    /// Numeric/matrix uniforms are accessed as `u.<name>`. Passing a `&Texture`
+    /// exposes `<name>: texture_2d<f32>` and `<name>_sampler: sampler` in WGSL.
     pub fn uniform(mut self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
         self.add_uniform(name, value);
         self
     }
 
-    /// Declare (or replace) a custom uniform in place and re-validate the WGSL.
+    /// Declare (or replace) a custom uniform or texture binding in place and
+    /// re-validate the WGSL.
     pub fn add_uniform(&mut self, name: impl Into<String>, value: impl Into<UniformValue>) {
         if self.empty {
             return;
         }
         let name = name.into();
         let value = value.into();
+        if let UniformValue::Texture(tex) = value {
+            if let Some(slot) = self.textures.iter_mut().find(|s| s.name == name) {
+                slot.texture_id = tex.id();
+                slot.linear = tex.is_linear();
+                slot.repeat = tex.is_repeat();
+            } else {
+                self.textures.push(ShaderTextureSlot {
+                    name,
+                    texture_id: tex.id(),
+                    linear: tex.is_linear(),
+                    repeat: tex.is_repeat(),
+                    writable: false,
+                });
+                self.schema_version = self.schema_version.wrapping_add(1);
+                self.revalidate();
+            }
+            return;
+        }
         if let Some((_, existing)) = self.uniforms.iter_mut().find(|(n, _)| n == &name) {
             let kind_changed = !existing.same_kind(value);
             *existing = value;
@@ -627,16 +685,23 @@ impl PixelShader {
         }
     }
 
-    /// Update the value of a previously declared custom uniform.
+    /// Update the value of a previously declared custom uniform or texture binding.
     ///
     /// If `name` was not declared with [`PixelShader::uniform`] or the value's
-    /// type (`f32` / `[f32; 2]` / `[f32; 4]`) does not match its declaration,
-    /// the call is ignored without panicking.
+    /// type does not match its declaration, the call is ignored without panicking.
     pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
         if self.empty {
             return;
         }
         let value = value.into();
+        if let UniformValue::Texture(tex) = value {
+            if let Some(slot) = self.textures.iter_mut().find(|s| s.name == name) {
+                slot.texture_id = tex.id();
+                slot.linear = tex.is_linear();
+                slot.repeat = tex.is_repeat();
+            }
+            return;
+        }
         if let Some((_, existing)) = self.uniforms.iter_mut().find(|(n, _)| n == name) {
             if existing.same_kind(value) {
                 *existing = value;
@@ -690,7 +755,8 @@ impl PixelShader {
     }
 
     fn revalidate(&mut self) {
-        self.validation = wrap_and_validate(&self.source, &self.uniforms);
+        self.validation =
+            wrap_and_validate_with_textures(&self.source, &self.uniforms, &self.textures);
     }
 }
 
@@ -785,6 +851,7 @@ pub(crate) fn pack_uniform_buffer(
                     write_f32(&mut buf, base + 12, col[3]);
                 }
             }
+            UniformValue::Texture(_) => {}
         }
     }
 
@@ -878,7 +945,16 @@ pub(crate) fn validate_uniform_name(name: &str, kind: ShaderKind) -> Result<(), 
 
 /// Build the wrapped WGSL program for `user_source` and `uniforms`, recording
 /// exact byte offsets for error line mapping.
+#[cfg(test)]
 pub(crate) fn wrap_wgsl(user_source: &str, uniforms: &[(String, UniformValue)]) -> WrappedWgsl {
+    wrap_wgsl_with_textures(user_source, uniforms, &[])
+}
+
+pub(crate) fn wrap_wgsl_with_textures(
+    user_source: &str,
+    uniforms: &[(String, UniformValue)],
+    textures: &[ShaderTextureSlot],
+) -> WrappedWgsl {
     let mut code = String::with_capacity(user_source.len() + SHADER_LIB_WGSL.len() + 1024);
     code.push_str("struct _HpUniforms {\n");
     code.push_str("    resolution: vec2f,\n");
@@ -888,6 +964,9 @@ pub(crate) fn wrap_wgsl(user_source: &str, uniforms: &[(String, UniformValue)]) 
     code.push_str("    mouse_pressed: f32,\n");
     code.push_str("    progress: f32,\n");
     for (name, val) in uniforms {
+        if matches!(val, UniformValue::Texture(_)) {
+            continue;
+        }
         code.push_str("    ");
         code.push_str(name);
         code.push_str(": ");
@@ -898,7 +977,20 @@ pub(crate) fn wrap_wgsl(user_source: &str, uniforms: &[(String, UniformValue)]) 
     code.push_str("@group(0) @binding(0) var _hp_tex: texture_2d<f32>;\n");
     code.push_str("@group(0) @binding(1) var _hp_samp: sampler;\n");
     code.push_str("@group(0) @binding(2) var<uniform> u: _HpUniforms;\n");
-    code.push_str("@group(0) @binding(3) var _hp_mask: texture_2d<f32>;\n\n");
+    code.push_str("@group(0) @binding(3) var _hp_mask: texture_2d<f32>;\n");
+    for (idx, tex) in textures.iter().enumerate() {
+        let tb = idx * 2;
+        let sb = tb + 1;
+        code.push_str(&format!(
+            "@group(1) @binding({tb}) var {}: texture_2d<f32>;\n",
+            tex.name
+        ));
+        code.push_str(&format!(
+            "@group(1) @binding({sb}) var {}_sampler: sampler;\n",
+            tex.name
+        ));
+    }
+    code.push('\n');
     code.push_str("fn canvas(uv: vec2f) -> vec4f {\n");
     code.push_str("    return textureSampleLevel(_hp_tex, _hp_samp, uv, 0.0);\n");
     code.push_str("}\n\n");
@@ -958,7 +1050,10 @@ pub(crate) fn wrap_wgsl(user_source: &str, uniforms: &[(String, UniformValue)]) 
 
 /// Convert a byte offset inside `source` into 1-indexed `(line, column)` and an
 /// optional formatted snippet pointing to that column.
-pub(crate) fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usize, Option<String>) {
+pub(crate) fn byte_offset_to_line_col(
+    source: &str,
+    byte_offset: usize,
+) -> (usize, usize, Option<String>) {
     let clamped = byte_offset.min(source.len());
     // Ensure we land on a UTF-8 char boundary.
     let mut offset = clamped;
@@ -1099,9 +1194,7 @@ fn map_span_to_error(
             {
                 "missing required function 'fn shade(uv: vec2f, color: vec4f) -> vec4f'".to_string()
             } else {
-                format!(
-                    "expected 'fn shade(uv: vec2f, color: vec4f) -> vec4f' ({raw_message})"
-                )
+                format!("expected 'fn shade(uv: vec2f, color: vec4f) -> vec4f' ({raw_message})")
             };
             return ShaderError {
                 kind: ShaderKind::Pixel,
@@ -1137,8 +1230,32 @@ pub(crate) fn wrap_and_validate(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
 ) -> Result<WrappedWgsl, ShaderError> {
+    let mut scalar_uniforms = Vec::new();
+    let mut textures = Vec::new();
+    for (name, val) in uniforms {
+        if let UniformValue::Texture(tex) = val {
+            textures.push(ShaderTextureSlot {
+                name: name.clone(),
+                texture_id: tex.id(),
+                linear: tex.is_linear(),
+                repeat: tex.is_repeat(),
+                writable: false,
+            });
+        } else {
+            scalar_uniforms.push((name.clone(), *val));
+        }
+    }
+    wrap_and_validate_with_textures(user_source, &scalar_uniforms, &textures)
+}
+
+pub(crate) fn wrap_and_validate_with_textures(
+    user_source: &str,
+    uniforms: &[(String, UniformValue)],
+    textures: &[ShaderTextureSlot],
+) -> Result<WrappedWgsl, ShaderError> {
     validate_source_length(user_source, ShaderKind::Pixel)?;
     validate_uniforms(uniforms, ShaderKind::Pixel)?;
+    validate_texture_slots(textures, &[], ShaderKind::Pixel)?;
     if let Some((builtin, byte_pos)) = find_builtin_helper_collision(user_source) {
         let (line, col, snippet) = byte_offset_to_line_col(user_source, byte_pos);
         return Err(ShaderError {
@@ -1152,7 +1269,7 @@ pub(crate) fn wrap_and_validate(
         });
     }
 
-    let wrapped = wrap_wgsl(user_source, uniforms);
+    let wrapped = wrap_wgsl_with_textures(user_source, uniforms, textures);
 
     let module = match naga::front::wgsl::parse_str(&wrapped.code) {
         Ok(m) => m,
@@ -1193,8 +1310,8 @@ pub(crate) fn wrap_and_validate(
         let mut best_user_len: Option<usize> = None;
         for (span, _) in err.spans() {
             if let Some(range) = span.to_range() {
-                let in_user = range.start >= wrapped.user_byte_start
-                    && range.start <= wrapped.user_byte_end;
+                let in_user =
+                    range.start >= wrapped.user_byte_start && range.start <= wrapped.user_byte_end;
                 if in_user {
                     let span_len = range.end.saturating_sub(range.start);
                     if best_user_len.is_none_or(|prev| span_len <= prev) {
@@ -1295,6 +1412,40 @@ impl Context {
             }
         };
 
+        // Resolve bound user textures
+        let mut resolved_textures = Vec::with_capacity(shader.textures.len());
+        for slot in &shader.textures {
+            let Some(idx) = slot.texture_id.checked_sub(1).map(|i| i as usize) else {
+                self.report_limit_once(
+                    ShaderLimitKind::TextureUnbound,
+                    key,
+                    format!(
+                        "pixel shader skipped: texture '{}' is empty or uninitialized",
+                        slot.name
+                    ),
+                );
+                return;
+            };
+            if idx >= self.host_textures.len() {
+                self.report_limit_once(
+                    ShaderLimitKind::TextureUnbound,
+                    key,
+                    format!(
+                        "pixel shader skipped: texture '{}' does not exist on this context",
+                        slot.name
+                    ),
+                );
+                return;
+            }
+            resolved_textures.push(TextureBinding {
+                texture_idx: idx,
+                linear: slot.linear,
+                repeat: slot.repeat,
+                writable: false,
+                visibility: BufferStageVisibility::FRAGMENT,
+            });
+        }
+
         if self.frame_gpu_passes >= crate::shader_render::MAX_GPU_PASSES_PER_FRAME {
             self.report_limit_once(
                 ShaderLimitKind::FrameGpuPasses,
@@ -1317,6 +1468,7 @@ impl Context {
                 key,
                 wgsl,
                 uniform_bytes,
+                textures: resolved_textures,
             }));
     }
 
@@ -1387,12 +1539,12 @@ impl Context {
     }
 
     /// Emit a single notice when running on the CPU software fallback and a
-    /// sketch attempts to use WGSL shaders.
+    /// sketch attempts to use WGSL shaders or GPU textures.
     pub fn report_cpu_shader_fallback_once(&mut self) {
         if !self.cpu_shader_notice_emitted {
             self.cpu_shader_notice_emitted = true;
             self.report_diagnostic(
-                "shader notice: WebGPU is unavailable (running on CPU software fallback); WGSL shaders (PixelShader, RenderShader, ComputeShader) are skipped and the canvas is left unchanged."
+                "shader notice: WebGPU is unavailable (running on CPU software fallback); WGSL shaders (PixelShader, RenderShader, ComputeShader) and GPU textures are skipped and the canvas is left unchanged."
                     .to_string(),
             );
         }
@@ -1402,7 +1554,9 @@ impl Context {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::{render_frame_to_rgba, render_frame_to_rgba_cpu, with_test_device, Renderer};
+    use crate::renderer::{
+        render_frame_to_rgba, render_frame_to_rgba_cpu, with_test_device, Renderer,
+    };
 
     const IDENTITY_SRC: &str = r#"
 fn shade(uv: vec2f, color: vec4f) -> vec4f {
@@ -1507,7 +1661,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
         let src = "\nfn shade(uv: vec2f, color: vec4f) -> vec4f {\n    let x = missing_var;\n    return color;\n}\n";
         let shader = PixelShader::new(src);
         let err = shader.error().expect("broken shader must report error");
-        assert_eq!(err.line, Some(3), "error should point to user line 3, got: {err}");
+        assert_eq!(
+            err.line,
+            Some(3),
+            "error should point to user line 3, got: {err}"
+        );
         assert!(err.column.is_some());
         assert!(
             err.to_string().contains("line 3"),
@@ -1518,7 +1676,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
         let syntax_src = "fn shade(uv: vec2f, color: vec4f) -> vec4f {\n    return @@@;\n}\n";
         let syntax_shader = PixelShader::new(syntax_src);
         let err2 = syntax_shader.error().expect("syntax error must fail");
-        assert_eq!(err2.line, Some(2), "syntax error should point to line 2, got: {err2}");
+        assert_eq!(
+            err2.line,
+            Some(2),
+            "syntax error should point to line 2, got: {err2}"
+        );
 
         // Missing shade function
         let missing_src = "fn helper(x: f32) -> f32 { return x; }\n";
@@ -1565,7 +1727,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             let err = shader
                 .error()
                 .unwrap_or_else(|| panic!("expected collision error for '{helper}'"));
-            assert_eq!(err.line, Some(3), "collision for '{helper}' must report line 3: {err}");
+            assert_eq!(
+                err.line,
+                Some(3),
+                "collision for '{helper}' must report line 3: {err}"
+            );
             assert!(
                 err.message.contains("built-in helper") && err.message.contains(helper),
                 "collision message for '{helper}' must name helper and say it collides: {err}"
@@ -1585,7 +1751,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
         let start = std::time::Instant::now();
         let shader = PixelShader::new(IDENTITY_SRC);
         let elapsed = start.elapsed();
-        assert!(shader.is_valid(), "identity shader failed: {:?}", shader.error());
+        assert!(
+            shader.is_valid(),
+            "identity shader failed: {:?}",
+            shader.error()
+        );
 
         // Verify every documented helper name appears as a `fn <name>(` in the wrapped WGSL
         let wrapped = shader.wrapped_wgsl().unwrap();
@@ -1605,12 +1775,29 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
 
     #[test]
     fn uniform_name_validation_rejects_invalid_and_reserved_names() {
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("", 1.0).error().is_some());
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("1bad", 1.0).error().is_some());
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("time", 1.0).error().is_some());
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("progress", 1.0).error().is_some());
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("_hp_x", 1.0).error().is_some());
-        assert!(PixelShader::new(IDENTITY_SRC).uniform("radius", 0.5).is_valid());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("", 1.0)
+            .error()
+            .is_some());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("1bad", 1.0)
+            .error()
+            .is_some());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("time", 1.0)
+            .error()
+            .is_some());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("progress", 1.0)
+            .error()
+            .is_some());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("_hp_x", 1.0)
+            .error()
+            .is_some());
+        assert!(PixelShader::new(IDENTITY_SRC)
+            .uniform("radius", 0.5)
+            .is_valid());
     }
 
     #[test]
@@ -1688,13 +1875,22 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.rect(0.0, 0.0, 16.0, 32.0);
             h.draw_shader(&invert); // left becomes 0, right becomes 127
             h.draw_shader(&scale); // left stays 0, right becomes ~64 (byte ~128)
-            // Drawn AFTER shaders: lands on top untouched (pure white 255)
+                                   // Drawn AFTER shaders: lands on top untouched (pure white 255)
             h.fill(127);
             h.rect(20.0, 4.0, 8.0, 8.0);
 
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
-                .expect("render failed");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("render failed");
 
             let px = |x: u32, y: u32| -> [u8; 4] {
                 let i = ((y * 32 + x) * 4) as usize;
@@ -1706,7 +1902,10 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             let mid = px(24, 24);
             assert_eq!(mid[0], mid[1]);
             assert_eq!(mid[1], mid[2]);
-            assert!((mid[0] as i32 - 128).abs() <= 2, "expected ~128 gray, got {mid:?}");
+            assert!(
+                (mid[0] as i32 - 128).abs() <= 2,
+                "expected ~128 gray, got {mid:?}"
+            );
             // Top-right overlay drawn AFTER shaders: pure white untouched
             assert_eq!(px(24, 8), [255, 255, 255, 255]);
         });
@@ -1737,8 +1936,17 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.rect(0.0, 0.0, 16.0, 32.0);
             h.draw_shader(&flip);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
-                .expect("flip render");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("flip render");
             let left = ((16 * 32 + 4) * 4) as usize;
             let right = ((16 * 32 + 28) * 4) as usize;
             assert_eq!(&rgba[left..left + 4], &[0, 0, 0, 255]);
@@ -1773,8 +1981,17 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&color_shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
-                .expect("uniforms render");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("uniforms render");
             // 0.299 * 127 = 37.973 -> round = 38 -> 38/127 * 255 = 76.299 -> 76
             let p = &rgba[0..4];
             assert_eq!(p[0], p[1]);
@@ -1795,7 +2012,8 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.set_gpu(device.clone(), queue.clone());
             let mut renderer = Renderer::new(device, wgpu::TextureFormat::Rgba8Unorm);
 
-            let broken = PixelShader::new("fn shade(uv: vec2f, color: vec4f) -> vec4f { return nope; }");
+            let broken =
+                PixelShader::new("fn shade(uv: vec2f, color: vec4f) -> vec4f { return nope; }");
             assert!(!broken.is_valid());
 
             for f in 1..=3 {
@@ -1803,13 +2021,26 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
                 h.background(100);
                 h.draw_shader(&broken);
                 let frame = h.take_frame_commands();
-                let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images(), h.buffers())
-                    .expect("render with broken shader must not fail");
+                let rgba = render_frame_to_rgba(
+                    device,
+                    queue,
+                    &mut renderer,
+                    (16, 16),
+                    &frame,
+                    h.images(),
+                    h.buffers(),
+                    h.textures(),
+                )
+                .expect("render with broken shader must not fail");
                 // Canvas still has background(100) (~201)
                 assert!((rgba[0] as i32 - 201).abs() <= 1);
             }
             let logs = h.take_logs();
-            assert_eq!(logs.len(), 1, "broken shader error must only be logged once: {logs:?}");
+            assert_eq!(
+                logs.len(),
+                1,
+                "broken shader error must only be logged once: {logs:?}"
+            );
             assert!(logs[0].contains("line 1"));
         });
     }
@@ -1882,7 +2113,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             }
             "#,
         );
-        assert!(shader.is_valid(), "noise test shader invalid: {:?}", shader.error());
+        assert!(
+            shader.is_valid(),
+            "noise test shader invalid: {:?}",
+            shader.error()
+        );
 
         with_test_device(|device, queue| {
             let mut h = Context::new(32, 32);
@@ -1892,10 +2127,23 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
-                .expect("noise helper render");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("noise helper render");
             for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                assert_eq!(px, &[255, 255, 255, 255], "noise/hash/loop invariant failed at pixel {i}");
+                assert_eq!(
+                    px,
+                    &[255, 255, 255, 255],
+                    "noise/hash/loop invariant failed at pixel {i}"
+                );
             }
 
             // Also confirm simplex_loop2d actually varies spatially and across progress
@@ -1906,20 +2154,56 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.frame_count = 1; // progress = 0.0
             h.draw_shader(&vis);
             let f0 = h.take_frame_commands();
-            let r0 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f0, h.images(), h.buffers()).unwrap();
+            let r0 = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &f0,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .unwrap();
 
             h.frame_count = 2; // progress = 0.25
             h.draw_shader(&vis);
             let f1 = h.take_frame_commands();
-            let r1 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f1, h.images(), h.buffers()).unwrap();
+            let r1 = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &f1,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .unwrap();
 
             h.frame_count = 5; // progress = 0.0 again (wraps modulo dur)
             h.draw_shader(&vis);
             let f4 = h.take_frame_commands();
-            let r4 = render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &f4, h.images(), h.buffers()).unwrap();
+            let r4 = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (32, 32),
+                &f4,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .unwrap();
 
-            assert_ne!(r0, r1, "looping fbm should animate between progress 0.0 and 0.25");
-            assert_eq!(r0, r4, "looping fbm must match identically after one full dur cycle");
+            assert_ne!(
+                r0, r1,
+                "looping fbm should animate between progress 0.0 and 0.25"
+            );
+            assert_eq!(
+                r0, r4,
+                "looping fbm must match identically after one full dur cycle"
+            );
         });
     }
 
@@ -2041,7 +2325,11 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             }
             "#,
         );
-        assert!(shader.is_valid(), "sdf/math test shader invalid: {:?}", shader.error());
+        assert!(
+            shader.is_valid(),
+            "sdf/math test shader invalid: {:?}",
+            shader.error()
+        );
 
         with_test_device(|device, queue| {
             let mut h = Context::new(16, 16);
@@ -2051,10 +2339,23 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.background(0);
             h.draw_shader(&shader);
             let frame = h.take_frame_commands();
-            let rgba = render_frame_to_rgba(device, queue, &mut renderer, (16, 16), &frame, h.images(), h.buffers())
-                .expect("sdf/math helper render");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (16, 16),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("sdf/math helper render");
             for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                assert_eq!(px, &[255, 255, 255, 255], "sdf/math invariant failed at pixel {i}");
+                assert_eq!(
+                    px,
+                    &[255, 255, 255, 255],
+                    "sdf/math invariant failed at pixel {i}"
+                );
             }
         });
     }
@@ -2092,9 +2393,17 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
                 h.rect(18.0, 18.0, 6.0, 6.0);
 
                 let frame = h.take_frame_commands();
-                let rgba =
-                    render_frame_to_rgba(device, queue, &mut renderer, (32, 32), &frame, h.images(), h.buffers())
-                        .expect("shader+highlight render failed");
+                let rgba = render_frame_to_rgba(
+                    device,
+                    queue,
+                    &mut renderer,
+                    (32, 32),
+                    &frame,
+                    h.images(),
+                    h.buffers(),
+                    h.textures(),
+                )
+                .expect("shader+highlight render failed");
 
                 let px = |x: usize, y: usize| -> &[u8] {
                     let i = (y * 32 + x) * 4;
@@ -2145,9 +2454,17 @@ fn shade(uv: vec2f, color: vec4f) -> vec4f {
             h.draw_shader(&zoom2x);
 
             let frame = h.take_frame_commands();
-            let rgba =
-                render_frame_to_rgba(device, queue, &mut renderer, (4, 4), &frame, h.images(), h.buffers())
-                    .expect("nearest canvas() render failed");
+            let rgba = render_frame_to_rgba(
+                device,
+                queue,
+                &mut renderer,
+                (4, 4),
+                &frame,
+                h.images(),
+                h.buffers(),
+                h.textures(),
+            )
+            .expect("nearest canvas() render failed");
 
             let black = [0u8, 0, 0, 255];
             let white = [255u8, 255, 255, 255];

@@ -49,7 +49,11 @@ impl Offscreen {
         let (width, height) = size;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hipparchia-offscreen-target"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -62,15 +66,21 @@ impl Offscreen {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // texture-to-buffer copies require rows padded to 256-byte alignment
-        let bytes_per_row =
-            (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let bytes_per_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hipparchia-readback"),
             size: (bytes_per_row * height) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Offscreen { texture, view, buffer, bytes_per_row, size }
+        Offscreen {
+            texture,
+            view,
+            buffer,
+            bytes_per_row,
+            size,
+        }
     }
 
     /// Canvas dimensions of this offscreen target.
@@ -96,7 +106,11 @@ impl Offscreen {
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
     }
 
@@ -154,7 +168,12 @@ impl Offscreen {
         Ok(self.copy_mapped_pixels(&slice, width, height))
     }
 
-    fn copy_mapped_pixels(&self, slice: &wgpu::BufferSlice<'_>, width: u32, height: u32) -> Vec<u8> {
+    fn copy_mapped_pixels(
+        &self,
+        slice: &wgpu::BufferSlice<'_>,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
         // copy row by row, dropping the 256-byte row padding
         let mapped = slice.get_mapped_range();
         let bpr = self.bytes_per_row as usize;
@@ -181,6 +200,7 @@ pub fn render_frame_to_rgba(
     frame: &FrameCommands,
     image_assets: &[crate::image::Image],
     buffers: &[crate::buffer::HostBuffer],
+    textures: &[crate::texture::HostTexture],
 ) -> Result<Vec<u8>, String> {
     let offscreen = Offscreen::new(device, size);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -196,6 +216,7 @@ pub fn render_frame_to_rgba(
         frame,
         image_assets,
         buffers,
+        textures,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);
@@ -212,6 +233,7 @@ pub async fn render_frame_to_rgba_async(
     frame: &FrameCommands,
     image_assets: &[crate::image::Image],
     buffers: &[crate::buffer::HostBuffer],
+    textures: &[crate::texture::HostTexture],
 ) -> Result<Vec<u8>, String> {
     let offscreen = Offscreen::new(device, size);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -227,6 +249,7 @@ pub async fn render_frame_to_rgba_async(
         frame,
         image_assets,
         buffers,
+        textures,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);
@@ -253,7 +276,16 @@ pub fn render_to_rgba(
         label: Some("hipparchia-offscreen-encoder"),
     });
     renderer.render(
-        device, queue, &mut encoder, &offscreen.view, size, clear, fills, strokes, images, image_assets,
+        device,
+        queue,
+        &mut encoder,
+        &offscreen.view,
+        size,
+        clear,
+        fills,
+        strokes,
+        images,
+        image_assets,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);
@@ -278,7 +310,16 @@ pub async fn render_to_rgba_async(
         label: Some("hipparchia-offscreen-encoder"),
     });
     renderer.render(
-        device, queue, &mut encoder, &offscreen.view, size, clear, fills, strokes, images, image_assets,
+        device,
+        queue,
+        &mut encoder,
+        &offscreen.view,
+        size,
+        clear,
+        fills,
+        strokes,
+        images,
+        image_assets,
     );
     offscreen.encode_copy(&mut encoder);
     queue.submit([encoder.finish()]);

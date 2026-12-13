@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::buffer::HostBuffer;
+use crate::color::HighlightColor;
 use crate::dither::DitherAlgorithm;
 use crate::gif::{GifConfig, GifRecording};
 use crate::modes::{EllipseMode, RectMode};
@@ -19,6 +20,7 @@ use crate::shader::{
     ComputeDispatch, ComputeShader, PixelShader, RenderShader, RenderShaderDraw, ShaderCacheKey,
     ShaderDraw, ShaderLimitKind,
 };
+use crate::texture::HostTexture;
 use crate::transform::{Mat3, IDENTITY};
 use crate::MAX_SIZE;
 
@@ -39,6 +41,15 @@ pub(crate) enum PendingRenderStep {
     BufferWrite {
         buffer_idx: usize,
         bytes: Vec<u8>,
+    },
+    ClearDepth,
+    CanvasToTexture {
+        texture_idx: usize,
+    },
+    TextureToCanvas {
+        texture_idx: usize,
+        linear: bool,
+        repeat: bool,
     },
 }
 
@@ -144,12 +155,18 @@ pub struct Context {
     pub(crate) host_buffers: Vec<HostBuffer>,
     /// Combined byte size of all allocated GPU storage buffers on this context.
     pub(crate) total_buffer_bytes: u64,
+    /// Host-owned 2D GPU textures (1-based handle IDs, lazily materialized).
+    pub(crate) host_textures: Vec<HostTexture>,
+    /// Reusable 1-based texture ID backing `canvas_to_texture()` (allocated once).
+    pub(crate) canvas_snapshot_texture_id: Option<u32>,
     /// Shader errors already reported on this context (prevents per-frame spam).
     pub(crate) reported_shader_errors: HashSet<ShaderCacheKey>,
     /// Runtime shader limit notices already reported on this context (prevents per-frame spam).
     pub(crate) reported_limit_errors: HashSet<(ShaderLimitKind, ShaderCacheKey)>,
     /// Runtime buffer limit/error notices already reported on this context (prevents per-frame spam).
     pub(crate) reported_buffer_errors: HashSet<(ShaderLimitKind, u32)>,
+    /// Runtime texture limit/error notices already reported on this context (prevents per-frame spam).
+    pub(crate) reported_texture_errors: HashSet<(ShaderLimitKind, u32)>,
     /// Number of GPU shader passes recorded so far in the current frame.
     pub(crate) frame_gpu_passes: u32,
     /// Total RenderShader vertex invocations recorded so far in the current frame.
@@ -182,7 +199,7 @@ impl Context {
             fill_is_highlight: false,
             highlight_color: None,
             highlight_color_warned: false,
-            rect_mode: RectMode::Corner, // Processing default
+            rect_mode: RectMode::Corner,       // Processing default
             ellipse_mode: EllipseMode::Center, // Processing default
             pending_size: None,
             clear: wgpu::Color::WHITE,
@@ -212,9 +229,12 @@ impl Context {
             host_compute_shaders: Vec::new(),
             host_buffers: Vec::new(),
             total_buffer_bytes: 0,
+            host_textures: Vec::new(),
+            canvas_snapshot_texture_id: None,
             reported_shader_errors: HashSet::new(),
             reported_limit_errors: HashSet::new(),
             reported_buffer_errors: HashSet::new(),
+            reported_texture_errors: HashSet::new(),
             frame_gpu_passes: 0,
             frame_vertex_invocations: 0,
             frame_compute_invocations: 0,
@@ -271,9 +291,12 @@ impl Context {
             host_compute_shaders: Vec::new(),
             host_buffers: Vec::new(),
             total_buffer_bytes: 0,
+            host_textures: Vec::new(),
+            canvas_snapshot_texture_id: None,
             reported_shader_errors: HashSet::new(),
             reported_limit_errors: HashSet::new(),
             reported_buffer_errors: HashSet::new(),
+            reported_texture_errors: HashSet::new(),
             frame_gpu_passes: 0,
             frame_vertex_invocations: 0,
             frame_compute_invocations: 0,
@@ -497,6 +520,8 @@ impl Context {
         self.clear = wgpu::Color::WHITE;
         self.flush_geometry_step();
         self.materialize_buffers();
+        self.materialize_textures();
+        let highlight_rgba = self.highlight_color.unwrap_or(HighlightColor::Red).rgba();
         let pending = std::mem::take(&mut self.render_steps);
         let mut steps = Vec::with_capacity(pending.len());
         for step in pending {
@@ -519,6 +544,22 @@ impl Context {
                 PendingRenderStep::Compute(dispatch) => steps.push(RenderStep::Compute(dispatch)),
                 PendingRenderStep::BufferWrite { buffer_idx, bytes } => {
                     steps.push(RenderStep::BufferWrite { buffer_idx, bytes });
+                }
+                PendingRenderStep::ClearDepth => steps.push(RenderStep::ClearDepth),
+                PendingRenderStep::CanvasToTexture { texture_idx } => {
+                    steps.push(RenderStep::CanvasToTexture { texture_idx });
+                }
+                PendingRenderStep::TextureToCanvas {
+                    texture_idx,
+                    linear,
+                    repeat,
+                } => {
+                    steps.push(RenderStep::TextureToCanvas {
+                        texture_idx,
+                        linear,
+                        repeat,
+                        highlight_rgba,
+                    });
                 }
             }
         }
@@ -641,9 +682,21 @@ mod tests {
             let i = ((y * 16 + x) * 4) as usize;
             [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
         };
-        assert_eq!(px(0, 0), [255, 255, 255, 255], "top-left rect(0,0,1,1) hits (0,0)");
-        assert_eq!(px(0, 15), [0, 0, 0, 255], "bottom-left stays background (y grows down)");
-        assert_eq!(px(3, 5), [255, 255, 255, 255], "circle at (mouse_x, mouse_y) hits (3,5)");
+        assert_eq!(
+            px(0, 0),
+            [255, 255, 255, 255],
+            "top-left rect(0,0,1,1) hits (0,0)"
+        );
+        assert_eq!(
+            px(0, 15),
+            [0, 0, 0, 255],
+            "bottom-left stays background (y grows down)"
+        );
+        assert_eq!(
+            px(3, 5),
+            [255, 255, 255, 255],
+            "circle at (mouse_x, mouse_y) hits (3,5)"
+        );
         assert_eq!(px(15, 15), [0, 0, 0, 255]);
     }
 

@@ -99,6 +99,10 @@ macro_rules! check_prelude_api {
                 let _: fn(&ComputeShader, u32) = dispatch;
                 let _: fn(&ComputeShader, u32, u32) = dispatch_2d;
                 let _: fn(&ComputeShader, u32, u32, u32) = dispatch_3d;
+                let _: fn() = clear_depth;
+                let _: fn() -> Texture = canvas_to_texture;
+                let _: fn() -> Texture = canvas_to_texture_new;
+                let _: fn(&Texture) = texture_to_canvas;
 
                 // Value types & aliases
                 let f1 = Float::new(1.0) + 2.0;
@@ -141,15 +145,30 @@ macro_rules! check_prelude_api {
                 let _: fn(&[Float4]) -> Buffer = Buffer::from_slice::<Float4>;
                 let _: fn(&Buffer, &[Float4]) = Buffer::write::<Float4>;
 
-                let _ = PixelShader::default();
+                let tex = Texture::default().linear().nearest().repeat().clamp();
+                let _: u32 = tex.width() + tex.height();
+                let _: bool = tex.is_empty();
+                let _: fn(u32, u32) -> Texture = Texture::new;
+                let _: fn(&str) -> Texture = Texture::from_image;
+                let _ = UniformValue::from(&tex);
+
+                let mut ps = PixelShader::default().uniform("prev", &tex);
+                ps.set("prev", &tex);
                 let mut rs = RenderShader::default()
+                    .uniform("tex", &tex)
                     .buffer("p", &buf)
                     .highlight(HighlightColor::Cyan);
+                rs.set("tex", &tex);
                 rs.set_buffer("p", &buf);
                 let mut cs = ComputeShader::default()
+                    .uniform("ro", &tex)
                     .buffer("a", &buf)
-                    .buffer_read("b", &buf);
+                    .buffer_read("b", &buf)
+                    .texture("out_tex", &tex)
+                    .texture_read("in_tex", &tex);
+                cs.set("ro", &tex);
                 cs.set_buffer("a", &buf);
+                cs.set_texture("out_tex", &tex);
                 let _: fn(u16, u64, GifMode) = save_gif;
                 let _: fn(&str, u16, u64, GifMode) -> std::io::Result<()> = save_gif_to;
                 let _: fn() -> bool = is_recording_gif;

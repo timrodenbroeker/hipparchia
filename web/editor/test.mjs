@@ -521,7 +521,7 @@ test("completion_catalogue.rs and completion_catalogue.ts match generator verbat
     "completion_catalogue.ts is out of sync; run `node scripts/generate-completions.mjs`",
   );
 
-  // Spot-check prelude functions, enum variants, methods, 69 WGSL helpers, 6 uniforms
+  // Spot-check prelude functions, enum variants, methods, 76 WGSL helpers, 6 uniforms
   for (const name of ["rect", "fill", "background", "draw_shader", "PixelShader", "list!", "sketch!"]) {
     assert.ok(RUST_ITEMS.some((i) => i.label === name), `missing Rust item ${name}`);
   }
@@ -533,7 +533,7 @@ test("completion_catalogue.rs and completion_catalogue.ts match generator verbat
   assert.ok(RUST_METHOD_ITEMS.some((m) => m.owner === "PixelShader" && m.label === "uniform"));
 
   const wgslHelpers = WGSL_ITEMS.filter((w) => w.kind === "wgsl_fn");
-  assert.equal(wgslHelpers.length, 69, "expected all 69 built-in WGSL helpers");
+  assert.equal(wgslHelpers.length, 76, "expected all 76 built-in WGSL helpers");
   assert.ok(WGSL_ITEMS.some((w) => w.label === "shade" && w.kind === "snippet"));
   assert.equal(WGSL_UNIFORMS.length, 6, "expected 6 built-in u.* uniforms");
 });

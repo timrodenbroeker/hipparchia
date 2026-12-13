@@ -21,6 +21,10 @@ use crate::shader::{
     SHADER_LIB_WGSL,
 };
 use crate::shader_render::MAX_GPU_PASSES_PER_FRAME;
+use crate::texture::{
+    check_compute_texture_aliasing, validate_texture_slots, ShaderTextureSlot, Texture,
+    TextureBinding,
+};
 
 /// Maximum compute invocations (`x * y * z`) per single `dispatch*` call.
 pub const MAX_COMPUTE_INVOCATIONS: u64 = 262_144;
@@ -103,6 +107,7 @@ pub struct ComputeDispatch {
     pub wgsl: String,
     pub uniform_bytes: Vec<u8>,
     pub buffers: Vec<BufferBinding>,
+    pub textures: Vec<TextureBinding>,
     pub dims: DispatchDims,
     pub counts: [u32; 3],
 }
@@ -135,7 +140,9 @@ pub struct ComputeShader {
     source: String,
     uniforms: Vec<(String, UniformValue)>,
     buffers: Vec<ShaderBufferSlot>,
+    textures: Vec<ShaderTextureSlot>,
     buffer_swap_error: Option<ShaderError>,
+    texture_swap_error: Option<ShaderError>,
     validation: Result<WrappedComputeWgsl, ShaderError>,
     empty: bool,
 }
@@ -151,7 +158,9 @@ impl Default for ComputeShader {
             source: String::new(),
             uniforms: Vec::new(),
             buffers: Vec::new(),
+            textures: Vec::new(),
             buffer_swap_error: None,
+            texture_swap_error: None,
             validation: Ok(WrappedComputeWgsl {
                 code: String::new(),
                 user_byte_start: 0,
@@ -167,7 +176,7 @@ impl ComputeShader {
     /// Create a new [`ComputeShader`] from WGSL source defining `fn main(id: vec3u)`.
     ///
     /// Validates the WGSL immediately with `naga` (re-validating as custom
-    /// uniforms and buffers are attached). Never panics on invalid WGSL.
+    /// uniforms, buffers, and textures are attached). Never panics on invalid WGSL.
     pub fn new(source: impl Into<String>) -> Self {
         let mut shader = Self {
             id: NEXT_SHADER_ID.fetch_add(1, Ordering::Relaxed),
@@ -175,7 +184,9 @@ impl ComputeShader {
             source: source.into(),
             uniforms: Vec::new(),
             buffers: Vec::new(),
+            textures: Vec::new(),
             buffer_swap_error: None,
+            texture_swap_error: None,
             validation: Err(ShaderError {
                 kind: ShaderKind::Compute,
                 message: "uninitialized".to_string(),
@@ -189,20 +200,35 @@ impl ComputeShader {
         shader
     }
 
-    /// Declare a custom uniform with its initial value and return `self` for
-    /// builder chaining. Accessed as `u.<name>` in WGSL.
+    /// Declare a custom uniform (numeric, matrix, or read-only `&Texture`) with
+    /// its initial value and return `self` for builder chaining.
+    ///
+    /// Numeric/matrix uniforms are accessed as `u.<name>`. Passing a `&Texture`
+    /// binds it read-only as `<name>: texture_2d<f32>` + `<name>_sampler: sampler`.
     pub fn uniform(mut self, name: impl Into<String>, value: impl Into<UniformValue>) -> Self {
         self.add_uniform(name, value);
         self
     }
 
-    /// Declare (or replace) a custom uniform in place and re-validate the WGSL.
+    /// Declare (or replace) a custom uniform or read-only texture in place and
+    /// re-validate the WGSL.
     pub fn add_uniform(&mut self, name: impl Into<String>, value: impl Into<UniformValue>) {
         if self.empty {
             return;
         }
         let name = name.into();
         let value = value.into();
+        if let UniformValue::Texture(tex) = value {
+            if let Some(slot) = self.textures.iter_mut().find(|s| s.name == name) {
+                slot.texture_id = tex.id();
+                slot.linear = tex.is_linear();
+                slot.repeat = tex.is_repeat();
+                self.texture_swap_error = check_compute_texture_aliasing(&self.textures).err();
+            } else {
+                self.add_texture_with_access(name, &tex, false);
+            }
+            return;
+        }
         if let Some((_, existing)) = self.uniforms.iter_mut().find(|(n, _)| n == &name) {
             let kind_changed = !existing.same_kind(value);
             *existing = value;
@@ -217,12 +243,16 @@ impl ComputeShader {
         }
     }
 
-    /// Update the value of a previously declared custom uniform.
+    /// Update the value of a previously declared custom uniform or texture binding.
     pub fn set(&mut self, name: &str, value: impl Into<UniformValue>) {
         if self.empty {
             return;
         }
         let value = value.into();
+        if let UniformValue::Texture(tex) = value {
+            self.set_texture(name, &tex);
+            return;
+        }
         if let Some((_, existing)) = self.uniforms.iter_mut().find(|(n, _)| n == name) {
             if existing.same_kind(value) {
                 *existing = value;
@@ -284,7 +314,9 @@ impl ComputeShader {
         let Some(idx) = self.buffers.iter().position(|s| s.name == name) else {
             self.buffer_swap_error = Some(ShaderError {
                 kind: ShaderKind::Compute,
-                message: format!("buffer '{name}' was not declared with .buffer() or .buffer_read()"),
+                message: format!(
+                    "buffer '{name}' was not declared with .buffer() or .buffer_read()"
+                ),
                 line: None,
                 column: None,
                 snippet: None,
@@ -309,9 +341,82 @@ impl ComputeShader {
         self.buffer_swap_error = check_compute_buffer_aliasing(&self.buffers).err();
     }
 
+    /// Bind a GPU [`Texture`] read-write (exposing `<name>`, `<name>_sampler` for
+    /// reading the pre-dispatch snapshot and `<name>_out` for `tex_write`) and
+    /// return `self` for builder chaining.
+    pub fn texture(mut self, name: impl Into<String>, tex: &Texture) -> Self {
+        self.add_texture(name, tex);
+        self
+    }
+
+    /// Bind a GPU [`Texture`] read-write in place and re-validate the WGSL.
+    pub fn add_texture(&mut self, name: impl Into<String>, tex: &Texture) {
+        self.add_texture_with_access(name, tex, true);
+    }
+
+    /// Bind a GPU [`Texture`] read-only (exposing `<name>` and `<name>_sampler`)
+    /// and return `self` for builder chaining.
+    pub fn texture_read(mut self, name: impl Into<String>, tex: &Texture) -> Self {
+        self.add_texture_read(name, tex);
+        self
+    }
+
+    /// Bind a GPU [`Texture`] read-only in place and re-validate the WGSL.
+    pub fn add_texture_read(&mut self, name: impl Into<String>, tex: &Texture) {
+        self.add_texture_with_access(name, tex, false);
+    }
+
+    pub(crate) fn add_texture_with_access(
+        &mut self,
+        name: impl Into<String>,
+        tex: &Texture,
+        writable: bool,
+    ) {
+        if self.empty {
+            return;
+        }
+        self.textures.push(ShaderTextureSlot {
+            name: name.into(),
+            texture_id: tex.id(),
+            linear: tex.is_linear(),
+            repeat: tex.is_repeat(),
+            writable,
+        });
+        self.texture_swap_error = None;
+        self.schema_version = self.schema_version.wrapping_add(1);
+        self.revalidate();
+    }
+
+    /// Swap a previously declared texture binding to another [`Texture`],
+    /// preserving its read-only / read-write access mode without recompiling.
+    pub fn set_texture(&mut self, name: &str, tex: &Texture) {
+        if self.empty {
+            return;
+        }
+        let Some(idx) = self.textures.iter().position(|s| s.name == name) else {
+            self.texture_swap_error = Some(ShaderError {
+                kind: ShaderKind::Compute,
+                message: format!(
+                    "texture '{name}' was not declared with .texture(), .texture_read(), or .uniform()"
+                ),
+                line: None,
+                column: None,
+                snippet: None,
+            });
+            return;
+        };
+        self.textures[idx].texture_id = tex.id();
+        self.textures[idx].linear = tex.is_linear();
+        self.textures[idx].repeat = tex.is_repeat();
+        self.texture_swap_error = check_compute_texture_aliasing(&self.textures).err();
+    }
+
     /// Re-run validation and return `Ok(())` if valid or the [`ShaderError`].
     pub fn validate(&self) -> Result<(), ShaderError> {
         if let Some(err) = &self.buffer_swap_error {
+            return Err(err.clone());
+        }
+        if let Some(err) = &self.texture_swap_error {
             return Err(err.clone());
         }
         match &self.validation {
@@ -324,12 +429,15 @@ impl ComputeShader {
     pub fn error(&self) -> Option<&ShaderError> {
         self.buffer_swap_error
             .as_ref()
+            .or(self.texture_swap_error.as_ref())
             .or_else(|| self.validation.as_ref().err())
     }
 
     /// Whether the shader passed WGSL validation.
     pub fn is_valid(&self) -> bool {
-        self.buffer_swap_error.is_none() && self.validation.is_ok()
+        self.buffer_swap_error.is_none()
+            && self.texture_swap_error.is_none()
+            && self.validation.is_ok()
     }
 
     /// Whether this is an empty [`ComputeShader::default`] placeholder.
@@ -358,7 +466,8 @@ impl ComputeShader {
     }
 
     fn revalidate(&mut self) {
-        self.validation = wrap_and_validate_compute(&self.source, &self.uniforms, &self.buffers);
+        self.validation =
+            wrap_and_validate_compute(&self.source, &self.uniforms, &self.buffers, &self.textures);
     }
 }
 
@@ -453,7 +562,9 @@ fn scan_compute_source(user_source: &str) -> Result<(), ShaderError> {
                     return Err(compute_error_at(
                         user_source,
                         start,
-                        format!("'{ident}' is not supported in ComputeShader (atomics are not allowed)"),
+                        format!(
+                            "'{ident}' is not supported in ComputeShader (atomics are not allowed)"
+                        ),
                     ));
                 }
                 // Reject workgroup/storage/texture barriers anywhere in user code
@@ -531,9 +642,7 @@ fn scan_compute_source(user_source: &str) -> Result<(), ShaderError> {
                                 return Err(compute_error_at(
                                     user_source,
                                     name_start,
-                                    format!(
-                                        "struct '{name}' uses reserved internal prefix '_hp_'"
-                                    ),
+                                    format!("struct '{name}' uses reserved internal prefix '_hp_'"),
                                 ));
                             }
                             i = name_end;
@@ -561,8 +670,9 @@ fn check_naga_compute_restrictions(
         if gv.space == naga::AddressSpace::WorkGroup {
             return Err(ShaderError {
                 kind: ShaderKind::Compute,
-                message: "shared workgroup memory ('var<workgroup>') is not supported in ComputeShader"
-                    .to_string(),
+                message:
+                    "shared workgroup memory ('var<workgroup>') is not supported in ComputeShader"
+                        .to_string(),
                 line: None,
                 column: None,
                 snippet: None,
@@ -646,8 +756,9 @@ pub(crate) fn wrap_compute_wgsl(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
     buffers: &[ShaderBufferSlot],
+    textures: &[ShaderTextureSlot],
 ) -> WrappedComputeWgsl {
-    let mut code = String::with_capacity(user_source.len() + SHADER_LIB_WGSL.len() + 1536);
+    let mut code = String::with_capacity(user_source.len() + SHADER_LIB_WGSL.len() + 2048);
 
     // --- PREAMBLE ---
     code.push_str("struct _HpUniforms {\n");
@@ -658,6 +769,9 @@ pub(crate) fn wrap_compute_wgsl(
     code.push_str("    mouse_pressed: f32,\n");
     code.push_str("    progress: f32,\n");
     for (name, val) in uniforms {
+        if matches!(val, UniformValue::Texture(_)) {
+            continue;
+        }
         code.push_str("    ");
         code.push_str(name);
         code.push_str(": ");
@@ -667,13 +781,36 @@ pub(crate) fn wrap_compute_wgsl(
     code.push_str("};\n\n");
     code.push_str("@group(0) @binding(0) var<uniform> u: _HpUniforms;\n");
     code.push_str("@group(0) @binding(1) var<uniform> _hp_dispatch: vec4u;\n");
-    for (idx, buf) in buffers.iter().enumerate() {
+    let mut next_binding = 0usize;
+    for buf in buffers {
         let access = if buf.writable { "read_write" } else { "read" };
         code.push_str(&format!(
-            "@group(1) @binding({idx}) var<storage, {access}> {}: array<{}>;\n",
+            "@group(1) @binding({next_binding}) var<storage, {access}> {}: array<{}>;\n",
             buf.name,
             buf.elem_kind.wgsl_type()
         ));
+        next_binding += 1;
+    }
+    for tex in textures {
+        let tb = next_binding;
+        let sb = next_binding + 1;
+        next_binding += 2;
+        code.push_str(&format!(
+            "@group(1) @binding({tb}) var {}: texture_2d<f32>;\n",
+            tex.name
+        ));
+        code.push_str(&format!(
+            "@group(1) @binding({sb}) var {}_sampler: sampler;\n",
+            tex.name
+        ));
+        if tex.writable {
+            let ob = next_binding;
+            next_binding += 1;
+            code.push_str(&format!(
+                "@group(1) @binding({ob}) var {}_out: texture_storage_2d<rgba8unorm, write>;\n",
+                tex.name
+            ));
+        }
     }
     code.push('\n');
 
@@ -697,7 +834,9 @@ pub(crate) fn wrap_compute_wgsl(
 
     code.push_str("@compute @workgroup_size(8, 8, 1)\n");
     code.push_str("fn _hp_cs_2d(@builtin(global_invocation_id) _hp_id: vec3u) {\n");
-    code.push_str("    if (_hp_id.x >= _hp_dispatch.x || _hp_id.y >= _hp_dispatch.y) { return; }\n");
+    code.push_str(
+        "    if (_hp_id.x >= _hp_dispatch.x || _hp_id.y >= _hp_dispatch.y) { return; }\n",
+    );
     let call1_start = code.len();
     code.push_str("    main(_hp_id);\n");
     let call1_end = code.len();
@@ -710,6 +849,21 @@ pub(crate) fn wrap_compute_wgsl(
     code.push_str("    main(_hp_id);\n");
     let call2_end = code.len();
     code.push_str("}\n\n");
+
+    // Per-texture write helpers for read-write bound textures (using global
+    // `<name>_out` directly so naga's storage-texture global-variable check passes).
+    for tex in textures {
+        if tex.writable {
+            code.push_str(&format!(
+                "fn write_{name}(coord: vec2u, gray: f32, highlighted: bool) {{\n\
+                 \x20   let dims = textureDimensions({name}_out);\n\
+                 \x20   if (coord.x >= dims.x || coord.y >= dims.y) {{ return; }}\n\
+                 \x20   textureStore({name}_out, vec2i(coord), tex_pixel(gray, highlighted));\n\
+                 }}\n\n",
+                name = tex.name
+            ));
+        }
+    }
 
     code.push_str(SHADER_LIB_WGSL);
 
@@ -787,6 +941,21 @@ pub fn validate_compute_wgsl(
     uniforms: &[(String, UniformValue)],
     buffers: &[(String, BufferElementKind, bool)],
 ) -> Result<(), ShaderError> {
+    let mut scalar_uniforms = Vec::new();
+    let mut textures = Vec::new();
+    for (name, val) in uniforms {
+        if let UniformValue::Texture(tex) = val {
+            textures.push(ShaderTextureSlot {
+                name: name.clone(),
+                texture_id: tex.id(),
+                linear: tex.is_linear(),
+                repeat: tex.is_repeat(),
+                writable: false,
+            });
+        } else {
+            scalar_uniforms.push((name.clone(), *val));
+        }
+    }
     let slots: Vec<ShaderBufferSlot> = buffers
         .iter()
         .map(|(name, elem_kind, writable)| ShaderBufferSlot {
@@ -796,20 +965,22 @@ pub fn validate_compute_wgsl(
             writable: *writable,
         })
         .collect();
-    wrap_and_validate_compute(user_source, uniforms, &slots).map(|_| ())
+    wrap_and_validate_compute(user_source, &scalar_uniforms, &slots, &textures).map(|_| ())
 }
 
 pub(crate) fn wrap_and_validate_compute(
     user_source: &str,
     uniforms: &[(String, UniformValue)],
     buffers: &[ShaderBufferSlot],
+    textures: &[ShaderTextureSlot],
 ) -> Result<WrappedComputeWgsl, ShaderError> {
     validate_source_length(user_source, ShaderKind::Compute)?;
     validate_uniforms(uniforms, ShaderKind::Compute)?;
     validate_buffer_slots(buffers, ShaderKind::Compute)?;
+    validate_texture_slots(textures, buffers, ShaderKind::Compute)?;
     scan_compute_source(user_source)?;
 
-    let wrapped = wrap_compute_wgsl(user_source, uniforms, buffers);
+    let wrapped = wrap_compute_wgsl(user_source, uniforms, buffers, textures);
 
     let module = match naga::front::wgsl::parse_str(&wrapped.code) {
         Ok(m) => m,
@@ -856,8 +1027,8 @@ pub(crate) fn wrap_and_validate_compute(
         let mut best_user_len: Option<usize> = None;
         for (span, _) in err.spans() {
             if let Some(range) = span.to_range() {
-                let in_user = range.start >= wrapped.user_byte_start
-                    && range.start <= wrapped.user_byte_end;
+                let in_user =
+                    range.start >= wrapped.user_byte_start && range.start <= wrapped.user_byte_end;
                 if in_user {
                     let span_len = range.end.saturating_sub(range.start);
                     if best_user_len.is_none_or(|prev| span_len <= prev) {
@@ -910,6 +1081,10 @@ impl Context {
             self.report_limit_once(ShaderLimitKind::BufferAliasing, key, err.to_string());
             return;
         }
+        if let Err(err) = check_compute_texture_aliasing(&shader.textures) {
+            self.report_limit_once(ShaderLimitKind::TextureAliasing, key, err.to_string());
+            return;
+        }
 
         // Resolve bound storage buffers
         let mut resolved_buffers = Vec::with_capacity(shader.buffers.len());
@@ -954,6 +1129,40 @@ impl Context {
             });
         }
 
+        // Resolve bound textures
+        let mut resolved_textures = Vec::with_capacity(shader.textures.len());
+        for slot in &shader.textures {
+            let Some(idx) = slot.texture_id.checked_sub(1).map(|i| i as usize) else {
+                self.report_limit_once(
+                    ShaderLimitKind::TextureUnbound,
+                    key,
+                    format!(
+                        "compute shader skipped: texture '{}' is empty or uninitialized",
+                        slot.name
+                    ),
+                );
+                return;
+            };
+            if idx >= self.host_textures.len() {
+                self.report_limit_once(
+                    ShaderLimitKind::TextureUnbound,
+                    key,
+                    format!(
+                        "compute shader skipped: texture '{}' does not exist on this context",
+                        slot.name
+                    ),
+                );
+                return;
+            }
+            resolved_textures.push(TextureBinding {
+                texture_idx: idx,
+                linear: slot.linear,
+                repeat: slot.repeat,
+                writable: slot.writable,
+                visibility: BufferStageVisibility::COMPUTE,
+            });
+        }
+
         let total_items = u64::from(counts[0])
             .saturating_mul(u64::from(counts[1]))
             .saturating_mul(u64::from(counts[2]));
@@ -977,9 +1186,7 @@ impl Context {
             );
             return;
         }
-        if self
-            .frame_compute_invocations
-            .saturating_add(total_items)
+        if self.frame_compute_invocations.saturating_add(total_items)
             > MAX_FRAME_COMPUTE_INVOCATIONS
         {
             self.report_limit_once(
@@ -1005,6 +1212,7 @@ impl Context {
                 wgsl,
                 uniform_bytes,
                 buffers: resolved_buffers,
+                textures: resolved_textures,
                 dims,
                 counts,
             }));
@@ -1071,6 +1279,45 @@ impl Context {
             .and_then(|idx| self.host_compute_shaders.get_mut(idx as usize))
         {
             shader.set_buffer(name, &buf);
+        }
+    }
+
+    /// Host-side helper for wasm guests (`hp_compute_shader_texture`).
+    pub fn compute_shader_texture(
+        &mut self,
+        id: u32,
+        name: &str,
+        tex_id: u32,
+        linear: bool,
+        repeat: bool,
+        writable: bool,
+    ) {
+        let (w, h) = self.texture_dims(tex_id);
+        let tex = Texture::from_parts(tex_id, w, h, linear, repeat);
+        if let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_compute_shaders.get_mut(idx as usize))
+        {
+            shader.add_texture_with_access(name, &tex, writable);
+        }
+    }
+
+    /// Host-side helper for wasm guests (`hp_compute_shader_set_texture`).
+    pub fn compute_shader_set_texture(
+        &mut self,
+        id: u32,
+        name: &str,
+        tex_id: u32,
+        linear: bool,
+        repeat: bool,
+    ) {
+        let (w, h) = self.texture_dims(tex_id);
+        let tex = Texture::from_parts(tex_id, w, h, linear, repeat);
+        if let Some(shader) = id
+            .checked_sub(1)
+            .and_then(|idx| self.host_compute_shaders.get_mut(idx as usize))
+        {
+            shader.set_texture(name, &tex);
         }
     }
 
@@ -1185,12 +1432,15 @@ fn main(id: vec3u) {
         let err = missing.error().expect("expected missing main error");
         assert!(err.message.contains("fn main(id: vec3u)"), "got: {err}");
 
-        let canvas = ComputeShader::new("fn main(id: vec3u) {\n    let c = canvas(vec2f(0.5));\n}\n");
+        let canvas =
+            ComputeShader::new("fn main(id: vec3u) {\n    let c = canvas(vec2f(0.5));\n}\n");
         let err = canvas.error().expect("expected canvas error");
         assert_eq!(err.line, Some(2));
         assert!(err.message.contains("PixelShader"), "got: {err}");
 
-        let collide = ComputeShader::new("fn hash12(x: f32) -> vec2f { return vec2f(x); }\nfn main(id: vec3u) {}\n");
+        let collide = ComputeShader::new(
+            "fn hash12(x: f32) -> vec2f { return vec2f(x); }\nfn main(id: vec3u) {}\n",
+        );
         let err = collide.error().expect("expected helper collision");
         assert_eq!(err.line, Some(1));
         assert!(err.message.contains("hash12"), "got: {err}");
@@ -1221,7 +1471,10 @@ fn main(id: vec3u) {
         ];
         for bad in bad_names {
             let cs = ComputeShader::new("fn main(id: vec3u) {}").buffer(bad, &bufs[0]);
-            assert!(!cs.is_valid(), "expected buffer name '{bad}' to be rejected");
+            assert!(
+                !cs.is_valid(),
+                "expected buffer name '{bad}' to be rejected"
+            );
         }
 
         // Duplicate buffer name on the same shader
@@ -1259,7 +1512,10 @@ fn main(id: vec3u) {
         let aliased = ComputeShader::new("fn main(id: vec3u) {}")
             .buffer("a", &bufs[0])
             .buffer("b", &bufs[0]);
-        assert!(!aliased.is_valid(), "same buffer bound twice read-write must fail");
+        assert!(
+            !aliased.is_valid(),
+            "same buffer bound twice read-write must fail"
+        );
 
         // Same buffer bound twice read-only in one ComputeShader -> allowed
         let read_twice = ComputeShader::new("fn main(id: vec3u) {}")
@@ -1284,7 +1540,10 @@ fn main(id: vec3u) {
         assert!(swap.is_valid());
 
         // WGSL source > 64 KiB rejected
-        let huge = format!("fn main(id: vec3u) {{}}\n// {}", "a".repeat(MAX_WGSL_SOURCE_BYTES + 1));
+        let huge = format!(
+            "fn main(id: vec3u) {{}}\n// {}",
+            "a".repeat(MAX_WGSL_SOURCE_BYTES + 1)
+        );
         assert!(ComputeShader::new(huge).error().is_some());
 
         // > 64 custom uniforms rejected
@@ -1331,11 +1590,21 @@ fn main(id: vec3u) {
                 RenderStep::Render(_) => "Render",
                 RenderStep::Compute(_) => "Compute",
                 RenderStep::BufferWrite { .. } => "BufferWrite",
+                RenderStep::ClearDepth => "ClearDepth",
+                RenderStep::CanvasToTexture { .. } => "CanvasToTexture",
+                RenderStep::TextureToCanvas { .. } => "TextureToCanvas",
             })
             .collect();
         assert_eq!(
             kinds,
-            vec!["Compute", "Clear", "BufferWrite", "Compute", "Render", "Shader"]
+            vec![
+                "Compute",
+                "Clear",
+                "BufferWrite",
+                "Compute",
+                "Render",
+                "Shader"
+            ]
         );
     }
 
@@ -1437,7 +1706,10 @@ fn main(id: vec3u) {
         });
         let frame = ctx.take_frame_commands();
         let (rgba, skipped) = render_frame_to_rgba_cpu((16, 16), &frame, ctx.images());
-        assert!(skipped, "CPU fallback must flag skipped_shaders for Compute");
+        assert!(
+            skipped,
+            "CPU fallback must flag skipped_shaders for Compute"
+        );
         let inside = (3 * 16 + 3) * 4;
         assert_eq!(&rgba[inside..inside + 4], &[255, 255, 255, 255]);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
@@ -1499,6 +1771,7 @@ fn main(id: vec3u) {
                 &frame,
                 ctx.images(),
                 ctx.buffers(),
+                ctx.textures(),
             )
             .expect("GPU compute+render failed");
 
@@ -1507,9 +1780,21 @@ fn main(id: vec3u) {
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
             };
             assert_eq!(px(6, 4), [255, 255, 255, 255], "setup dispatch -> x=6.5");
-            assert_eq!(px(12, 4), [255, 255, 255, 255], "mid-frame write(10.5) + dispatch(+2) -> x=12.5");
-            assert_eq!(px(4, 4), [0, 0, 0, 255], "initial position was advanced before first draw");
-            assert_eq!(px(10, 4), [0, 0, 0, 255], "mid-frame write was advanced before second draw");
+            assert_eq!(
+                px(12, 4),
+                [255, 255, 255, 255],
+                "mid-frame write(10.5) + dispatch(+2) -> x=12.5"
+            );
+            assert_eq!(
+                px(4, 4),
+                [0, 0, 0, 255],
+                "initial position was advanced before first draw"
+            );
+            assert_eq!(
+                px(10, 4),
+                [0, 0, 0, 255],
+                "mid-frame write was advanced before second draw"
+            );
         });
     }
 }

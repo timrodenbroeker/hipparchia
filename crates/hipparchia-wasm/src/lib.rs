@@ -773,8 +773,7 @@ impl HipparchiaCore {
     }
 
     pub fn compute_shader_buffer(&mut self, id: u32, name: &str, buf_id: u32, writable: bool) {
-        self.ctx
-            .compute_shader_buffer(id, name, buf_id, writable);
+        self.ctx.compute_shader_buffer(id, name, buf_id, writable);
     }
 
     pub fn compute_shader_set_buffer(&mut self, id: u32, name: &str, buf_id: u32) {
@@ -785,6 +784,86 @@ impl HipparchiaCore {
         if let Some(d) = DispatchDims::from_u32(dims) {
             self.ctx.dispatch_compute_id(id, d, [x, y, z]);
         }
+    }
+
+    // --- Depth & GPU textures ---
+
+    pub fn clear_depth(&mut self) {
+        self.ctx.clear_depth();
+    }
+
+    pub fn texture_new(&mut self, w: u32, h: u32) -> u32 {
+        let tex = self.ctx.texture_new(w, h);
+        if tex.is_empty() {
+            0
+        } else {
+            self.ctx.textures().len() as u32
+        }
+    }
+
+    pub fn texture_from_image(&mut self, path: &str) -> u32 {
+        let tex = self.ctx.texture_from_image(path);
+        if tex.is_empty() {
+            0
+        } else {
+            self.ctx.textures().len() as u32
+        }
+    }
+
+    pub fn texture_width(&self, id: u32) -> u32 {
+        self.ctx.texture_dims(id).0
+    }
+
+    pub fn texture_height(&self, id: u32) -> u32 {
+        self.ctx.texture_dims(id).1
+    }
+
+    pub fn canvas_to_texture(&mut self) -> u32 {
+        let tex = self.ctx.canvas_to_texture();
+        if tex.is_empty() {
+            0
+        } else {
+            let (_, bytes) = UniformValue::from(&tex).to_bytes();
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        }
+    }
+
+    pub fn canvas_to_texture_new(&mut self) -> u32 {
+        let tex = self.ctx.canvas_to_texture_new();
+        if tex.is_empty() {
+            0
+        } else {
+            self.ctx.textures().len() as u32
+        }
+    }
+
+    pub fn texture_to_canvas(&mut self, id: u32, linear: bool, repeat: bool) {
+        self.ctx.texture_to_canvas_id(id, linear, repeat);
+    }
+
+    pub fn compute_shader_texture(
+        &mut self,
+        id: u32,
+        name: &str,
+        tex_id: u32,
+        linear: bool,
+        repeat: bool,
+        writable: bool,
+    ) {
+        self.ctx
+            .compute_shader_texture(id, name, tex_id, linear, repeat, writable);
+    }
+
+    pub fn compute_shader_set_texture(
+        &mut self,
+        id: u32,
+        name: &str,
+        tex_id: u32,
+        linear: bool,
+        repeat: bool,
+    ) {
+        self.ctx
+            .compute_shader_set_texture(id, name, tex_id, linear, repeat);
     }
 
     pub fn report_pending_shader_errors(&mut self) {
@@ -817,11 +896,11 @@ impl HipparchiaCore {
                 gpu.offscreen = Some(Offscreen::new(&gpu.device, (cw, ch)));
             }
             let offscreen = gpu.offscreen.as_ref().unwrap();
-            let mut encoder =
-                gpu.device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("hipparchia-wasm-encoder"),
-                    });
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("hipparchia-wasm-encoder"),
+                });
             gpu.renderer.render_frame(
                 &gpu.device,
                 &gpu.queue,
@@ -832,6 +911,7 @@ impl HipparchiaCore {
                 &frame_cmds,
                 self.ctx.images(),
                 self.ctx.buffers(),
+                self.ctx.textures(),
             );
             offscreen.encode_copy(&mut encoder);
             gpu.queue.submit([encoder.finish()]);
@@ -888,8 +968,8 @@ pub struct GifRecorder {
 impl GifRecorder {
     #[wasm_bindgen(constructor)]
     pub fn new(width: u32, height: u32, fps: u16) -> Result<GifRecorder, JsValue> {
-        let encoder = MemoryGifEncoder::new(width, height, fps)
-            .map_err(|e| JsValue::from_str(&e))?;
+        let encoder =
+            MemoryGifEncoder::new(width, height, fps).map_err(|e| JsValue::from_str(&e))?;
         Ok(GifRecorder {
             encoder: Some(encoder),
         })
@@ -1079,10 +1159,15 @@ mod tests {
             assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
         }
         let logs = core.take_logs();
-        assert_eq!(logs.len(), 1, "CPU fallback notice must fire once, got: {logs:?}");
+        assert_eq!(
+            logs.len(),
+            1,
+            "CPU fallback notice must fire once, got: {logs:?}"
+        );
 
         // Invalid WGSL surfaces once with user-relative line number
-        let bad = core.shader_new("fn shade(uv: vec2f, color: vec4f) -> vec4f {\n    return nope;\n}\n");
+        let bad =
+            core.shader_new("fn shade(uv: vec2f, color: vec4f) -> vec4f {\n    return nope;\n}\n");
         core.report_pending_shader_errors();
         let err_logs = core.take_logs();
         assert_eq!(err_logs.len(), 1);
@@ -1164,7 +1249,11 @@ mod tests {
             assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
         }
         let logs = core.take_logs();
-        assert_eq!(logs.len(), 1, "CPU fallback notice must fire once, got: {logs:?}");
+        assert_eq!(
+            logs.len(),
+            1,
+            "CPU fallback notice must fire once, got: {logs:?}"
+        );
 
         let bad = core.render_shader_new(
             "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(nope);\n}\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
@@ -1183,7 +1272,10 @@ mod tests {
             "struct Varyings { bright: f32 }\nfn vertex(index: u32, instance: u32) -> Vertex { return Vertex(u.offset, Varyings(u.gain)); }\nfn fragment(v: Varyings) -> vec4f { return vec4f(vec3f(v.bright), 1.0); }\n",
             "gain:f32\noffset:vec2f",
         );
-        assert!(ok.is_none(), "expected valid RenderShader with custom uniforms");
+        assert!(
+            ok.is_none(),
+            "expected valid RenderShader with custom uniforms"
+        );
 
         let err = validate_render_wgsl_shader(
             "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(missing_var);\n}\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
@@ -1213,12 +1305,52 @@ mod tests {
             assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
         }
         let logs = core.take_logs();
-        assert_eq!(logs.len(), 1, "CPU fallback notice must fire once, got: {logs:?}");
+        assert_eq!(
+            logs.len(),
+            1,
+            "CPU fallback notice must fire once, got: {logs:?}"
+        );
         assert!(logs[0].contains("ComputeShader"), "got: {}", logs[0]);
 
         assert!(validate_compute_wgsl_shader("fn main(id: vec3u) {}\n", "").is_none());
-        let err = validate_compute_wgsl_shader("fn main(id: vec3u) {\n    workgroupBarrier();\n}\n", "")
-            .expect("expected barrier error");
+        let err =
+            validate_compute_wgsl_shader("fn main(id: vec3u) {\n    workgroupBarrier();\n}\n", "")
+                .expect("expected barrier error");
         assert_eq!(err.line(), Some(2));
+    }
+
+    #[test]
+    fn cpu_core_skips_texture_steps_once_and_validates_clip_space_render_wgsl() {
+        let mut core = HipparchiaCore::new(16, 16);
+        let tex = core.texture_new(16, 16);
+        assert!(tex > 0);
+        assert_eq!(core.texture_width(tex), 16);
+        assert_eq!(core.texture_height(tex), 16);
+
+        for _ in 0..3 {
+            core.begin_frame();
+            core.background(0);
+            let snap = core.canvas_to_texture();
+            assert!(snap > 0);
+            core.texture_to_canvas(tex, false, false);
+            core.clear_depth();
+            let rgba = core.render_frame_cpu();
+            assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        }
+        let logs = core.take_logs();
+        assert_eq!(
+            logs.len(),
+            1,
+            "CPU fallback notice must fire once, got: {logs:?}"
+        );
+
+        let clip_ok = validate_render_wgsl_shader(
+            "fn vertex(i: u32, inst: u32) -> Vertex { return Vertex(u.mvp * vec4f(0.0, 0.0, 0.5, 1.0)); }\nfn fragment() -> vec4f { return vec4f(1.0); }\n",
+            "mvp:mat4x4f",
+        );
+        assert!(
+            clip_ok.is_none(),
+            "expected valid 3D clip-space RenderShader"
+        );
     }
 }

@@ -133,16 +133,20 @@ fn rasterize_solid_triangles(
                             let c = [
                                 (w0 * v0.color[0] as f64
                                     + w1 * v1.color[0] as f64
-                                    + w2 * v2.color[0] as f64) as f32,
+                                    + w2 * v2.color[0] as f64)
+                                    as f32,
                                 (w0 * v0.color[1] as f64
                                     + w1 * v1.color[1] as f64
-                                    + w2 * v2.color[1] as f64) as f32,
+                                    + w2 * v2.color[1] as f64)
+                                    as f32,
                                 (w0 * v0.color[2] as f64
                                     + w1 * v1.color[2] as f64
-                                    + w2 * v2.color[2] as f64) as f32,
+                                    + w2 * v2.color[2] as f64)
+                                    as f32,
                                 (w0 * v0.color[3] as f64
                                     + w1 * v1.color[3] as f64
-                                    + w2 * v2.color[3] as f64) as f32,
+                                    + w2 * v2.color[3] as f64)
+                                    as f32,
                             ];
                             buf[dst..dst + 4].copy_from_slice(&color_to_rgba8(c));
                         }
@@ -151,7 +155,8 @@ fn rasterize_solid_triangles(
                         } else {
                             let hl = (w0 * v0.highlight as f64
                                 + w1 * v1.highlight as f64
-                                + w2 * v2.highlight as f64) as f32;
+                                + w2 * v2.highlight as f64)
+                                as f32;
                             float_to_unorm8(hl)
                         };
                     }
@@ -369,10 +374,14 @@ pub fn render_frame_to_rgba_cpu(
                 images,
                 image_assets,
             ),
-            RenderStep::Shader(_) | RenderStep::Render(_) | RenderStep::Compute(_) => {
+            RenderStep::Shader(_)
+            | RenderStep::Render(_)
+            | RenderStep::Compute(_)
+            | RenderStep::CanvasToTexture { .. }
+            | RenderStep::TextureToCanvas { .. } => {
                 skipped_shaders = true;
             }
-            RenderStep::BufferWrite { .. } => {}
+            RenderStep::BufferWrite { .. } | RenderStep::ClearDepth => {}
         }
     }
     if let Some((algo, colors)) = frame.dither {
@@ -432,6 +441,7 @@ mod tests {
                 &frame,
                 h.images(),
                 h.buffers(),
+                h.textures(),
             )
             .expect("GPU render failed");
             let (cpu, _) = render_frame_to_rgba_cpu((cw, ch), &frame, h.images());
@@ -451,7 +461,10 @@ mod tests {
             h.fill(0);
             h.rect(52.0, 52.0, 24.0, 24.0);
         });
-        assert_eq!(gpu, cpu, "rects, highlight, and axis-aligned strokes must match byte-for-byte");
+        assert_eq!(
+            gpu, cpu,
+            "rects, highlight, and axis-aligned strokes must match byte-for-byte"
+        );
     }
 
     #[test]
@@ -474,7 +487,10 @@ mod tests {
             .zip(cpu.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
-        assert_eq!(mismatches, 0, "gradient + circle + Floyd dither mismatch count: {mismatches}");
+        assert_eq!(
+            mismatches, 0,
+            "gradient + circle + Floyd dither mismatch count: {mismatches}"
+        );
     }
 
     #[test]
@@ -524,7 +540,8 @@ mod tests {
                 *p = ::image::Rgba([v, v.saturating_add(40), 255 - v, 255]);
             }
             let mut cursor = std::io::Cursor::new(&mut png_bytes);
-            img.write_to(&mut cursor, ::image::ImageFormat::Png).unwrap();
+            img.write_to(&mut cursor, ::image::ImageFormat::Png)
+                .unwrap();
         }
         let (gpu, cpu) = render_both(|h| {
             h.register_image_bytes("mem/test.png", &png_bytes).unwrap();
@@ -554,7 +571,8 @@ mod tests {
             img.put_pixel(0, 1, ::image::Rgba([255, 255, 255, 255]));
             img.put_pixel(1, 1, ::image::Rgba([0, 0, 0, 255]));
             let mut cursor = std::io::Cursor::new(&mut png_bytes);
-            img.write_to(&mut cursor, ::image::ImageFormat::Png).unwrap();
+            img.write_to(&mut cursor, ::image::ImageFormat::Png)
+                .unwrap();
         }
         let (gpu, cpu) = render_both(|h| {
             h.size(4, 4);
@@ -563,7 +581,10 @@ mod tests {
             h.image_size("mem/check.png", 0.0, 0.0, 4.0, 4.0);
         });
 
-        assert_eq!(gpu, cpu, "GPU and CPU nearest-neighbor image scaling must match byte-for-byte");
+        assert_eq!(
+            gpu, cpu,
+            "GPU and CPU nearest-neighbor image scaling must match byte-for-byte"
+        );
 
         let black = [0u8, 0, 0, 255];
         let white = [255u8, 255, 255, 255];

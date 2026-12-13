@@ -242,6 +242,7 @@ impl SketchRunner {
                 &frame_cmds,
                 self.store.data().ctx.images(),
                 self.store.data().ctx.buffers(),
+                self.store.data().ctx.textures(),
             );
             offscreen.encode_copy(&mut encoder);
             self.queue.submit([encoder.finish()]);
@@ -363,6 +364,7 @@ impl SketchRunner {
                 &frame_cmds,
                 store.data().ctx.images(),
                 store.data().ctx.buffers(),
+                store.data().ctx.textures(),
             );
             offscreen.encode_copy(&mut encoder);
             self.queue.submit([encoder.finish()]);
@@ -389,8 +391,7 @@ fn instantiate_sketch(
     fuel_limit: u64,
 ) -> Result<(Store<HostState>, Instance), SketchError> {
     let mut linker = Linker::new(engine);
-    link_hipparchia_imports(&mut linker)
-        .map_err(|e| SketchError::Instantiate(e.to_string()))?;
+    link_hipparchia_imports(&mut linker).map_err(|e| SketchError::Instantiate(e.to_string()))?;
 
     let mut store = Store::new(engine, HostState::new(assets_dir, device, queue));
     store
@@ -546,9 +547,7 @@ fn next_random_seed() -> u64 {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     let c = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let s = nanos
-        ^ c.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ 0xD1B5_4A32_D192_ED03;
+    let s = nanos ^ c.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
     if s == 0 {
         1
     } else {
@@ -561,12 +560,18 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
 
     // Context state queries
     linker.func_wrap(M, "hp_width", |c: Caller<'_, HostState>| c.data().ctx.width)?;
-    linker.func_wrap(M, "hp_height", |c: Caller<'_, HostState>| c.data().ctx.height)?;
+    linker.func_wrap(M, "hp_height", |c: Caller<'_, HostState>| {
+        c.data().ctx.height
+    })?;
     linker.func_wrap(M, "hp_frame_count", |c: Caller<'_, HostState>| {
         c.data().ctx.frame_count
     })?;
-    linker.func_wrap(M, "hp_mouse_x", |c: Caller<'_, HostState>| c.data().ctx.mouse_x)?;
-    linker.func_wrap(M, "hp_mouse_y", |c: Caller<'_, HostState>| c.data().ctx.mouse_y)?;
+    linker.func_wrap(M, "hp_mouse_x", |c: Caller<'_, HostState>| {
+        c.data().ctx.mouse_x
+    })?;
+    linker.func_wrap(M, "hp_mouse_y", |c: Caller<'_, HostState>| {
+        c.data().ctx.mouse_y
+    })?;
     linker.func_wrap(M, "hp_mouse_pressed", |c: Caller<'_, HostState>| -> u32 {
         u32::from(c.data().ctx.mouse_pressed)
     })?;
@@ -719,9 +724,13 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
             c.data_mut().ctx.translate(x, y);
         },
     )?;
-    linker.func_wrap(M, "hp_rotate", |mut c: Caller<'_, HostState>, angle: f32| {
-        c.data_mut().ctx.rotate(angle);
-    })?;
+    linker.func_wrap(
+        M,
+        "hp_rotate",
+        |mut c: Caller<'_, HostState>, angle: f32| {
+            c.data_mut().ctx.rotate(angle);
+        },
+    )?;
     linker.func_wrap(
         M,
         "hp_scale",
@@ -771,18 +780,18 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
          -> Result<i32, wasmtime::Error> {
             let path = read_guest_str(&mut c, path_ptr, path_len, MAX_GUEST_PATH_LEN)?;
             let mode = GifMode::from_u32(mode).unwrap_or(GifMode::EveryFrame);
-            let res = c.data_mut().ctx.save_gif_to(
-                &path,
-                fps.min(u16::MAX as u32) as u16,
-                frames,
-                mode,
-            );
+            let res =
+                c.data_mut()
+                    .ctx
+                    .save_gif_to(&path, fps.min(u16::MAX as u32) as u16, frames, mode);
             Ok(if res.is_ok() { 0 } else { -1 })
         },
     )?;
-    linker.func_wrap(M, "hp_is_recording_gif", |c: Caller<'_, HostState>| -> u32 {
-        u32::from(c.data().ctx.is_recording_gif())
-    })?;
+    linker.func_wrap(
+        M,
+        "hp_is_recording_gif",
+        |c: Caller<'_, HostState>| -> u32 { u32::from(c.data().ctx.is_recording_gif()) },
+    )?;
 
     // Images (resolved against assets_dir on the host)
     linker.func_wrap(
@@ -1223,6 +1232,127 @@ fn link_hipparchia_imports(linker: &mut Linker<HostState>) -> Result<(), wasmtim
             if let Some(d) = DispatchDims::from_u32(dims) {
                 c.data_mut().ctx.dispatch_compute_id(id, d, [x, y, z]);
             }
+        },
+    )?;
+
+    // Depth & GPU textures
+    linker.func_wrap(M, "hp_clear_depth", |mut c: Caller<'_, HostState>| {
+        c.data_mut().ctx.clear_depth();
+    })?;
+    linker.func_wrap(
+        M,
+        "hp_texture_new",
+        |mut c: Caller<'_, HostState>, w: u32, h: u32| -> u32 {
+            let tex = c.data_mut().ctx.texture_new(w, h);
+            if tex.is_empty() {
+                0
+            } else {
+                c.data().ctx.textures().len() as u32
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_texture_from_image",
+        |mut c: Caller<'_, HostState>, ptr: u32, len: u32| -> Result<u32, wasmtime::Error> {
+            let path = read_guest_str(&mut c, ptr, len, MAX_GUEST_PATH_LEN)?;
+            let tex = c.data_mut().ctx.texture_from_image(&path);
+            if tex.is_empty() {
+                Ok(0)
+            } else {
+                Ok(c.data().ctx.textures().len() as u32)
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_texture_width",
+        |c: Caller<'_, HostState>, id: u32| -> u32 { c.data().ctx.texture_dims(id).0 },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_texture_height",
+        |c: Caller<'_, HostState>, id: u32| -> u32 { c.data().ctx.texture_dims(id).1 },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_canvas_to_texture",
+        |mut c: Caller<'_, HostState>| -> u32 {
+            let tex = c.data_mut().ctx.canvas_to_texture();
+            if tex.is_empty() {
+                0
+            } else {
+                // Decode id via UniformValue::to_bytes (first 4 bytes) or helper
+                let (_, bytes) = UniformValue::from(&tex).to_bytes();
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_canvas_to_texture_new",
+        |mut c: Caller<'_, HostState>| -> u32 {
+            let tex = c.data_mut().ctx.canvas_to_texture_new();
+            if tex.is_empty() {
+                0
+            } else {
+                c.data().ctx.textures().len() as u32
+            }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_texture_to_canvas",
+        |mut c: Caller<'_, HostState>, id: u32, linear: u32, repeat: u32| {
+            c.data_mut()
+                .ctx
+                .texture_to_canvas_id(id, linear != 0, repeat != 0);
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_texture",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         tex_id: u32,
+         linear: u32,
+         repeat: u32,
+         writable: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut().ctx.compute_shader_texture(
+                id,
+                &name,
+                tex_id,
+                linear != 0,
+                repeat != 0,
+                writable != 0,
+            );
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hp_compute_shader_set_texture",
+        |mut c: Caller<'_, HostState>,
+         id: u32,
+         name_ptr: u32,
+         name_len: u32,
+         tex_id: u32,
+         linear: u32,
+         repeat: u32|
+         -> Result<(), wasmtime::Error> {
+            let name = read_guest_str(&mut c, name_ptr, name_len, MAX_GUEST_PATH_LEN)?;
+            c.data_mut().ctx.compute_shader_set_texture(
+                id,
+                &name,
+                tex_id,
+                linear != 0,
+                repeat != 0,
+            );
+            Ok(())
         },
     )?;
 

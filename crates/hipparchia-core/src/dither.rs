@@ -45,12 +45,7 @@ pub const PRESERVE_HIGHLIGHTS_IN_DITHER: bool = true;
 pub const FLOYD_REDISTRIBUTE_HIGHLIGHT_ERROR: bool = true;
 
 /// 4x4 Bayer threshold matrix (integer entries 0..=15).
-const BAYER4: [[i32; 4]; 4] = [
-    [0, 8, 2, 10],
-    [12, 4, 14, 6],
-    [3, 11, 1, 9],
-    [15, 7, 13, 5],
-];
+const BAYER4: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 /// Precompute the `colors` evenly spaced output gray levels in `0..=255`
 /// (`colors` clamped to `2..=16`), matching `(k as f32 * step).round() as u8`.
@@ -322,16 +317,16 @@ mod tests {
                         }
                         if y + 1 < h {
                             if x > 0 {
-                                gray[i + w - 1] =
-                                    (gray[i + w - 1] as f32 + err * 3.0 / 16.0).clamp(0.0, 255.0)
-                                        as u8;
+                                gray[i + w - 1] = (gray[i + w - 1] as f32 + err * 3.0 / 16.0)
+                                    .clamp(0.0, 255.0)
+                                    as u8;
                             }
                             gray[i + w] =
                                 (gray[i + w] as f32 + err * 5.0 / 16.0).clamp(0.0, 255.0) as u8;
                             if x + 1 < w {
-                                gray[i + w + 1] =
-                                    (gray[i + w + 1] as f32 + err * 1.0 / 16.0).clamp(0.0, 255.0)
-                                        as u8;
+                                gray[i + w + 1] = (gray[i + w + 1] as f32 + err * 1.0 / 16.0)
+                                    .clamp(0.0, 255.0)
+                                    as u8;
                             }
                         }
                     }
@@ -444,13 +439,10 @@ mod tests {
         // Use gray(80) so drop gives 80 + 25 = 105 (quantizes to 0) while redistribute gives 80 + 54 = 134 (quantizes to 255)!
         let (w, h) = (3u32, 2u32);
         let mut px = vec![
-            80, 80, 80, 255,   0, 255, 0, 255,   0, 0, 0, 255,
-            80, 80, 80, 255,   0, 0, 0, 255,     0, 0, 0, 255,
+            80, 80, 80, 255, 0, 255, 0, 255, 0, 0, 0, 255, 80, 80, 80, 255, 0, 0, 0, 255, 0, 0, 0,
+            255,
         ];
-        let mask = vec![
-            0, 255, 0,
-            0, 0,   0,
-        ];
+        let mask = vec![0, 255, 0, 0, 0, 0];
         apply_with_mask(&mut px, Some(&mask), w, h, DitherAlgorithm::Floyd, 2);
 
         // Highlight pixel (1,0) untouched
@@ -465,11 +457,17 @@ mod tests {
         // Also test a gray pixel whose right, down, and br neighbors are ALL highlight:
         // error has nowhere to go and must be dropped cleanly without altering highlights.
         let mut surrounded = vec![
-            80, 80, 80, 255,    0, 0, 255, 255,
-            0, 0, 255, 255,     0, 0, 255, 255,
+            80, 80, 80, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
         ];
         let mask2 = vec![0, 255, 255, 255];
-        apply_with_mask(&mut surrounded, Some(&mask2), 2, 2, DitherAlgorithm::Floyd, 2);
+        apply_with_mask(
+            &mut surrounded,
+            Some(&mask2),
+            2,
+            2,
+            DitherAlgorithm::Floyd,
+            2,
+        );
         assert_eq!(&surrounded[0..4], &[0, 0, 0, 255]);
         assert_eq!(&surrounded[4..8], &[0, 0, 255, 255]);
         assert_eq!(&surrounded[8..12], &[0, 0, 255, 255]);
@@ -523,6 +521,7 @@ mod tests {
                             &frame,
                             h.images(),
                             h.buffers(),
+                            h.textures(),
                         )
                         .expect("GPU render failed");
                         let (cpu, skipped) = render_frame_to_rgba_cpu((64, 64), &frame, h.images());
@@ -571,6 +570,7 @@ mod tests {
                             &frame,
                             h.images(),
                             h.buffers(),
+                            h.textures(),
                         )
                         .expect("GPU render failed");
                         let (cpu, _) = render_frame_to_rgba_cpu((48, 32), &frame, h.images());
@@ -609,6 +609,7 @@ mod tests {
                         &frame,
                         h.images(),
                         h.buffers(),
+                        h.textures(),
                     )
                     .expect("GPU render failed");
                     let (cpu, _) = render_frame_to_rgba_cpu((32, 32), &frame, h.images());
@@ -633,7 +634,8 @@ mod tests {
                     *p = ::image::Rgba([v, v, v, alpha]);
                 }
                 let mut cursor = std::io::Cursor::new(&mut png_bytes);
-                img.write_to(&mut cursor, ::image::ImageFormat::Png).unwrap();
+                img.write_to(&mut cursor, ::image::ImageFormat::Png)
+                    .unwrap();
             }
             for algo in [DitherAlgorithm::Bayer, DitherAlgorithm::Floyd] {
                 let mut h = Context::new(32, 32);
@@ -654,6 +656,7 @@ mod tests {
                     &frame,
                     h.images(),
                     h.buffers(),
+                    h.textures(),
                 )
                 .expect("GPU render failed");
                 let (cpu, _) = render_frame_to_rgba_cpu((32, 32), &frame, h.images());

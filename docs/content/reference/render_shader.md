@@ -59,8 +59,8 @@ sketch!(OrbitField);
 |---|---|---|
 | `RenderShader::new` | `RenderShader::new(source: impl Into<String>) -> RenderShader` | Compile and validate WGSL source defining `vertex` and `fragment`. |
 | `RenderShader::default` | `RenderShader::default() -> RenderShader` | Empty placeholder for `#[derive(Default)]` sketch fields initialized in `setup`. |
-| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, `[f32; 4]`, or any `Float*`/`Matrix*` value type) exposed as `u.<name>`. |
-| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value. |
+| `.uniform` | `.uniform(name, value) -> Self` | Builder method to declare a custom uniform (`f32`, `[f32; 2]`, `[f32; 4]`, any `Float*`/`Matrix*`, or `&Texture`) exposed as `u.<name>` (or `<name>` + `<name>_sampler` for textures). |
+| `.set` | `.set(&mut self, name, value)` | Update a declared custom uniform's value or rebind a declared texture. |
 | `.buffer` | `.buffer(name, &buf) -> Self` | Bind a GPU [`Buffer`](../buffer/) read-only (`var<storage, read> <name>: array<T>`) with automatic vertex/fragment stage visibility. |
 | `.set_buffer` | `.set_buffer(&mut self, name, &buf)` | Swap a bound buffer to another `Buffer` of the same element type without recompiling. |
 | `.highlight` | `.highlight(HighlightColor::X) -> Self` | Output covered fragments in the sketch's locked spot highlight color (ignoring grey value). |
@@ -92,5 +92,31 @@ sketch!(OrbitField);
   highlight pixels at the fragment's alpha coverage (ignoring the RGB grey
   value) using the sketch's locked spot color. `dither()` and subsequent
   `draw_shader()` calls apply automatically.
+- **3D clip-space mode & depth buffer**: Returning `Vertex(vec4f clip_pos)` or
+  `Vertex(vec4f clip_pos, Varyings(...))` instead of a 2D `vec2f` position is
+  detected automatically as 3D clip-space mode. Pass your own model, view, and
+  projection [`Matrix4`](../matrix4/) uniforms and multiply in WGSL (`u.proj *
+  u.view * u.model * vec4f(pos, 1.0)`). Clip-space coordinates follow WebGPU
+  conventions: X in `[-1, 1]` left-to-right, Y in `[-1, 1]` bottom-to-top, and Z
+  in `[0, 1]` near-to-far.
+  - Clip-space draws use a `Depth32Float` depth buffer with `LessEqual` depth
+    testing and depth writes enabled. Depth is cleared to `1.0` automatically at
+    the start of each frame and on mid-frame `background()` calls; call
+    [`clear_depth()`](../clear_depth/) to clear it mid-frame between 3D layers.
+  - **Interaction with 2D drawing & highlight**: Regular 2D shapes (`rect`,
+    `circle`, `image`), canvas-pixel `RenderShader`s, `PixelShader`s, and
+    `texture_to_canvas` do **not** read or write the depth buffer. Everything
+    still executes in exact call order: 2D shapes drawn before a 3D draw form a
+    backdrop, and 2D shapes drawn after land cleanly on top as an overlay.
+    Clip-space shaders write to the same color + highlight mask targets as 2D
+    `RenderShader`s (passing depth fragments update color, highlight mask, and
+    depth; `discard;` skips all three).
+  - Clip-mode draws enforce the exact same vertex/instance/pass caps as
+    canvas-pixel mode (`65,536` vertices, `65,536` instances, `262,144`
+    `vertex_count * instance_count` per draw, `1,048,576` vertices per frame,
+    `64` GPU passes per frame).
+- **Textures**: Bind up to 4 [`Texture`](../texture/)s with
+  `.uniform("name", &tex)` and swap per frame with `.set("name", &tex)`. Stage
+  visibility (vertex and/or fragment) is derived automatically from WGSL usage.
 - **CPU fallback**: In browsers without WebGPU, `RenderShader` draws are skipped
   and a single notice is logged once.

@@ -231,12 +231,29 @@ export class HipparchiaCore {
         wasm.hipparchiacore_buffer_write_oversized(this.__wbg_ptr, id, elem_kind, byte_len);
     }
     /**
+     * @returns {number}
+     */
+    canvas_to_texture() {
+        const ret = wasm.hipparchiacore_canvas_to_texture(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    canvas_to_texture_new() {
+        const ret = wasm.hipparchiacore_canvas_to_texture_new(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @param {number} x
      * @param {number} y
      * @param {number} d
      */
     circle(x, y, d) {
         wasm.hipparchiacore_circle(this.__wbg_ptr, x, y, d);
+    }
+    clear_depth() {
+        wasm.hipparchiacore_clear_depth(this.__wbg_ptr);
     }
     /**
      * @param {number} id
@@ -295,6 +312,40 @@ export class HipparchiaCore {
             throw e;
         }
         wasm.hipparchiacore_compute_shader_set_bytes(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} tex_id
+     * @param {boolean} linear
+     * @param {boolean} repeat
+     */
+    compute_shader_set_texture(id, name, tex_id, linear, repeat) {
+        const val2 = +id;
+        const val3 = +tex_id;
+        const val4 = +linear;
+        const val5 = +repeat;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_compute_shader_set_texture(this.__wbg_ptr, val2, ptr0, len0, val3, val4, val5);
+    }
+    /**
+     * @param {number} id
+     * @param {string} name
+     * @param {number} tex_id
+     * @param {boolean} linear
+     * @param {boolean} repeat
+     * @param {boolean} writable
+     */
+    compute_shader_texture(id, name, tex_id, linear, repeat, writable) {
+        const val2 = +id;
+        const val3 = +tex_id;
+        const val4 = +linear;
+        const val5 = +repeat;
+        const val6 = +writable;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.hipparchiacore_compute_shader_texture(this.__wbg_ptr, val2, ptr0, len0, val3, val4, val5, val6);
     }
     /**
      * @param {number} id
@@ -1057,6 +1108,49 @@ export class HipparchiaCore {
         }
     }
     /**
+     * @param {string} path
+     * @returns {number}
+     */
+    texture_from_image(path) {
+        const ptr0 = passStringToWasm0(path, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hipparchiacore_texture_from_image(this.__wbg_ptr, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} id
+     * @returns {number}
+     */
+    texture_height(id) {
+        const ret = wasm.hipparchiacore_texture_height(this.__wbg_ptr, id);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} w
+     * @param {number} h
+     * @returns {number}
+     */
+    texture_new(w, h) {
+        const ret = wasm.hipparchiacore_texture_new(this.__wbg_ptr, w, h);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} id
+     * @param {boolean} linear
+     * @param {boolean} repeat
+     */
+    texture_to_canvas(id, linear, repeat) {
+        wasm.hipparchiacore_texture_to_canvas(this.__wbg_ptr, id, linear, repeat);
+    }
+    /**
+     * @param {number} id
+     * @returns {number}
+     */
+    texture_width(id) {
+        const ret = wasm.hipparchiacore_texture_width(this.__wbg_ptr, id);
+        return ret >>> 0;
+    }
+    /**
      * @returns {number}
      */
     time() {
@@ -1543,7 +1637,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_4700(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_4756(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -2169,18 +2263,18 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3407);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 810, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3463);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 855, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_4722);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 856, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_4778);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 809, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3407_113);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 810, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3463_123);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -2220,22 +2314,22 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3407(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_3407(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_3463(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_3463(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_3407_113(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_3407_113(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_3463_123(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_3463_123(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_4700(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_4700(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_4756(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_4756(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_4722(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_4778(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_4722(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_4778(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

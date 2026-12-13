@@ -134,7 +134,16 @@ impl<S: Sketch> App<S> {
     }
 
     fn render_frame(&mut self) {
-        let (Some(window), Some(surface), Some(device), Some(queue), Some(config), Some(scene), Some(blit), Some(offscreen)) = (
+        let (
+            Some(window),
+            Some(surface),
+            Some(device),
+            Some(queue),
+            Some(config),
+            Some(scene),
+            Some(blit),
+            Some(offscreen),
+        ) = (
             &self.window,
             &self.surface,
             &self.device,
@@ -143,7 +152,8 @@ impl<S: Sketch> App<S> {
             self.scene.as_mut(),
             &self.blit,
             &self.offscreen,
-        ) else {
+        )
+        else {
             return;
         };
 
@@ -176,7 +186,9 @@ impl<S: Sketch> App<S> {
                 return;
             }
         };
-        let surface_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let surface_view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("hipparchia-frame-encoder"),
@@ -194,6 +206,7 @@ impl<S: Sketch> App<S> {
             &frame_cmds,
             self.h.images(),
             self.h.buffers(),
+            self.h.textures(),
         );
 
         // 2) copy (only when recording a GIF) and blit in one submit — live
@@ -209,7 +222,10 @@ impl<S: Sketch> App<S> {
                 Ok(rgba) => {
                     let path = self.h.gif_path().unwrap_or_default();
                     if self.h.record_gif_frame(cw, ch, &rgba) {
-                        println!("GIF saved: {path} ({cw}x{ch}, {} frames)", self.h.frame_count);
+                        println!(
+                            "GIF saved: {path} ({cw}x{ch}, {} frames)",
+                            self.h.frame_count
+                        );
                     }
                 }
                 Err(e) => eprintln!("save_gif: readback failed: {e}"),
