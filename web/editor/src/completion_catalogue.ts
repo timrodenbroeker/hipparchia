@@ -252,7 +252,7 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "struct",
     "signature": "struct RenderShader",
     "doc": "Custom WGSL vertex + fragment shader drawn with points, lines, triangles, or sized quads in canvas-pixel coordinates.",
-    "details": "Compile a custom WGSL vertex and fragment shader drawn with points, lines, or triangles in canvas-pixel coordinates.",
+    "details": "Compile a custom WGSL vertex and fragment shader drawn with points, lines, triangles, or sized quads in 2D canvas pixels or 3D clip space.",
     "category": "Post-processing"
   },
   {
@@ -306,8 +306,8 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "enum",
     "signature": "enum UniformValue",
     "doc": "Value of a custom shader uniform (`f32`, `vec2f`, `vec3f`, `vec4f`, `mat2x2f`, `mat3x3f`, `mat4x4f`, or a read-only `Texture` binding).",
-    "details": "",
-    "category": "Prelude"
+    "details": "Value type accepted by `.uniform(name, value)` and `.set(name, value)` on PixelShader, RenderShader, and ComputeShader.",
+    "category": "Post-processing"
   },
   {
     "label": "Vec2",
@@ -702,8 +702,8 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "fn",
     "signature": "fn progress() -> f32",
     "doc": "Normalized loop progress in `[0.0, 1.0)` over the frames set with `dur`, or `0.0` when no duration is set (same value passed to pixel shaders as `u.progress`).",
-    "details": "",
-    "category": "Prelude"
+    "details": "Return normalized loop progress in `[0.0, 1.0)` over the duration set with `dur()` (matching `u.progress` in shaders).",
+    "category": "Setup & lifecycle"
   },
   {
     "label": "push",
@@ -900,8 +900,8 @@ export const RUST_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "fn",
     "signature": "fn time() -> f32",
     "doc": "Elapsed sketch time in seconds (same value passed to pixel shaders as `u.time`).",
-    "details": "",
-    "category": "Prelude"
+    "details": "Return elapsed sketch time in seconds (matching `u.time` in shaders).",
+    "category": "Setup & lifecycle"
   },
   {
     "label": "translate",
@@ -1601,7 +1601,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Float(f32)",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1611,7 +1611,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat2([[f32; 2]; 2])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1621,7 +1621,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat3([[f32; 3]; 3])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1631,7 +1631,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Mat4([[f32; 4]; 4])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1641,7 +1641,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Texture(Texture)",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1651,7 +1651,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec2([f32; 2])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1661,7 +1661,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec3([f32; 3])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   },
   {
     "owner": "UniformValue",
@@ -1671,7 +1671,7 @@ export const RUST_PATH_ITEMS: ReadonlyArray<ScopedCompletion> = [
     "signature": "UniformValue::Vec4([f32; 4])",
     "doc": "Variant of UniformValue.",
     "details": "",
-    "category": "Enum"
+    "category": "Post-processing"
   }
 ];
 
@@ -2306,6 +2306,42 @@ export const WGSL_ITEMS: ReadonlyArray<StaticCompletion> = [
     "signature": "fn shade(uv: vec2f, color: vec4f) -> vec4f",
     "doc": "Entry-point fragment function required by every PixelShader.",
     "details": "Entry-point fragment function called for every pixel. `uv` is normalized (0..1), `color` is the current canvas pixel.",
+    "category": "WGSL entry"
+  },
+  {
+    "label": "vertex",
+    "insert": "fn vertex(index: u32, instance: u32) -> Vertex {\n    return Vertex(vec2f(64.0, 64.0));\n}",
+    "kind": "snippet",
+    "signature": "fn vertex(index: u32, instance: u32) -> Vertex",
+    "doc": "Vertex entry-point function required by every RenderShader.",
+    "details": "Return `Vertex(vec2f)` for 2D canvas pixels or `Vertex(vec4f)` for 3D clip space with automatic depth testing; pass `Varyings(...)` as a second argument when `struct Varyings` is declared.",
+    "category": "WGSL entry"
+  },
+  {
+    "label": "fragment",
+    "insert": "fn fragment(v: Varyings) -> vec4f {\n    return vec4f(1.0);\n}",
+    "kind": "snippet",
+    "signature": "fn fragment(v: Varyings) -> vec4f",
+    "doc": "Fragment entry-point function required by every RenderShader.",
+    "details": "Takes `v: Varyings` when `struct Varyings` is declared, or zero arguments (`fn fragment() -> vec4f`) otherwise. Output RGB is quantized to 128-level greyscale.",
+    "category": "WGSL entry"
+  },
+  {
+    "label": "Varyings",
+    "insert": "struct Varyings {\n    bright: f32,\n}",
+    "kind": "snippet",
+    "signature": "struct Varyings { ... }",
+    "doc": "Optional inter-stage struct passed from `vertex` to `fragment` in a RenderShader.",
+    "details": "Supports up to 8 scalar/vector fields (`f32`, `i32`, `u32`, `vec2f/3f/4f`, `vec2i/3i/4i`, `vec2u/3u/4u`); integer fields automatically receive `@interpolate(flat)`.",
+    "category": "WGSL entry"
+  },
+  {
+    "label": "main",
+    "insert": "fn main(id: vec3u) {\n    \n}",
+    "kind": "snippet",
+    "signature": "fn main(id: vec3u)",
+    "doc": "Entry-point compute function required by every ComputeShader.",
+    "details": "Called for every dispatched invocation (`id.x`, `id.y`, `id.z` within the counts passed to `dispatch` / `dispatch_2d` / `dispatch_3d`). Hipparchia supplies `@compute`, workgroup size, and bounds checks automatically.",
     "category": "WGSL entry"
   },
   {
@@ -3051,7 +3087,7 @@ export const WGSL_ITEMS: ReadonlyArray<StaticCompletion> = [
     "insert": "vec4f",
     "kind": "wgsl_type",
     "signature": "vec4f(x: f32, y: f32, z: f32, w: f32)",
-    "doc": "4-component f32 vector (RGBA color).",
+    "doc": "4-component f32 vector (RGBA color or 3D clip-space position).",
     "details": "",
     "category": "WGSL type"
   },
@@ -3065,11 +3101,47 @@ export const WGSL_ITEMS: ReadonlyArray<StaticCompletion> = [
     "category": "WGSL type"
   },
   {
+    "label": "vec3i",
+    "insert": "vec3i",
+    "kind": "wgsl_type",
+    "signature": "vec3i(x: i32, y: i32, z: i32)",
+    "doc": "3-component i32 vector.",
+    "details": "",
+    "category": "WGSL type"
+  },
+  {
+    "label": "vec4i",
+    "insert": "vec4i",
+    "kind": "wgsl_type",
+    "signature": "vec4i(x: i32, y: i32, z: i32, w: i32)",
+    "doc": "4-component i32 vector.",
+    "details": "",
+    "category": "WGSL type"
+  },
+  {
     "label": "vec2u",
     "insert": "vec2u",
     "kind": "wgsl_type",
     "signature": "vec2u(x: u32, y: u32)",
     "doc": "2-component u32 vector.",
+    "details": "",
+    "category": "WGSL type"
+  },
+  {
+    "label": "vec3u",
+    "insert": "vec3u",
+    "kind": "wgsl_type",
+    "signature": "vec3u(x: u32, y: u32, z: u32)",
+    "doc": "3-component u32 vector (used for ComputeShader `id: vec3u`).",
+    "details": "",
+    "category": "WGSL type"
+  },
+  {
+    "label": "vec4u",
+    "insert": "vec4u",
+    "kind": "wgsl_type",
+    "signature": "vec4u(x: u32, y: u32, z: u32, w: u32)",
+    "doc": "4-component u32 vector.",
     "details": "",
     "category": "WGSL type"
   },
@@ -3097,6 +3169,15 @@ export const WGSL_ITEMS: ReadonlyArray<StaticCompletion> = [
     "kind": "wgsl_type",
     "signature": "mat4x4f",
     "doc": "4x4 f32 matrix.",
+    "details": "",
+    "category": "WGSL type"
+  },
+  {
+    "label": "Vertex",
+    "insert": "Vertex",
+    "kind": "wgsl_type",
+    "signature": "Vertex(pos[, Varyings(...)])",
+    "doc": "Return type of RenderShader `fn vertex(index: u32, instance: u32) -> Vertex` (`vec2f` canvas pixels or `vec4f` 3D clip space).",
     "details": "",
     "category": "WGSL type"
   },

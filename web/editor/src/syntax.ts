@@ -156,6 +156,9 @@ const WGSL_TYPES = new Set([
   "array",
   "sampler",
   "texture_2d",
+  "texture_storage_2d",
+  "Vertex",
+  "Varyings",
 ]);
 
 function isAsciiWhitespace(ch: number): boolean {
@@ -601,7 +604,11 @@ export function tokenizeRustLine(line: string, state: TokenizerState): RustToken
         state.shaderCallState = "none";
         out.push({ kind: "macro", text: line.slice(start, i) });
       } else {
-        if (ident === "PixelShader") {
+        if (
+          ident === "PixelShader" ||
+          ident === "RenderShader" ||
+          ident === "ComputeShader"
+        ) {
           state.shaderCallState = "pixelShader";
         } else if (state.shaderCallState === "colonColon" && ident === "new") {
           state.shaderCallState = "new";

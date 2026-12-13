@@ -941,6 +941,18 @@ pub fn validate_compute_wgsl(
     uniforms: &[(String, UniformValue)],
     buffers: &[(String, BufferElementKind, bool)],
 ) -> Result<(), ShaderError> {
+    validate_compute_wgsl_with_textures(user_source, uniforms, buffers, &[])
+}
+
+/// Validate [`ComputeShader`] WGSL source with custom uniforms, bound buffer
+/// declarations `(name, elem_kind, writable)`, and bound texture declarations
+/// `(name, writable)` (for `.texture(name, &tex)` / `.texture_read(name, &tex)`).
+pub fn validate_compute_wgsl_with_textures(
+    user_source: &str,
+    uniforms: &[(String, UniformValue)],
+    buffers: &[(String, BufferElementKind, bool)],
+    extra_textures: &[(String, bool)],
+) -> Result<(), ShaderError> {
     let mut scalar_uniforms = Vec::new();
     let mut textures = Vec::new();
     for (name, val) in uniforms {
@@ -954,6 +966,17 @@ pub fn validate_compute_wgsl(
             });
         } else {
             scalar_uniforms.push((name.clone(), *val));
+        }
+    }
+    for (name, writable) in extra_textures {
+        if !textures.iter().any(|t| t.name == *name) {
+            textures.push(ShaderTextureSlot {
+                name: name.clone(),
+                texture_id: 0,
+                linear: false,
+                repeat: false,
+                writable: *writable,
+            });
         }
     }
     let slots: Vec<ShaderBufferSlot> = buffers

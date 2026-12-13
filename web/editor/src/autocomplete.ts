@@ -25,7 +25,21 @@ export interface CompletionItem {
   readonly category: string;
 }
 
+export type WgslShaderKind = "pixel" | "render" | "compute";
+
+export interface WgslBufferBinding {
+  readonly name: string;
+  readonly elemType: string;
+  readonly writable: boolean;
+}
+
+export interface WgslTextureBinding {
+  readonly name: string;
+  readonly writable: boolean;
+}
+
 export interface WgslShaderBlock {
+  readonly kind: WgslShaderKind;
   readonly contentStart: number;
   readonly contentEnd: number;
   readonly startLine: number;
@@ -35,6 +49,8 @@ export interface WgslShaderBlock {
   readonly isRaw: boolean;
   readonly wgslSource: string;
   readonly uniforms: Array<{ readonly name: string; readonly wgslType: string }>;
+  readonly buffers: WgslBufferBinding[];
+  readonly textures: WgslTextureBinding[];
 }
 
 export interface StructFieldInfo {
@@ -80,6 +96,7 @@ export interface BufferScan {
   readonly enums: UserEnumInfo[];
   readonly fns: UserFnInfo[];
   readonly locals: LocalBindingInfo[];
+  readonly bufferElemTypes: Map<string, string>;
 }
 
 export interface CompletionQuery {
@@ -95,9 +112,16 @@ export interface WgslValidatorError {
   readonly column?: number;
 }
 
+export interface WgslBlockBindings {
+  readonly kind: WgslShaderKind;
+  readonly buffersSpec: string;
+  readonly texturesSpec: string;
+}
+
 export type WgslValidateFn = (
   source: string,
   uniformsSpec: string,
+  bindings?: WgslBlockBindings,
 ) => WgslValidatorError | null;
 
 export function kindBadge(kind: CompletionKind): string {
@@ -255,23 +279,390 @@ function extractStringLiteralContents(
   return null;
 }
 
-function inferUniformWgslType(expr: string): string {
-  const trimmed = expr.trim();
-  if (trimmed.includes("UniformValue::Vec4")) return "vec4f";
-  if (trimmed.includes("UniformValue::Vec2")) return "vec2f";
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1);
-    let depth = 0;
-    let commas = 0;
-    for (let i = 0; i < inner.length; i++) {
-      const ch = inner[i];
-      if (ch === "(" || ch === "[" || ch === "{") depth += 1;
-      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
-      else if (ch === "," && depth === 0) commas += 1;
+function isSimpleIdent(s: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+}
+
+function stripBalancedParens(s: string): string | null {
+  if (!s.startsWith("(") || !s.endsWith(")")) return null;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0 && i + 1 < s.length) return null;
     }
-    if (commas === 1) return "vec2f";
-    if (commas === 3) return "vec4f";
   }
+  return depth === 0 ? s.slice(1, -1) : null;
+}
+
+function stripExprWrappers(expr: string): string {
+  let trimmed = expr.trim().replace(/,\s*$/, "").trim();
+  for (let pass = 0; pass < 8; pass++) {
+    const prev = trimmed;
+    if (trimmed.startsWith("&")) {
+      trimmed = trimmed.slice(1).trimStart();
+      if (/^mut(?:\s|\()/.test(trimmed)) {
+        trimmed = trimmed.slice(3).trimStart();
+      }
+    } else if (trimmed.startsWith("*")) {
+      trimmed = trimmed.slice(1).trimStart();
+    } else if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
+      const inner = stripBalancedParens(trimmed);
+      if (inner !== null) trimmed = inner.trim();
+    } else if (trimmed.startsWith("UniformValue::from")) {
+      const inner = stripBalancedParens(trimmed.slice("UniformValue::from".length).trim());
+      if (inner !== null) trimmed = inner.trim();
+    }
+    if (trimmed === prev) break;
+  }
+  return trimmed;
+}
+
+function rustTypeToWgslUniformType(ty: string): string | null {
+  const clean = ty
+    .trim()
+    .replace(/^&+/, "")
+    .trim()
+    .replace(/^mut\s+/, "")
+    .trim();
+  if (!clean) return null;
+  if (clean.startsWith("[") && clean.endsWith("]")) {
+    const compact = clean.replace(/\s+/g, "");
+    if (compact === "[f32;2]") return "vec2f";
+    if (compact === "[f32;3]") return "vec3f";
+    if (compact === "[f32;4]") return "vec4f";
+    return null;
+  }
+  const segs = clean.split("::");
+  const base = segs[segs.length - 1].trim();
+  switch (base) {
+    case "Texture":
+      return "texture_2d<f32>";
+    case "Float2":
+    case "Vec2":
+      return "vec2f";
+    case "Float3":
+    case "Vec3":
+      return "vec3f";
+    case "Float4":
+    case "Vec4":
+      return "vec4f";
+    case "Matrix2":
+    case "Float2x2":
+      return "mat2x2f";
+    case "Matrix3":
+    case "Float3x3":
+      return "mat3x3f";
+    case "Matrix4":
+    case "Float4x4":
+      return "mat4x4f";
+    case "f32":
+    case "Float":
+      return "f32";
+    default:
+      return null;
+  }
+}
+
+function rustBufferElemToWgsl(ty: string): string | null {
+  const mapped = rustTypeToWgslUniformType(ty);
+  if (mapped === null || mapped === "texture_2d<f32>") return null;
+  return mapped;
+}
+
+function extractTurbofishType(expr: string, prefix: string): string | null {
+  const pos = expr.indexOf(prefix);
+  if (pos === -1) return null;
+  const rest = expr.slice(pos + prefix.length).trimStart();
+  if (!rest.startsWith("::<")) return null;
+  const inner = rest.slice(3);
+  let depth = 1;
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === "<") depth += 1;
+    else if (inner[i] === ">") {
+      depth -= 1;
+      if (depth === 0) return inner.slice(0, i).trim();
+    }
+  }
+  return null;
+}
+
+function inferBufferConstructorElemType(
+  rhs: string,
+  locals: ReadonlyArray<LocalBindingInfo>,
+): string | null {
+  let trimmed = stripExprWrappers(rhs);
+  if (trimmed.endsWith(".clone()")) {
+    trimmed = trimmed.slice(0, -".clone()".length).trimEnd();
+  }
+  if (!trimmed.includes("Buffer::")) return null;
+  const tf =
+    extractTurbofishType(trimmed, "Buffer::new") ??
+    extractTurbofishType(trimmed, "Buffer::from_slice");
+  if (tf !== null) {
+    const mapped = rustBufferElemToWgsl(tf);
+    if (mapped !== null) return mapped;
+  }
+  const fsIdx = trimmed.indexOf("Buffer::from_slice");
+  if (fsIdx !== -1) {
+    const rest = trimmed.slice(fsIdx + "Buffer::from_slice".length);
+    const open = rest.indexOf("(");
+    if (open !== -1) {
+      const args = rest.slice(open + 1).trim().replace(/\)\s*$/, "").trim();
+      const markers: ReadonlyArray<readonly [string, string]> = [
+        ["Matrix4::", "mat4x4f"],
+        ["Float4x4::", "mat4x4f"],
+        ["Matrix3::", "mat3x3f"],
+        ["Float3x3::", "mat3x3f"],
+        ["Matrix2::", "mat2x2f"],
+        ["Float2x2::", "mat2x2f"],
+        ["Float4::", "vec4f"],
+        ["Vec4::", "vec4f"],
+        ["Float3::", "vec3f"],
+        ["Vec3::", "vec3f"],
+        ["Float2::", "vec2f"],
+        ["Vec2::", "vec2f"],
+        ["Float::", "f32"],
+      ];
+      for (const [needle, wgslTy] of markers) {
+        if (args.includes(needle)) return wgslTy;
+      }
+      const argBase = stripExprWrappers(args);
+      if (isSimpleIdent(argBase)) {
+        const loc = locals.find((l) => l.name === argBase);
+        if (loc && loc.ty) {
+          const lt = loc.ty.indexOf("<");
+          const gt = loc.ty.lastIndexOf(">");
+          let inner: string | null = null;
+          if (lt !== -1 && gt > lt) inner = loc.ty.slice(lt + 1, gt);
+          else if (loc.ty.startsWith("[")) inner = loc.ty.slice(1).split(";")[0];
+          if (inner !== null) {
+            const mapped = rustBufferElemToWgsl(inner);
+            if (mapped !== null) return mapped;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function inferBufferElemWgslType(
+  expr: string,
+  locals: ReadonlyArray<LocalBindingInfo>,
+  bufferElemTypes: ReadonlyMap<string, string>,
+): string {
+  const inline = inferBufferConstructorElemType(expr, locals);
+  if (inline !== null) return inline;
+  let base = stripExprWrappers(expr);
+  if (base.endsWith(".clone()")) {
+    base = base.slice(0, -".clone()".length).trimEnd();
+  }
+  const normalized = base.replace(/\s+/g, "");
+  const direct = bufferElemTypes.get(normalized);
+  if (direct) return direct;
+  const dotIdx = normalized.lastIndexOf(".");
+  if (dotIdx !== -1) {
+    const field = bufferElemTypes.get(normalized.slice(dotIdx + 1));
+    if (field) return field;
+  }
+  return "f32";
+}
+
+function inferArrayLiteralWgslType(trimmed: string): string | null {
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  const inner = trimmed.slice(1, -1);
+  let depth = 0;
+  let commas = 0;
+  let semiPos = -1;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) commas += 1;
+    else if (ch === ";" && depth === 0 && semiPos === -1) semiPos = i;
+  }
+  if (semiPos !== -1) {
+    const count = inner.slice(semiPos + 1).trim();
+    if (count === "2") return "vec2f";
+    if (count === "3") return "vec3f";
+    if (count === "4") return "vec4f";
+    return null;
+  }
+  if (commas === 1) return "vec2f";
+  if (commas === 2) return "vec3f";
+  if (commas === 3) return "vec4f";
+  return null;
+}
+
+function inferConstructorWgslType(trimmed: string): string | null {
+  const open = trimmed.indexOf("(");
+  if (open === -1) return null;
+  const head = trimmed.slice(0, open).trim();
+  if (!head || !/^[A-Za-z0-9_:]+$/.test(head)) return null;
+  const segments = head.split("::");
+  const last = segments[segments.length - 1];
+  const prev = segments.length >= 2 ? segments[segments.length - 2] : null;
+
+  if (prev === "UniformValue") {
+    switch (last) {
+      case "Texture":
+        return "texture_2d<f32>";
+      case "Mat4":
+        return "mat4x4f";
+      case "Mat3":
+        return "mat3x3f";
+      case "Mat2":
+        return "mat2x2f";
+      case "Vec4":
+        return "vec4f";
+      case "Vec3":
+        return "vec3f";
+      case "Vec2":
+        return "vec2f";
+      case "Float":
+        return "f32";
+      default:
+        return null;
+    }
+  }
+
+  if (prev !== null) {
+    switch (prev) {
+      case "Texture":
+        return "texture_2d<f32>";
+      case "Matrix4":
+      case "Float4x4":
+        return "mat4x4f";
+      case "Matrix3":
+      case "Float3x3":
+        return "mat3x3f";
+      case "Matrix2":
+      case "Float2x2":
+        return "mat2x2f";
+      case "Float4":
+      case "Vec4":
+        return "vec4f";
+      case "Float3":
+      case "Vec3":
+        return "vec3f";
+      case "Float2":
+      case "Vec2":
+        return "vec2f";
+      case "Float":
+        return "f32";
+      default:
+        break;
+    }
+  }
+
+  if (last === "canvas_to_texture" || last === "canvas_to_texture_new") {
+    return "texture_2d<f32>";
+  }
+  return null;
+}
+
+function inferUniformWgslType(
+  expr: string,
+  callOffset: number,
+  structs: ReadonlyArray<StructInfo>,
+  implSpans: ReadonlyArray<ImplSpan>,
+  locals: ReadonlyArray<LocalBindingInfo>,
+  fns: ReadonlyArray<UserFnInfo>,
+): string {
+  const trimmed = stripExprWrappers(expr);
+  const ctor = inferConstructorWgslType(trimmed);
+  if (ctor !== null) return ctor;
+  const arr = inferArrayLiteralWgslType(trimmed);
+  if (arr !== null) return arr;
+
+  let base = trimmed;
+  let sawTextureMethod = false;
+  while (true) {
+    const stripped = base.trimEnd();
+    if (stripped.endsWith(".clone()")) {
+      base = stripped.slice(0, -".clone()".length).trimEnd();
+      continue;
+    }
+    let matchedTex = false;
+    for (const suffix of [".linear()", ".nearest()", ".repeat()", ".clamp()"]) {
+      if (stripped.endsWith(suffix)) {
+        base = stripped.slice(0, -suffix.length).trimEnd();
+        sawTextureMethod = true;
+        matchedTex = true;
+        break;
+      }
+    }
+    if (!matchedTex) break;
+  }
+  if (sawTextureMethod) return "texture_2d<f32>";
+
+  const dotPos = base.lastIndexOf(".");
+  if (dotPos !== -1) {
+    const owner = base.slice(0, dotPos).trim();
+    const field = base.slice(dotPos + 1).trim();
+    if (isSimpleIdent(field)) {
+      if (owner === "self") {
+        let activeStruct: string | null = null;
+        for (let idx = implSpans.length - 1; idx >= 0; idx--) {
+          const sp = implSpans[idx];
+          if (callOffset >= sp.start && callOffset <= sp.end) {
+            activeStruct = sp.targetStruct;
+            break;
+          }
+        }
+        if (activeStruct !== null) {
+          const st = structs.find((s) => s.name === activeStruct);
+          const f = st?.fields.find((ff) => ff.name === field);
+          if (f) {
+            const mapped = rustTypeToWgslUniformType(f.ty);
+            if (mapped !== null) return mapped;
+          }
+        }
+        for (const st of structs) {
+          const f = st.fields.find((ff) => ff.name === field);
+          if (f) {
+            const mapped = rustTypeToWgslUniformType(f.ty);
+            if (mapped !== null) return mapped;
+          }
+        }
+      } else if (isSimpleIdent(owner)) {
+        const loc = locals.find((l) => l.name === owner);
+        if (loc?.receiverKind) {
+          const st = structs.find((s) => s.name === loc.receiverKind);
+          const f = st?.fields.find((ff) => ff.name === field);
+          if (f) {
+            const mapped = rustTypeToWgslUniformType(f.ty);
+            if (mapped !== null) return mapped;
+          }
+        }
+      }
+    }
+  }
+
+  if (isSimpleIdent(base)) {
+    const loc = locals.find((l) => l.name === base);
+    if (loc) {
+      const mapped = rustTypeToWgslUniformType(loc.ty);
+      if (mapped !== null) return mapped;
+    }
+  }
+
+  const open = base.indexOf("(");
+  if (open !== -1 && base.endsWith(")")) {
+    const callee = base.slice(0, open).trim();
+    if (isSimpleIdent(callee)) {
+      const fnInfo = fns.find((f) => f.name === callee && f.owner === null);
+      const arrowIdx = fnInfo?.signature.indexOf("->") ?? -1;
+      if (fnInfo && arrowIdx !== -1) {
+        const mapped = rustTypeToWgslUniformType(fnInfo.signature.slice(arrowIdx + 2));
+        if (mapped !== null) return mapped;
+      }
+    }
+  }
+
   return "f32";
 }
 
@@ -283,6 +674,7 @@ function classifyReceiverType(ty: string): string | null {
   const clean = ty
     .trim()
     .replace(/^&+/, "")
+    .trim()
     .replace(/^mut\s+/, "")
     .trim();
   if (!clean) return null;
@@ -292,20 +684,96 @@ function classifyReceiverType(ty: string): string | null {
   if (clean.startsWith("List<") || clean.startsWith("Vec<") || clean === "List" || clean === "Vec") {
     return "List";
   }
-  if (clean === "PixelShader" || clean.endsWith("::PixelShader")) {
-    return "PixelShader";
+  const segs = clean.split("::");
+  const lastSeg = segs[segs.length - 1].trim();
+  switch (lastSeg) {
+    case "PixelShader":
+      return "PixelShader";
+    case "RenderShader":
+      return "RenderShader";
+    case "ComputeShader":
+      return "ComputeShader";
+    case "Buffer":
+      return "Buffer";
+    case "Texture":
+      return "Texture";
+    case "Float":
+      return "Float";
+    case "Float2":
+    case "Vec2":
+      return "Float2";
+    case "Float3":
+    case "Vec3":
+      return "Float3";
+    case "Float4":
+    case "Vec4":
+      return "Float4";
+    case "Matrix2":
+    case "Float2x2":
+      return "Matrix2";
+    case "Matrix3":
+    case "Float3x3":
+      return "Matrix3";
+    case "Matrix4":
+    case "Float4x4":
+      return "Matrix4";
+    default:
+      break;
   }
-  const base = clean.split("<")[0].trim();
+  const base = lastSeg.split("<")[0].trim();
   if (/^[A-Z][A-Za-z0-9_]*$/.test(base)) {
     return base;
   }
   return null;
 }
 
-function inferRustExprType(rhs: string): string | null {
+function inferRustExprType(rhs: string, fns: ReadonlyArray<UserFnInfo>): string | null {
   const t = rhs.trim();
   if (t.startsWith("PixelShader::")) return "PixelShader";
+  if (t.startsWith("RenderShader::")) return "RenderShader";
+  if (t.startsWith("ComputeShader::")) return "ComputeShader";
+  if (t.startsWith("Buffer::")) return "Buffer";
   if (t.startsWith("list!") || t.startsWith("Vec::") || t.startsWith("vec!")) return "List<_>";
+  const ctor = inferConstructorWgslType(t);
+  if (ctor !== null) {
+    switch (ctor) {
+      case "texture_2d<f32>":
+        return "Texture";
+      case "vec2f":
+        return "Float2";
+      case "vec3f":
+        return "Float3";
+      case "vec4f":
+        return "Float4";
+      case "mat2x2f":
+        return "Matrix2";
+      case "mat3x3f":
+        return "Matrix3";
+      case "mat4x4f":
+        return "Matrix4";
+      default:
+        return "f32";
+    }
+  }
+  const arr = inferArrayLiteralWgslType(t);
+  if (arr === "vec2f") return "[f32; 2]";
+  if (arr === "vec3f") return "[f32; 3]";
+  if (arr === "vec4f") return "[f32; 4]";
+  if ([".linear()", ".nearest()", ".repeat()", ".clamp()"].some((s) => t.endsWith(s))) {
+    return "Texture";
+  }
+  const open = t.indexOf("(");
+  if (open !== -1 && t.endsWith(")")) {
+    const callee = t.slice(0, open).trim();
+    if (isSimpleIdent(callee)) {
+      const fnInfo = fns.find((f) => f.name === callee && f.owner === null);
+      const arrowIdx = fnInfo?.signature.indexOf("->") ?? -1;
+      if (fnInfo && arrowIdx !== -1) {
+        const ret = fnInfo.signature.slice(arrowIdx + 2).trim();
+        if (ret) return ret;
+      }
+    }
+  }
   return null;
 }
 
@@ -512,131 +980,9 @@ export function scanBuffer(source: string): BufferScan {
 
   const tokText = (idx: number): string => source.slice(toks[idx].start, toks[idx].end);
 
-  // Pass 2: Extract PixelShader::new(<string>) + chained .uniform("name", expr)
-  for (let t = 0; t < toks.length; t++) {
-    if (
-      toks[t].kind === "ident" &&
-      tokText(t) === "PixelShader" &&
-      t + 4 < toks.length &&
-      toks[t + 1].kind === "colonColon" &&
-      toks[t + 2].kind === "ident" &&
-      tokText(t + 2) === "new" &&
-      toks[t + 3].kind === "lParen" &&
-      toks[t + 4].kind === "string"
-    ) {
-      const strTok = toks[t + 4];
-      const extracted = extractStringLiteralContents(source, strTok.start, strTok.end);
-      if (!extracted) continue;
-      const callLoc = offsetToLineColFast(toks[t].start);
-      const startLoc = offsetToLineColFast(extracted.contentStart);
+  const bufferElemTypes = new Map<string, string>();
 
-      let after = t + 5;
-      while (after < toks.length && toks[after].kind !== "rParen") after += 1;
-      if (after < toks.length) after += 1;
-
-      const uniforms: Array<{ name: string; wgslType: string }> = [];
-      while (
-        after + 3 < toks.length &&
-        toks[after].kind === "dot" &&
-        toks[after + 1].kind === "ident" &&
-        tokText(after + 1) === "uniform" &&
-        toks[after + 2].kind === "lParen"
-      ) {
-        let p = after + 3;
-        let depth = 1;
-        const argStart = p;
-        let commaPos = -1;
-        let callEnd = toks.length;
-        while (p < toks.length && depth > 0) {
-          if (toks[p].kind === "lParen") depth += 1;
-          else if (toks[p].kind === "rParen") {
-            depth -= 1;
-            if (depth === 0) {
-              callEnd = p;
-              break;
-            }
-          } else if (toks[p].kind === "comma" && depth === 1 && commaPos === -1) {
-            commaPos = p;
-          }
-          p += 1;
-        }
-        if (argStart < callEnd && toks[argStart].kind === "string") {
-          const uNameInfo = extractStringLiteralContents(
-            source,
-            toks[argStart].start,
-            toks[argStart].end,
-          );
-          if (uNameInfo && uNameInfo.text.length > 0) {
-            const expr =
-              commaPos !== -1 && commaPos + 1 < callEnd
-                ? source.slice(toks[commaPos + 1].start, toks[callEnd - 1].end)
-                : "";
-            const wgslType = inferUniformWgslType(expr);
-            if (!uniforms.some((u) => u.name === uNameInfo.text)) {
-              uniforms.push({ name: uNameInfo.text, wgslType });
-            }
-          }
-        }
-        after = callEnd < toks.length ? callEnd + 1 : toks.length;
-      }
-
-      wgslBlocks.push({
-        contentStart: extracted.contentStart,
-        contentEnd: extracted.contentEnd,
-        startLine: startLoc.line,
-        startCol: startLoc.col,
-        callLine: callLoc.line,
-        callCol: callLoc.col,
-        isRaw: extracted.isRaw,
-        wgslSource: extracted.text,
-        uniforms,
-      });
-    }
-  }
-
-  // Attach .add_uniform("name", expr) if single shader block
-  if (wgslBlocks.length === 1) {
-    for (let k = 0; k + 4 < toks.length; k++) {
-      if (
-        toks[k].kind === "dot" &&
-        toks[k + 1].kind === "ident" &&
-        tokText(k + 1) === "add_uniform" &&
-        toks[k + 2].kind === "lParen" &&
-        toks[k + 3].kind === "string"
-      ) {
-        let p = k + 3;
-        let depth = 1;
-        let commaPos = -1;
-        let callEnd = toks.length;
-        while (p < toks.length && depth > 0) {
-          if (toks[p].kind === "lParen") depth += 1;
-          else if (toks[p].kind === "rParen") {
-            depth -= 1;
-            if (depth === 0) {
-              callEnd = p;
-              break;
-            }
-          } else if (toks[p].kind === "comma" && depth === 1 && commaPos === -1) {
-            commaPos = p;
-          }
-          p += 1;
-        }
-        const uNameInfo = extractStringLiteralContents(source, toks[k + 3].start, toks[k + 3].end);
-        if (uNameInfo && uNameInfo.text.length > 0) {
-          const expr =
-            commaPos !== -1 && commaPos + 1 < callEnd
-              ? source.slice(toks[commaPos + 1].start, toks[callEnd - 1].end)
-              : "";
-          const wgslType = inferUniformWgslType(expr);
-          if (!wgslBlocks[0].uniforms.some((u) => u.name === uNameInfo.text)) {
-            wgslBlocks[0].uniforms.push({ name: uNameInfo.text, wgslType });
-          }
-        }
-      }
-    }
-  }
-
-  // Pass 3: Scan structs, enums, impl spans, fns, and local bindings
+  // Pass 2: Scan structs, enums, impl spans, fns, local bindings, and Buffer element types
   let braceDepth = 0;
   const implStack: Array<{ depth: number; target: string }> = [];
   const seenLocals = new Set<string>();
@@ -867,12 +1213,19 @@ export function scanBuffer(source: string): BufferScan {
             ty = compactWs(source.slice(tyStart, toks[k2 - 1].end));
           }
         }
-        if (!ty && k2 < toks.length && toks[k2].kind === "eq") {
+        if (k2 < toks.length && toks[k2].kind === "eq") {
           const rhsStart = toks[k2 + 1]?.start;
           let r = k2 + 1;
           while (r < toks.length && toks[r].kind !== "semi") r += 1;
           if (rhsStart !== undefined && r > k2 + 1) {
-            ty = inferRustExprType(source.slice(rhsStart, toks[r - 1].end)) ?? "";
+            const rhs = source.slice(rhsStart, toks[r - 1].end);
+            if (!ty) {
+              ty = inferRustExprType(rhs, fns) ?? "";
+            }
+            const bufElem = inferBufferConstructorElemType(rhs, locals);
+            if (bufElem !== null) {
+              bufferElemTypes.set(vname, bufElem);
+            }
           }
         }
         if (vname !== "_" && !seenLocals.has(vname)) {
@@ -881,6 +1234,38 @@ export function scanBuffer(source: string): BufferScan {
         }
       }
       continue;
+    }
+
+    if (
+      word === "self" &&
+      idx + 4 < toks.length &&
+      toks[idx + 1].kind === "dot" &&
+      toks[idx + 2].kind === "ident" &&
+      toks[idx + 3].kind === "eq"
+    ) {
+      const fname = tokText(idx + 2);
+      const rhsStart = toks[idx + 4].start;
+      let r = idx + 4;
+      while (r < toks.length && toks[r].kind !== "semi") r += 1;
+      if (r > idx + 4) {
+        const rhs = source.slice(rhsStart, toks[r - 1].end);
+        const bufElem = inferBufferConstructorElemType(rhs, locals);
+        if (bufElem !== null) {
+          bufferElemTypes.set(`self.${fname}`, bufElem);
+          if (!bufferElemTypes.has(fname)) bufferElemTypes.set(fname, bufElem);
+        }
+      }
+    } else if (idx + 2 < toks.length && toks[idx + 1].kind === "eq") {
+      const rhsStart = toks[idx + 2].start;
+      let r = idx + 2;
+      while (r < toks.length && toks[r].kind !== "semi") r += 1;
+      if (r > idx + 2) {
+        const rhs = source.slice(rhsStart, toks[r - 1].end);
+        const bufElem = inferBufferConstructorElemType(rhs, locals);
+        if (bufElem !== null) {
+          bufferElemTypes.set(word, bufElem);
+        }
+      }
     }
 
     if (
@@ -897,6 +1282,243 @@ export function scanBuffer(source: string): BufferScan {
     }
   }
 
+  // Pass 3: Extract PixelShader/RenderShader/ComputeShader::new(<string>) + chained calls
+  const blockOwners: Array<string | null> = [];
+  for (let t = 0; t < toks.length; t++) {
+    if (toks[t].kind !== "ident") continue;
+    const ctorName = tokText(t);
+    const shaderKind: WgslShaderKind | null =
+      ctorName === "PixelShader"
+        ? "pixel"
+        : ctorName === "RenderShader"
+          ? "render"
+          : ctorName === "ComputeShader"
+            ? "compute"
+            : null;
+    if (
+      shaderKind !== null &&
+      t + 4 < toks.length &&
+      toks[t + 1].kind === "colonColon" &&
+      toks[t + 2].kind === "ident" &&
+      tokText(t + 2) === "new" &&
+      toks[t + 3].kind === "lParen" &&
+      toks[t + 4].kind === "string"
+    ) {
+      const strTok = toks[t + 4];
+      const extracted = extractStringLiteralContents(source, strTok.start, strTok.end);
+      if (!extracted) continue;
+      const callLoc = offsetToLineColFast(toks[t].start);
+      const startLoc = offsetToLineColFast(extracted.contentStart);
+
+      let owner: string | null = null;
+      if (t >= 2 && toks[t - 1].kind === "eq") {
+        if (
+          t >= 4 &&
+          toks[t - 4].kind === "ident" &&
+          tokText(t - 4) === "self" &&
+          toks[t - 3].kind === "dot" &&
+          toks[t - 2].kind === "ident"
+        ) {
+          owner = `self.${tokText(t - 2)}`;
+        } else if (toks[t - 2].kind === "ident") {
+          owner = tokText(t - 2);
+        }
+      }
+
+      let after = t + 4;
+      let newDepth = 1;
+      while (after < toks.length && newDepth > 0) {
+        if (toks[after].kind === "lParen") newDepth += 1;
+        else if (toks[after].kind === "rParen") newDepth -= 1;
+        after += 1;
+      }
+
+      const uniforms: Array<{ name: string; wgslType: string }> = [];
+      const buffers: WgslBufferBinding[] = [];
+      const textures: WgslTextureBinding[] = [];
+      while (
+        after + 2 < toks.length &&
+        toks[after].kind === "dot" &&
+        toks[after + 1].kind === "ident" &&
+        toks[after + 2].kind === "lParen"
+      ) {
+        const method = tokText(after + 1);
+        if (
+          method !== "uniform" &&
+          method !== "buffer" &&
+          method !== "buffer_read" &&
+          method !== "texture" &&
+          method !== "texture_read" &&
+          method !== "highlight"
+        ) {
+          break;
+        }
+        const callOffset = toks[after].start;
+        let p = after + 3;
+        let depth = 1;
+        const argStart = p;
+        let commaPos = -1;
+        let callEnd = toks.length;
+        while (p < toks.length && depth > 0) {
+          if (toks[p].kind === "lParen") depth += 1;
+          else if (toks[p].kind === "rParen") {
+            depth -= 1;
+            if (depth === 0) {
+              callEnd = p;
+              break;
+            }
+          } else if (toks[p].kind === "comma" && depth === 1 && commaPos === -1) {
+            commaPos = p;
+          }
+          p += 1;
+        }
+        if (method !== "highlight" && argStart < callEnd && toks[argStart].kind === "string") {
+          const bNameInfo = extractStringLiteralContents(
+            source,
+            toks[argStart].start,
+            toks[argStart].end,
+          );
+          if (bNameInfo && bNameInfo.text.length > 0) {
+            const expr =
+              commaPos !== -1 && commaPos + 1 < callEnd
+                ? source.slice(toks[commaPos + 1].start, toks[callEnd - 1].end)
+                : "";
+            if (method === "uniform") {
+              const wgslType = inferUniformWgslType(
+                expr,
+                callOffset,
+                structs,
+                implSpans,
+                locals,
+                fns,
+              );
+              if (!uniforms.some((u) => u.name === bNameInfo.text)) {
+                uniforms.push({ name: bNameInfo.text, wgslType });
+              }
+            } else if (method === "buffer" || method === "buffer_read") {
+              const writable = shaderKind === "compute" && method === "buffer";
+              const elemType = inferBufferElemWgslType(expr, locals, bufferElemTypes);
+              if (!buffers.some((b) => b.name === bNameInfo.text)) {
+                buffers.push({ name: bNameInfo.text, elemType, writable });
+              }
+            } else if (method === "texture" || method === "texture_read") {
+              const writable = method === "texture";
+              if (!textures.some((tx) => tx.name === bNameInfo.text)) {
+                textures.push({ name: bNameInfo.text, writable });
+              }
+            }
+          }
+        }
+        after = callEnd < toks.length ? callEnd + 1 : toks.length;
+      }
+
+      wgslBlocks.push({
+        kind: shaderKind,
+        contentStart: extracted.contentStart,
+        contentEnd: extracted.contentEnd,
+        startLine: startLoc.line,
+        startCol: startLoc.col,
+        callLine: callLoc.line,
+        callCol: callLoc.col,
+        isRaw: extracted.isRaw,
+        wgslSource: extracted.text,
+        uniforms,
+        buffers,
+        textures,
+      });
+      blockOwners.push(owner);
+    }
+  }
+
+  // Attach imperative `.add_uniform` / `.add_buffer` / `.add_buffer_read` /
+  // `.add_texture` / `.add_texture_read` calls
+  if (wgslBlocks.length > 0) {
+    for (let k = 0; k + 4 < toks.length; k++) {
+      if (
+        toks[k].kind === "dot" &&
+        toks[k + 1].kind === "ident" &&
+        toks[k + 2].kind === "lParen" &&
+        toks[k + 3].kind === "string"
+      ) {
+        const method = tokText(k + 1);
+        if (
+          method !== "add_uniform" &&
+          method !== "add_buffer" &&
+          method !== "add_buffer_read" &&
+          method !== "add_texture" &&
+          method !== "add_texture_read"
+        ) {
+          continue;
+        }
+        let receiver: string | null = null;
+        if (
+          k >= 3 &&
+          toks[k - 3].kind === "ident" &&
+          tokText(k - 3) === "self" &&
+          toks[k - 2].kind === "dot" &&
+          toks[k - 1].kind === "ident"
+        ) {
+          receiver = `self.${tokText(k - 1)}`;
+        } else if (k >= 1 && toks[k - 1].kind === "ident") {
+          receiver = tokText(k - 1);
+        }
+        let targetIdx = receiver !== null ? blockOwners.indexOf(receiver) : -1;
+        if (targetIdx === -1 && wgslBlocks.length === 1) targetIdx = 0;
+        if (targetIdx === -1) continue;
+
+        const callOffset = toks[k].start;
+        let p = k + 3;
+        let depth = 1;
+        let commaPos = -1;
+        let callEnd = toks.length;
+        while (p < toks.length && depth > 0) {
+          if (toks[p].kind === "lParen") depth += 1;
+          else if (toks[p].kind === "rParen") {
+            depth -= 1;
+            if (depth === 0) {
+              callEnd = p;
+              break;
+            }
+          } else if (toks[p].kind === "comma" && depth === 1 && commaPos === -1) {
+            commaPos = p;
+          }
+          p += 1;
+        }
+        const bNameInfo = extractStringLiteralContents(source, toks[k + 3].start, toks[k + 3].end);
+        if (!bNameInfo || bNameInfo.text.length === 0) continue;
+        const expr =
+          commaPos !== -1 && commaPos + 1 < callEnd
+            ? source.slice(toks[commaPos + 1].start, toks[callEnd - 1].end)
+            : "";
+        const targetBlock = wgslBlocks[targetIdx];
+        if (method === "add_uniform") {
+          const wgslType = inferUniformWgslType(
+            expr,
+            callOffset,
+            structs,
+            implSpans,
+            locals,
+            fns,
+          );
+          if (!targetBlock.uniforms.some((u) => u.name === bNameInfo.text)) {
+            targetBlock.uniforms.push({ name: bNameInfo.text, wgslType });
+          }
+        } else if (method === "add_buffer" || method === "add_buffer_read") {
+          const writable = targetBlock.kind === "compute" && method === "add_buffer";
+          const elemType = inferBufferElemWgslType(expr, locals, bufferElemTypes);
+          if (!targetBlock.buffers.some((b) => b.name === bNameInfo.text)) {
+            targetBlock.buffers.push({ name: bNameInfo.text, elemType, writable });
+          }
+        } else if (method === "add_texture" || method === "add_texture_read") {
+          const writable = method === "add_texture";
+          if (!targetBlock.textures.some((tx) => tx.name === bNameInfo.text)) {
+            targetBlock.textures.push({ name: bNameInfo.text, writable });
+          }
+        }
+      }
+    }
+  }
+
   return {
     wgslBlocks,
     rustNonCodeRanges,
@@ -906,6 +1528,7 @@ export function scanBuffer(source: string): BufferScan {
     enums,
     fns,
     locals,
+    bufferElemTypes,
   };
 }
 
@@ -974,7 +1597,14 @@ function scanWgslLocals(wgsl: string): CompletionItem[] {
       continue;
     }
     const fnMatch = /^fn\s+([a-zA-Z_][a-zA-Z0-9_]*)/.exec(t);
-    if (fnMatch && fnMatch[1] !== "shade" && !seen.has(fnMatch[1])) {
+    if (
+      fnMatch &&
+      fnMatch[1] !== "shade" &&
+      fnMatch[1] !== "vertex" &&
+      fnMatch[1] !== "fragment" &&
+      fnMatch[1] !== "main" &&
+      !seen.has(fnMatch[1])
+    ) {
       seen.add(fnMatch[1]);
       const sig = t.replace(/\{.*$/, "").trim();
       out.push({
@@ -1170,7 +1800,44 @@ function resolveDotMembers(
 ): CompletionItem[] {
   const trimmed = beforeDot.trimEnd();
   if (trimmed.endsWith(")")) {
-    if (trimmed.includes("PixelShader::new") || trimmed.includes(".uniform(")) {
+    const stmtStart = Math.max(trimmed.lastIndexOf(";"), trimmed.lastIndexOf("{")) + 1;
+    const stmt = trimmed.slice(stmtStart);
+    let bestPos = -1;
+    let bestRecv: string | null = null;
+    const ctorHints: ReadonlyArray<readonly [string, string]> = [
+      ["ComputeShader::new", "ComputeShader"],
+      ["RenderShader::new", "RenderShader"],
+      ["PixelShader::new", "PixelShader"],
+      ["Texture::new", "Texture"],
+      ["Texture::from_image", "Texture"],
+      ["canvas_to_texture", "Texture"],
+      ["Buffer::new", "Buffer"],
+      ["Buffer::from_slice", "Buffer"],
+    ];
+    for (const [needle, recv] of ctorHints) {
+      const pos = stmt.lastIndexOf(needle);
+      if (pos > bestPos) {
+        bestPos = pos;
+        bestRecv = recv;
+      }
+    }
+    if (bestRecv !== null) {
+      return methodsForReceiver(bestRecv, scan);
+    }
+    if (
+      stmt.includes(".buffer_read(") ||
+      stmt.includes(".texture(") ||
+      stmt.includes(".texture_read(")
+    ) {
+      return methodsForReceiver("ComputeShader", scan);
+    }
+    if (stmt.includes(".highlight(")) {
+      return methodsForReceiver("RenderShader", scan);
+    }
+    if ([".linear()", ".nearest()", ".repeat()", ".clamp()"].some((s) => stmt.endsWith(s))) {
+      return methodsForReceiver("Texture", scan);
+    }
+    if (stmt.includes(".uniform(")) {
       return methodsForReceiver("PixelShader", scan);
     }
     return [];
@@ -1199,6 +1866,23 @@ function resolveDotMembers(
   return [];
 }
 
+function wgslStaticItemAppliesToKind(item: StaticCompletion, kind: WgslShaderKind): boolean {
+  switch (item.label) {
+    case "canvas":
+    case "shade":
+      return kind === "pixel";
+    case "vertex":
+    case "fragment":
+    case "Varyings":
+    case "Vertex":
+      return kind === "render";
+    case "main":
+      return kind === "compute";
+    default:
+      return true;
+  }
+}
+
 /**
  * Query completions at `cursorOffset` in `code`.
  */
@@ -1210,7 +1894,7 @@ export function queryCompletions(
   const clamped = Math.max(0, Math.min(cursorOffset, code.length));
   const scan = scanBuffer(code);
 
-  // 1. Inside a PixelShader::new(...) WGSL string?
+  // 1. Inside a PixelShader / RenderShader / ComputeShader WGSL string?
   const wgslBlock = scan.wgslBlocks.find(
     (b) => clamped >= b.contentStart && clamped <= b.contentEnd,
   );
@@ -1229,6 +1913,7 @@ export function queryCompletions(
       if (owner.text === "u" && !beforeDot.slice(0, owner.start).endsWith(".")) {
         const candidates: CompletionItem[] = WGSL_UNIFORMS.map(fromStatic);
         for (const u of wgslBlock.uniforms) {
+          if (u.wgslType === "texture_2d<f32>") continue;
           if (!candidates.some((c) => c.label === u.name)) {
             candidates.push({
               label: u.name,
@@ -1253,7 +1938,94 @@ export function queryCompletions(
 
     if (!manual && pref.text.length < 2) return null;
 
-    const candidates: CompletionItem[] = WGSL_ITEMS.map(fromStatic);
+    const candidates: CompletionItem[] = WGSL_ITEMS.filter((item) =>
+      wgslStaticItemAppliesToKind(item, wgslBlock.kind),
+    ).map(fromStatic);
+
+    for (const b of wgslBlock.buffers) {
+      if (!candidates.some((c) => c.label === b.name)) {
+        const access = b.writable ? "read_write" : "read";
+        const decl = b.writable ? "buffer" : "buffer_read";
+        candidates.push({
+          label: b.name,
+          insert: b.name,
+          kind: "uniform",
+          signature: `var<storage, ${access}> ${b.name}: array<${b.elemType}>`,
+          doc: `Bound storage buffer declared with .${decl}("${b.name}", &buf).`,
+          details: `Bound storage buffer declared with .${decl}("${b.name}", &buf).`,
+          category: "Bound buffer",
+        });
+      }
+    }
+
+    for (const u of wgslBlock.uniforms) {
+      if (u.wgslType !== "texture_2d<f32>") continue;
+      if (!candidates.some((c) => c.label === u.name)) {
+        candidates.push({
+          label: u.name,
+          insert: u.name,
+          kind: "uniform",
+          signature: `var ${u.name}: texture_2d<f32>`,
+          doc: `Bound texture declared with .uniform("${u.name}", &texture).`,
+          details: `Bound texture declared with .uniform("${u.name}", &texture).`,
+          category: "Bound texture",
+        });
+      }
+      const sampler = `${u.name}_sampler`;
+      if (!candidates.some((c) => c.label === sampler)) {
+        candidates.push({
+          label: sampler,
+          insert: sampler,
+          kind: "uniform",
+          signature: `var ${sampler}: sampler`,
+          doc: `Sampler automatically created for texture "${u.name}".`,
+          details: `Sampler automatically created for texture "${u.name}".`,
+          category: "Bound texture",
+        });
+      }
+    }
+
+    for (const t of wgslBlock.textures) {
+      const method = t.writable ? "texture" : "texture_read";
+      if (!candidates.some((c) => c.label === t.name)) {
+        candidates.push({
+          label: t.name,
+          insert: t.name,
+          kind: "uniform",
+          signature: `var ${t.name}: texture_2d<f32>`,
+          doc: `Bound texture declared with .${method}("${t.name}", &texture).`,
+          details: `Bound texture declared with .${method}("${t.name}", &texture).`,
+          category: "Bound texture",
+        });
+      }
+      const sampler = `${t.name}_sampler`;
+      if (!candidates.some((c) => c.label === sampler)) {
+        candidates.push({
+          label: sampler,
+          insert: sampler,
+          kind: "uniform",
+          signature: `var ${sampler}: sampler`,
+          doc: `Sampler automatically created for texture "${t.name}".`,
+          details: `Sampler automatically created for texture "${t.name}".`,
+          category: "Bound texture",
+        });
+      }
+      if (t.writable) {
+        const writer = `write_${t.name}`;
+        if (!candidates.some((c) => c.label === writer)) {
+          candidates.push({
+            label: writer,
+            insert: writer,
+            kind: "wgsl_fn",
+            signature: `fn ${writer}(coord: vec2u, gray: f32, highlighted: bool)`,
+            doc: `Write a quantized 128-level grey + highlight pixel to "${t.name}".`,
+            details: `Automatically generated for ComputeShader .texture("${t.name}", &tex).`,
+            category: "Bound texture",
+          });
+        }
+      }
+    }
+
     for (const loc of scanWgslLocals(wgslBlock.wgslSource)) {
       if (!candidates.some((c) => c.label === loc.label)) candidates.push(loc);
     }
@@ -1424,7 +2196,9 @@ export function lookupDocAtCursor(code: string, cursorOffset: number): Completio
       if (owner === "u") {
         const builtinU = WGSL_UNIFORMS.find((u) => u.label === word);
         if (builtinU) return fromStatic(builtinU);
-        const customU = block.uniforms.find((u) => u.name === word);
+        const customU = block.uniforms.find(
+          (u) => u.name === word && u.wgslType !== "texture_2d<f32>",
+        );
         if (customU) {
           return {
             label: customU.name,
@@ -1436,6 +2210,85 @@ export function lookupDocAtCursor(code: string, cursorOffset: number): Completio
             category: "Custom uniform",
           };
         }
+      }
+    }
+    for (const b of block.buffers) {
+      if (b.name === word) {
+        const access = b.writable ? "read_write" : "read";
+        const decl = b.writable ? "buffer" : "buffer_read";
+        return {
+          label: b.name,
+          insert: b.name,
+          kind: "uniform",
+          signature: `var<storage, ${access}> ${b.name}: array<${b.elemType}>`,
+          doc: `Bound storage buffer declared with .${decl}("${b.name}", &buf).`,
+          details: `Bound storage buffer declared with .${decl}("${b.name}", &buf).`,
+          category: "Bound buffer",
+        };
+      }
+    }
+    for (const u of block.uniforms) {
+      if (u.wgslType !== "texture_2d<f32>") continue;
+      if (u.name === word) {
+        return {
+          label: u.name,
+          insert: u.name,
+          kind: "uniform",
+          signature: `var ${u.name}: texture_2d<f32>`,
+          doc: `Bound texture declared with .uniform("${u.name}", &texture).`,
+          details: `Bound texture declared with .uniform("${u.name}", &texture).`,
+          category: "Bound texture",
+        };
+      }
+      const sampler = `${u.name}_sampler`;
+      if (sampler === word) {
+        return {
+          label: sampler,
+          insert: sampler,
+          kind: "uniform",
+          signature: `var ${sampler}: sampler`,
+          doc: `Sampler automatically created for texture "${u.name}".`,
+          details: `Sampler automatically created for texture "${u.name}".`,
+          category: "Bound texture",
+        };
+      }
+    }
+    for (const t of block.textures) {
+      const method = t.writable ? "texture" : "texture_read";
+      if (t.name === word) {
+        return {
+          label: t.name,
+          insert: t.name,
+          kind: "uniform",
+          signature: `var ${t.name}: texture_2d<f32>`,
+          doc: `Bound texture declared with .${method}("${t.name}", &texture).`,
+          details: `Bound texture declared with .${method}("${t.name}", &texture).`,
+          category: "Bound texture",
+        };
+      }
+      const sampler = `${t.name}_sampler`;
+      if (sampler === word) {
+        return {
+          label: sampler,
+          insert: sampler,
+          kind: "uniform",
+          signature: `var ${sampler}: sampler`,
+          doc: `Sampler automatically created for texture "${t.name}".`,
+          details: `Sampler automatically created for texture "${t.name}".`,
+          category: "Bound texture",
+        };
+      }
+      if (t.writable && `write_${t.name}` === word) {
+        const writer = `write_${t.name}`;
+        return {
+          label: writer,
+          insert: writer,
+          kind: "wgsl_fn",
+          signature: `fn ${writer}(coord: vec2u, gray: f32, highlighted: bool)`,
+          doc: `Write a quantized 128-level grey + highlight pixel to "${t.name}".`,
+          details: `Automatically generated for ComputeShader .texture("${t.name}", &tex).`,
+          category: "Bound texture",
+        };
       }
     }
     const w = WGSL_ITEMS.find((item) => item.label === word);
@@ -1554,9 +2407,10 @@ function computeTokenSpanEnd(rustLines: ReadonlyArray<string>, line1: number, co
 }
 
 /**
- * Validate all `PixelShader::new(...)` blocks in `code` using `validateFn`
- * (backed by `hipparchia-wasm::validate_wgsl_shader`) and return structured
- * diagnostics mapped to the Rust file's 1-based lines & columns.
+ * Validate all `PixelShader::new(...)`, `RenderShader::new(...)`, and
+ * `ComputeShader::new(...)` blocks in `code` using `validateFn` (backed by
+ * `hipparchia-wasm`) and return structured diagnostics mapped to the Rust
+ * file's 1-based lines & columns.
  */
 export function buildWgslDiagnostics(
   code: string,
@@ -1571,7 +2425,17 @@ export function buildWgslDiagnostics(
   for (const block of blocks) {
     if (block.wgslSource.trim().length === 0) continue;
     const uniformsSpec = block.uniforms.map((u) => `${u.name}:${u.wgslType}`).join("\n");
-    const err = validateFn(block.wgslSource, uniformsSpec);
+    const buffersSpec = block.buffers
+      .map((b) => `${b.name}:${b.elemType}:${b.writable ? "rw" : "r"}`)
+      .join("\n");
+    const texturesSpec = block.textures
+      .map((t) => `${t.name}:${t.writable ? "rw" : "r"}`)
+      .join("\n");
+    const err = validateFn(block.wgslSource, uniformsSpec, {
+      kind: block.kind,
+      buffersSpec,
+      texturesSpec,
+    });
     if (!err) continue;
     const mapped = mapWgslErrorToRustLineCol(block, err.line, err.column);
     const colEnd = computeTokenSpanEnd(rustLines, mapped.line, mapped.col);

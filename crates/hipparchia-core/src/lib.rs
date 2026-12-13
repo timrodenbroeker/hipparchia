@@ -47,9 +47,10 @@ pub use math::{cos, map, sin, tan};
 pub use modes::{EllipseMode, RectMode};
 pub use random::{next_seed, random, random_max, random_range, random_unit, seed_random};
 pub use shader::{
-    pixel_to_clip, validate_compute_wgsl, validate_render_wgsl, validate_render_wgsl_with_buffers,
-    validate_wgsl, ComputeShader, DispatchDims, PixelShader, PrimitiveTopology, RenderShader,
-    ShaderError, UniformValue, VertexMode,
+    pixel_to_clip, validate_compute_wgsl, validate_compute_wgsl_with_textures,
+    validate_render_wgsl, validate_render_wgsl_with_buffers, validate_wgsl, ComputeShader,
+    DispatchDims, PixelShader, PrimitiveTopology, RenderShader, ShaderError, UniformValue,
+    VertexMode,
 };
 pub use texture::{
     GpuTexture, HostTexture, Texture, TextureBinding, MAX_TEXTURES_PER_CONTEXT,

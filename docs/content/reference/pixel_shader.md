@@ -91,8 +91,11 @@ fields, followed by any custom uniforms you declare with `.uniform(...)`:
 
 ## Built-in WGSL helper library
 
-All helpers below are automatically available inside every `PixelShader` with
-no import or opt-in call. Unused functions are stripped by the WGSL compiler.
+All helpers below are automatically available inside `PixelShader`,
+[`RenderShader`](../render_shader/), and [`ComputeShader`](../compute_shader/)
+with no import or opt-in call (except `canvas(uv)`, which is `PixelShader`-only).
+Unused functions are stripped by the WGSL compiler. See also
+[Shaders overview](../shaders/) and [WGSL contract](../wgsl_contract/).
 
 ### Canvas sampling
 

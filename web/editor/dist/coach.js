@@ -616,8 +616,52 @@ export function retrieveReferenceDocs(query, topK = 3, priorityIdents) {
         extraPriority.add("sketch");
     }
     if (lower.includes("wgsl") || lower.includes("fn shade") || lower.includes("shader")) {
-        expanded += " pixel_shader draw_shader uniform";
-        extraPriority.add("pixel_shader");
+        expanded += " uniform";
+        if (lower.includes("wgsl") || lower.includes("contract") || lower.includes("binding")) {
+            expanded += " wgsl_contract";
+        }
+        if (!lower.includes("render_shader") &&
+            !lower.includes("rendershader") &&
+            !lower.includes("compute_shader") &&
+            !lower.includes("computeshader")) {
+            expanded += " shaders pixel_shader draw_shader";
+            extraPriority.add("pixel_shader");
+        }
+    }
+    if (lower.includes("render_shader") ||
+        lower.includes("rendershader") ||
+        lower.includes("fn vertex") ||
+        lower.includes("fn fragment") ||
+        lower.includes("varyings") ||
+        lower.includes("draw_points") ||
+        lower.includes("draw_lines") ||
+        lower.includes("draw_triangles") ||
+        lower.includes("draw_quads") ||
+        lower.includes("clear_depth") ||
+        lower.includes("clip space") ||
+        lower.includes("clip-space") ||
+        lower.includes("depth buffer")) {
+        expanded += " render_shader draw_triangles draw_quads clear_depth";
+        extraPriority.add("render_shader");
+    }
+    if (lower.includes("compute_shader") ||
+        lower.includes("computeshader") ||
+        lower.includes("fn main(id") ||
+        lower.includes("dispatch") ||
+        lower.includes("storage buffer") ||
+        lower.includes("buffer::")) {
+        expanded += " compute_shader buffer dispatch";
+        extraPriority.add("compute_shader");
+        extraPriority.add("buffer");
+    }
+    if (lower.includes("texture") ||
+        lower.includes("tex_sample") ||
+        lower.includes("tex_load") ||
+        lower.includes("canvas_to_texture") ||
+        lower.includes("texture_to_canvas") ||
+        lower.includes("write_")) {
+        expanded += " texture canvas_to_texture texture_to_canvas";
+        extraPriority.add("texture");
     }
     const rawQueryTokens = tokenizeBm25(expanded);
     if (rawQueryTokens.length === 0)
@@ -1047,16 +1091,65 @@ const CORE_PRELUDE_SYMBOLS = new Set([
 const SHADER_HINT_IDENTIFIERS = new Set([
     "pixelshader",
     "pixel_shader",
+    "rendershader",
+    "render_shader",
+    "computeshader",
+    "compute_shader",
     "draw_shader",
+    "draw_points",
+    "draw_points_instanced",
+    "draw_lines",
+    "draw_lines_instanced",
+    "draw_triangles",
+    "draw_triangles_instanced",
+    "draw_quads",
+    "draw_quads_instanced",
+    "dispatch",
+    "dispatch_2d",
+    "dispatch_3d",
+    "buffer",
+    "buffer_read",
+    "set_buffer",
+    "texture",
+    "texture_read",
+    "set_texture",
+    "canvas_to_texture",
+    "canvas_to_texture_new",
+    "texture_to_canvas",
+    "clear_depth",
     "shade",
+    "vertex",
+    "fragment",
+    "varyings",
     "wgsl",
     "uniform",
     "uniformvalue",
     "vec2f",
     "vec3f",
     "vec4f",
+    "vec2u",
+    "vec3u",
+    "vec4u",
+    "mat2x2f",
+    "mat3x3f",
+    "mat4x4f",
+    "float",
+    "float2",
+    "float3",
+    "float4",
+    "matrix2",
+    "matrix3",
+    "matrix4",
+    "tex_sample",
+    "tex_load",
+    "tex_gray",
+    "tex_is_highlight",
+    "tex_alpha",
+    "tex_size",
+    "tex_pixel",
     "canvas",
     "shader",
+    "shaders",
 ]);
 function extractEntryIdentifiers(entry) {
     const out = [];

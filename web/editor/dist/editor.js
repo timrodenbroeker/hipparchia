@@ -1,4 +1,4 @@
-import { initHipparchia, loadSketch, validate_wgsl_shader, } from "../../pkg/dist/index.js";
+import { initHipparchia, loadSketch, validate_compute_wgsl_shader_with_bindings, validate_render_wgsl_shader_with_bindings, validate_wgsl_shader, } from "../../pkg/dist/index.js";
 import { applyCompletionInsert, buildWgslDiagnostics, extractWgslBlocks, kindBadge, lookupDocAtCursor, mergeDiagnostics, queryCompletions, } from "./autocomplete.js";
 import { assembleCoachPrompt, checkStorageForModel, coachIntroCopy, defaultCoachModel, detectWebGpuSupport, FakeCoachBackend, findCoachModel, resolveInitialCoachModel, formatCoachError, formatCodeDiffSummary, formatCodeRationale, formatExplainResponse, formatHintResponse, formatHistoryUserText, formatSizeMB, formatUserTurnLabel, getAvailableCoachModels, isWebLlmRuntimeLoaded, mdBlockKey, parseAiPolicy, parseCoachMarkdown, parseTrustedRemoteHosts, RemoteCoachBackend, remoteHostNoticeMessage, renderMdBlockToHtml, resolveSelfHostedWebLlmBaseUrl, serializeTrustedRemoteHosts, splitThinkingOutput, verifyCodeFixWith, WebLlmCoachBackend, } from "./coach.js";
 import { appendSketchMacro, detectMissingSketchMacro, hasMissingMainError, lineColToOffset, offsetToLineCol, parseRustcDiagnostics, } from "./diagnostics.js";
@@ -1267,8 +1267,12 @@ function toggleCoachButton() {
     }
     setCoachOpen(true);
 }
-function validateWgslViaWasm(wgslSrc, uniformsSpec) {
-    const err = validate_wgsl_shader(wgslSrc, uniformsSpec);
+function validateWgslViaWasm(wgslSrc, uniformsSpec, bindings) {
+    const err = bindings?.kind === "render"
+        ? validate_render_wgsl_shader_with_bindings(wgslSrc, uniformsSpec, bindings.buffersSpec)
+        : bindings?.kind === "compute"
+            ? validate_compute_wgsl_shader_with_bindings(wgslSrc, uniformsSpec, bindings.buffersSpec, bindings.texturesSpec)
+            : validate_wgsl_shader(wgslSrc, uniformsSpec);
     if (!err)
         return null;
     try {

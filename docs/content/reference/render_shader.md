@@ -1,7 +1,7 @@
 ---
 category: "Post-processing"
 title: "RenderShader"
-description: "Compile a custom WGSL vertex and fragment shader drawn with points, lines, or triangles in canvas-pixel coordinates."
+description: "Compile a custom WGSL vertex and fragment shader drawn with points, lines, triangles, or sized quads in 2D canvas pixels or 3D clip space."
 ---
 
 A `RenderShader` runs custom WGSL `vertex` and `fragment` stages in a single
@@ -120,3 +120,6 @@ sketch!(OrbitField);
   visibility (vertex and/or fragment) is derived automatically from WGSL usage.
 - **CPU fallback**: In browsers without WebGPU, `RenderShader` draws are skipped
   and a single notice is logged once.
+
+See [Shaders overview](../shaders/) and [WGSL contract](../wgsl_contract/) for
+all binding rules, 3D clip-space details, helper libraries, and caps.

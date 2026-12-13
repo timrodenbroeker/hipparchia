@@ -18,8 +18,8 @@ use crate::texture::{validate_texture_slots, ShaderTextureSlot, Texture, Texture
 use crate::values::{Float, Float2, Float3, Float4, Matrix2, Matrix3, Matrix4};
 
 pub use crate::shader_compute::{
-    validate_compute_wgsl, ComputeDispatch, ComputeShader, DispatchDims, MAX_COMPUTE_INVOCATIONS,
-    MAX_FRAME_COMPUTE_INVOCATIONS,
+    validate_compute_wgsl, validate_compute_wgsl_with_textures, ComputeDispatch, ComputeShader,
+    DispatchDims, MAX_COMPUTE_INVOCATIONS, MAX_FRAME_COMPUTE_INVOCATIONS,
 };
 pub use crate::shader_render::{
     pixel_to_clip, validate_render_wgsl, validate_render_wgsl_with_buffers, PrimitiveTopology,

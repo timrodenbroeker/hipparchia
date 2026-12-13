@@ -3754,3 +3754,201 @@ test("CanvasMouseTracker preserves last position across restarts with live press
   ]);
   assert.deepEqual(clampToCanvas({ x: -5, y: 100 }, 64, 32), { x: 0, y: 32 });
 });
+
+test("web syntax tokenizer highlights WGSL inside RenderShader::new and ComputeShader::new", () => {
+  const lines = [
+    'let rs = RenderShader::new(r#"',
+    "    // render comment",
+    "    struct Varyings { bright: f32 }",
+    "    fn vertex(index: u32, instance: u32) -> Vertex {",
+    "        return Vertex(vec2f(0.0, 0.0), Varyings(1.0));",
+    "    }",
+    '"#);',
+    'let cs = ComputeShader::new(r#"',
+    "    // compute comment",
+    "    fn main(id: vec3u) {",
+    "        let x = hash11(f32(id.x));",
+    "    }",
+    '"#);',
+  ];
+  const st = createTokenizerState();
+  const toks = lines.map((line) => tokenizeRustLine(line, st));
+  assert.ok(toks[1].some((t) => t.kind === "comment" && t.text.includes("render comment")));
+  assert.ok(toks[2].some((t) => t.kind === "type" && t.text === "Varyings"));
+  assert.ok(toks[3].some((t) => t.kind === "type" && t.text === "Vertex"));
+  assert.ok(toks[4].some((t) => t.kind === "keyword" && t.text === "return"));
+  assert.ok(toks[8].some((t) => t.kind === "comment" && t.text.includes("compute comment")));
+  assert.ok(toks[9].some((t) => t.kind === "type" && t.text === "vec3u"));
+});
+
+test("web autocomplete supports RenderShader, ComputeShader, Buffer, Texture, and stage snippets", () => {
+  const code = [
+    "use hipparchia::prelude::*;",
+    "#[derive(Default)]",
+    "struct StageDemo {",
+    "    pts: Buffer,",
+    "    trail: Texture,",
+    "    rs: RenderShader,",
+    "    cs: ComputeShader,",
+    "}",
+    "impl Sketch for StageDemo {",
+    "    fn setup(&mut self) {",
+    "        self.pts = Buffer::new::<Float4>(64);",
+    "        self.trail = Texture::new(64, 64);",
+    '        self.rs = RenderShader::new(r#"',
+    "            ver",
+    "            pts",
+    "            canv",
+    '        "#).buffer("pts", &self.pts);',
+    '        self.cs = ComputeShader::new(r#"',
+    "            mai",
+    "            write_",
+    "            hash1",
+    "            tex_",
+    '        "#).buffer("pts", &self.pts).texture("trail", &self.trail);',
+    '        let _r = RenderShader::new("").',
+    '        let _c = ComputeShader::new("").',
+    "    }",
+    "}",
+  ].join("\n");
+
+  const queryAfter = (needle) =>
+    queryCompletions(code, code.indexOf(needle) + needle.length, false);
+
+  const qVer = queryAfter("            ver");
+  assert.ok(qVer && qVer.items.some((i) => i.label === "vertex" && i.kind === "snippet"));
+  const qPts = queryAfter("            pts");
+  assert.ok(qPts && qPts.items.some((i) => i.label === "pts" && i.signature.includes("array<vec4f>")));
+  const qCanv = queryAfter("            canv");
+  assert.ok(!qCanv || !qCanv.items.some((i) => i.label === "canvas"));
+
+  const qMain = queryAfter("            mai");
+  assert.ok(qMain && qMain.items.some((i) => i.label === "main" && i.kind === "snippet"));
+  const qWrite = queryAfter("            write_");
+  assert.ok(qWrite && qWrite.items.some((i) => i.label === "write_trail"));
+  const qHash = queryAfter("            hash1");
+  assert.ok(qHash && qHash.items.some((i) => i.label === "hash12"));
+  const qTex = queryAfter("            tex_");
+  assert.ok(qTex && qTex.items.some((i) => i.label === "tex_sample"));
+
+  const qRsChain = queryAfter('RenderShader::new("").');
+  assert.ok(qRsChain && qRsChain.items.some((i) => i.label === "highlight"));
+  assert.ok(qRsChain.items.some((i) => i.label === "buffer"));
+  assert.ok(!qRsChain.items.some((i) => i.label === "texture_read"));
+
+  const qCsChain = queryAfter('ComputeShader::new("").');
+  assert.ok(qCsChain && qCsChain.items.some((i) => i.label === "buffer_read"));
+  assert.ok(qCsChain.items.some((i) => i.label === "texture"));
+  assert.ok(!qCsChain.items.some((i) => i.label === "highlight"));
+});
+
+test("web live WGSL diagnostics validate PixelShader, RenderShader, and ComputeShader via hipparchia-wasm", async () => {
+  const wasmMod = await import("../pkg/wasm/hipparchia_wasm.js");
+  const wasmBytes = fs.readFileSync(
+    path.join(REPO_ROOT, "web", "pkg", "wasm", "hipparchia_wasm_bg.wasm"),
+  );
+  wasmMod.initSync({ module: wasmBytes });
+
+  const validateViaWasm = (wgslSrc, uniformsSpec, bindings) => {
+    const err =
+      bindings?.kind === "render"
+        ? wasmMod.validate_render_wgsl_shader_with_bindings(
+            wgslSrc,
+            uniformsSpec,
+            bindings.buffersSpec,
+          )
+        : bindings?.kind === "compute"
+          ? wasmMod.validate_compute_wgsl_shader_with_bindings(
+              wgslSrc,
+              uniformsSpec,
+              bindings.buffersSpec,
+              bindings.texturesSpec,
+            )
+          : wasmMod.validate_wgsl_shader(wgslSrc, uniformsSpec);
+    if (!err) return null;
+    try {
+      return { message: err.message, line: err.line, column: err.column };
+    } finally {
+      err.free();
+    }
+  };
+
+  // All 5 bundled shader examples must pass with zero false positives
+  for (const fname of [
+    "pixel_shader.rs",
+    "render_shader.rs",
+    "compute_particles.rs",
+    "spinning_cube.rs",
+    "feedback_trails.rs",
+  ]) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, "examples", fname), "utf8");
+    const diags = buildWgslDiagnostics(src, fname, validateViaWasm);
+    assert.deepEqual(diags, [], `${fname} must have zero WGSL diagnostics`);
+  }
+
+  // Invalid PixelShader
+  const badPixel = [
+    "use hipparchia::prelude::*;",
+    "fn setup() {",
+    '    let _p = PixelShader::new(r#"',
+    "        fn shade(uv: vec2f, color: vec4f) -> vec4f {",
+    "            return bad_pixel_var;",
+    "        }",
+    '    "#);',
+    "}",
+  ].join("\n");
+  const pDiags = buildWgslDiagnostics(badPixel, "bad_pixel.rs", validateViaWasm);
+  assert.equal(pDiags.length, 1);
+  assert.equal(pDiags[0].line, 5);
+  assert.equal(pDiags[0].col, badPixel.split("\n")[4].indexOf("bad_pixel_var") + 1);
+
+  // Invalid RenderShader
+  const badRender = [
+    "use hipparchia::prelude::*;",
+    "fn setup() {",
+    '    let _r = RenderShader::new(r#"',
+    "        fn vertex(index: u32, instance: u32) -> Vertex {",
+    "            return Vertex(bad_render_pos);",
+    "        }",
+    "        fn fragment() -> vec4f { return vec4f(1.0); }",
+    '    "#);',
+    "}",
+  ].join("\n");
+  const rDiags = buildWgslDiagnostics(badRender, "bad_render.rs", validateViaWasm);
+  assert.equal(rDiags.length, 1);
+  assert.equal(rDiags[0].line, 5);
+  assert.equal(rDiags[0].col, badRender.split("\n")[4].indexOf("bad_render_pos") + 1);
+
+  // Invalid ComputeShader
+  const badCompute = [
+    "use hipparchia::prelude::*;",
+    "fn setup() {",
+    "    let b = Buffer::new::<Float4>(8);",
+    '    let _c = ComputeShader::new(r#"',
+    "        fn main(id: vec3u) {",
+    "            bad_compute_buf[id.x] = vec4f(1.0);",
+    "        }",
+    '    "#).buffer("pts", &b);',
+    "}",
+  ].join("\n");
+  const cDiags = buildWgslDiagnostics(badCompute, "bad_compute.rs", validateViaWasm);
+  assert.equal(cDiags.length, 1);
+  assert.equal(cDiags[0].line, 6);
+  assert.equal(cDiags[0].col, badCompute.split("\n")[5].indexOf("bad_compute_buf") + 1);
+});
+
+test("web Coach retrieval covers RenderShader, ComputeShader, Buffer, and Texture", () => {
+  assert.ok(COACH_API_CARD.includes("RenderShader"));
+  assert.ok(COACH_API_CARD.includes("ComputeShader"));
+  assert.ok(COACH_API_CARD.includes("write_<name>"));
+
+  const renderHits = retrieveReferenceDocs("RenderShader Varyings draw_triangles clear_depth", 3);
+  assert.ok(renderHits.some((d) => d.slug === "render_shader"));
+
+  const computeHits = retrieveReferenceDocs("ComputeShader Buffer dispatch storage buffer", 3);
+  assert.ok(computeHits.some((d) => d.slug === "compute_shader"));
+  assert.ok(computeHits.some((d) => d.slug === "buffer"));
+
+  const texHits = retrieveReferenceDocs("Texture canvas_to_texture tex_sample", 3);
+  assert.ok(texHits.some((d) => d.slug === "texture" || d.slug === "canvas_to_texture"));
+});
